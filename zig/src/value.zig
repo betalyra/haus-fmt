@@ -105,16 +105,90 @@ const ident_chars: [256]bool = blk: {
 
 /// A bare key: `[a-z_][A-Za-z0-9_]*`.
 pub fn isBareKey(s: []const u8) bool {
-    if (s.len == 0 or !isKeyStart(s[0])) return false;
-    for (s[1..]) |c| if (!isIdentChar(c)) return false;
-    return true;
+    return s.len > 0 and isKeyStart(s[0]) and allIdentChars(s);
+}
+
+fn allIdentChars(s: []const u8) bool {
+    const n = 8;
+    if (s.len < n) {
+        for (s) |c| if (!isIdentChar(c)) return false;
+        return true;
+    }
+    const V = @Vector(n, u8);
+    var i: usize = 0;
+    while (true) : (i += n) {
+        // The last piece may overlap the one before.
+        const x: V = s[@min(i, s.len - n)..][0..n].*;
+        const letter = ((x | @as(V, @splat(0x20))) -% @as(V, @splat('a'))) < @as(V, @splat(26));
+        const digit = (x -% @as(V, @splat('0'))) < @as(V, @splat(10));
+        if (!@reduce(.And, letter | digit | (x == @as(V, @splat('_'))))) return false;
+        if (i + n >= s.len) return true;
+    }
+}
+
+test "identifiers of every length" {
+    var buf: [20]u8 = @splat('a');
+    for (1..buf.len) |at| for (0..256) |c| {
+        buf[at] = @intCast(c);
+        defer buf[at] = 'a';
+        for (at + 1..buf.len + 1) |len| try std.testing.expectEqual(isIdentChar(@intCast(c)), isBareKey(buf[0..len]));
+    };
 }
 
 /// A tag: `[A-Z][A-Za-z0-9_]*`.
 pub fn isTag(s: []const u8) bool {
-    if (s.len == 0 or !isTagStart(s[0])) return false;
-    for (s[1..]) |c| if (!isIdentChar(c)) return false;
-    return true;
+    return s.len > 0 and isTagStart(s[0]) and allIdentChars(s);
+}
+
+/// The end of the run of characters from `s[start]` that a `"…"` string has
+/// as they are, one byte each: ASCII without control characters, `"` and `\`.
+pub fn plainEnd(s: []const u8, start: usize) usize {
+    const V = @Vector(16, u8);
+    var i = start;
+    while (i + 16 <= s.len) : (i += 16) {
+        const x: V = s[i..][0..16].*;
+        const printable = (x -% @as(V, @splat(0x20))) < @as(V, @splat(0x7F - 0x20));
+        const escaped = (x == @as(V, @splat('"'))) | (x == @as(V, @splat('\\')));
+        if (!@reduce(.And, printable) or @reduce(.Or, escaped)) break;
+    }
+    while (i + 8 <= s.len) : (i += 8) {
+        const found = notPlain(std.mem.readInt(u64, s[i..][0..8], .little));
+        if (found != 0) return i + @ctz(found) / 8;
+    }
+    if (s.len - start >= 8) {
+        // The last eight bytes: those before `i` are plain.
+        const last = s.len - 8;
+        const found = notPlain(std.mem.readInt(u64, s[last..][0..8], .little));
+        return if (found != 0) last + @ctz(found) / 8 else s.len;
+    }
+    while (i < s.len and s[i] >= 0x20 and s[i] < 0x7F and s[i] != '"' and s[i] != '\\') i += 1;
+    return i;
+}
+
+/// For the eight bytes of `x`: the lowest bit set is the high bit of the
+/// first one that `plainEnd` stops at (the bits above it may be wrong), none
+/// if there is none.
+inline fn notPlain(x: u64) u64 {
+    const ones = 0x0101_0101_0101_0101;
+    const high = 0x80 * ones;
+    var found = x | ((x -% 0x20 * ones) & ~x);
+    inline for (.{ '"', '\\', 0x7F }) |c| {
+        const y = x ^ (c * ones);
+        found |= (y -% ones) & ~y;
+    }
+    return found & high;
+}
+
+test "plainEnd: every byte at every place" {
+    var buf: [40]u8 = @splat('a');
+    for (0..buf.len) |at| for (0..256) |c| {
+        buf[at] = @intCast(c);
+        defer buf[at] = 'a';
+        const plain = c >= 0x20 and c < 0x7F and c != '"' and c != '\\';
+        for (0..at + 1) |from| try std.testing.expectEqual(if (plain) buf.len else at, plainEnd(&buf, from));
+        // What stands before the start doesn't count.
+        for (at + 1..buf.len + 1) |from| try std.testing.expectEqual(buf.len, plainEnd(&buf, from));
+    };
 }
 
 /// The code point starting at `s[i]` and its length, for valid UTF-8.
@@ -154,7 +228,7 @@ pub fn utf8Characters(s: []const u8) ?usize {
 
 /// The length of the UTF-8 sequence of a non-ASCII character at `s[i]`, or
 /// null if there is none there.
-fn utf8Sequence(s: []const u8, i: usize) ?usize {
+pub fn utf8Sequence(s: []const u8, i: usize) ?usize {
     const c = s[i];
     const len: usize = if (c < 0xC2) return null else if (c < 0xE0) 2 else if (c < 0xF0) 3 else if (c < 0xF5) 4 else return null;
     if (i + len > s.len) return null;

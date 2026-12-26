@@ -12,6 +12,8 @@ const Code = errors.Code;
 const Diagnostic = errors.Diagnostic;
 const Error = errors.Error;
 const number = @import("number.zig");
+const keys = @import("keys.zig");
+const Hashes = keys.Hashes;
 
 /// A byte range of the text.
 pub const Span = struct {
@@ -36,8 +38,8 @@ pub const Syntax = struct {
 
 const bom = "\xEF\xBB\xBF";
 
-/// One node of the trie that finds duplicate keys in linear time (spec §7),
-/// a radix trie: each edge is labelled with a part of a key (a slice of a
+/// One node of the trie that finds duplicate keys in linear time (spec §7)
+/// whatever the keys are, a radix trie: each edge is labelled with a part of a key (a slice of a
 /// key the record already has), its children are a list of siblings whose
 /// labels start with different bytes, so at most 256 long. Every step down
 /// consumes at least one byte of the key. Its numbers are of 32 bits, as
@@ -63,10 +65,14 @@ pub fn trieIndex(n: usize) Allocator.Error!u32 {
 }
 
 pub const Parser = struct {
-    /// Allocates the values (an arena is the usual choice).
+    /// Allocates the values (an arena is the usual choice), without what
+    /// they share with the text.
     arena: Allocator,
     /// Allocates scratch space, freed before `deinit` returns.
     gpa: Allocator,
+    /// The values are slices of it where it has them as they are (keys,
+    /// tags, most strings and numbers), so it must live as long as they do:
+    /// `keep` copies a caller's text.
     text: []const u8,
     pos: usize = 0,
     /// Where the text ends for the parser: a stream reader's segment ends
@@ -87,16 +93,24 @@ pub const Parser = struct {
     values: std.ArrayList(Value) = .empty,
     fields: std.ArrayList(Field) = .empty,
     chars: std.ArrayList(u8) = .empty,
+    /// The tables of hashes of the open records' keys.
+    hashes: std.ArrayList(u64) = .empty,
     trie: std.ArrayList(TrieNode) = .empty,
 
     pub fn init(arena: Allocator, gpa: Allocator, text: []const u8, limits: Limits, diag: ?*Diagnostic) Parser {
         return .{ .arena = arena, .gpa = gpa, .text = text, .end = text.len, .limits = limits, .diag = diag };
     }
 
+    /// The parser of a copy of `text` in `arena`, for values that outlive it.
+    pub fn keep(arena: Allocator, gpa: Allocator, text: []const u8, limits: Limits, diag: ?*Diagnostic) Allocator.Error!Parser {
+        return init(arena, gpa, try arena.dupe(u8, text), limits, diag);
+    }
+
     pub fn deinit(p: *Parser) void {
         p.values.deinit(p.gpa);
         p.fields.deinit(p.gpa);
         p.chars.deinit(p.gpa);
+        p.hashes.deinit(p.gpa);
         p.trie.deinit(p.gpa);
     }
 
@@ -162,6 +176,11 @@ pub const Parser = struct {
     }
 
     // ── whitespace and comments ──────────────────────────────
+
+    /// `skipWs`, without a call where there is none.
+    inline fn ws(p: *Parser) Error!void {
+        if (p.pos < p.end and (p.text[p.pos] <= ' ' or p.text[p.pos] == '/')) return p.skipWs();
+    }
 
     /// `ws`: spaces, tabs, line breaks and comments.
     pub fn skipWs(p: *Parser) Error!void {
@@ -256,21 +275,22 @@ pub const Parser = struct {
     /// A whole file (grammar `file`): zero or more values.
     pub fn parseFile(p: *Parser) Error![]Value {
         try p.fileStart();
-        try p.skipWs();
-        var items: std.ArrayList(Value) = .empty;
-        errdefer items.deinit(p.arena);
+        try p.ws();
+        const base = p.values.items.len;
+        defer p.values.shrinkRetainingCapacity(base);
         while (!p.eof()) {
-            try items.append(p.arena, try p.value());
-            try p.skipWs();
+            const item = try p.value();
+            try p.values.append(p.gpa, item);
+            try p.ws();
             if (p.eof()) break;
             if (p.peek() == ',') {
                 p.pos += 1;
-                try p.skipWs();
+                try p.ws();
                 continue;
             }
             return p.afterValue(null, 0);
         }
-        return items.toOwnedSlice(p.arena);
+        return p.arena.dupe(Value, p.values.items[base..]);
     }
 
     /// The part of a stream between two top-level commas (or the start or
@@ -278,13 +298,13 @@ pub const Parser = struct {
     /// `comma_after`, a comma follows at `end`, so a value is required.
     pub fn parseSegment(p: *Parser, first: bool, comma_after: bool) Error!?Value {
         if (first) try p.fileStart();
-        try p.skipWs();
+        try p.ws();
         if (p.eof()) {
             if (comma_after) return p.fail(.@"expected-value", p.end, "expected a value, found ','", .{});
             return null;
         }
         const val = try p.value();
-        try p.skipWs();
+        try p.ws();
         if (!p.eof()) return p.afterValue(null, 0);
         return val;
     }
@@ -374,6 +394,10 @@ pub const Parser = struct {
 
     fn numberLit(p: *Parser) Error![]const u8 {
         const start = p.pos;
+        if (number.plainDecimal(p.text[0..p.end], start)) |end| if (end - start <= p.limits.max_number_length) {
+            p.pos = end;
+            return p.text[start..end];
+        };
         switch (number.scan(p.text[0..p.end], start, p.limits)) {
             .err => |code| return switch (code) {
                 .@"number-too-long" => p.fail(code, start, "number literal longer than the limit ({d} characters, {d} hex digits)", .{ p.limits.max_number_length, p.limits.maxHexDigits() }),
@@ -382,9 +406,9 @@ pub const Parser = struct {
             },
             .ok => |s| {
                 p.pos = s.end;
-                // Most literals are written normalized already (`12`, `-0.5`, `1e-9`).
+                // Written normalized already (`1e-9`).
                 const literal = p.text[start..s.end];
-                if (number.isNormalized(literal)) return p.arena.dupe(u8, literal);
+                if (number.isNormalized(literal)) return literal;
                 var out: std.ArrayList(u8) = .empty;
                 errdefer out.deinit(p.arena);
                 try number.appendNormalized(p.arena, &out, p.text[start..s.end]);
@@ -399,17 +423,17 @@ pub const Parser = struct {
         p.pos += 1;
         const base = p.values.items.len;
         defer p.values.shrinkRetainingCapacity(base);
-        try p.skipWs();
+        try p.ws();
         while (true) {
             if (p.eof()) return p.fail(.@"unclosed-bracket", open, "unclosed '['", .{});
             if (p.peek() == ']') break;
             const item = try p.value();
             try p.values.append(p.gpa, item);
-            try p.skipWs();
+            try p.ws();
             if (p.eof()) return p.fail(.@"unclosed-bracket", open, "unclosed '['", .{});
             if (p.peek() == ',') {
                 p.pos += 1;
-                try p.skipWs();
+                try p.ws();
             } else if (p.peek() == ']') {
                 break;
             } else return p.afterValue(']', open);
@@ -426,11 +450,10 @@ pub const Parser = struct {
         p.pos += 1;
         const base = p.fields.items.len;
         defer p.fields.shrinkRetainingCapacity(base);
-        const trie_mark = p.trie.items.len;
-        defer p.trie.shrinkRetainingCapacity(trie_mark);
-        const root = try trieIndex(trie_mark);
-        try p.trie.append(p.gpa, .{});
-        try p.skipWs();
+        var seen: Seen = .{ .hashes = p.hashes.items.len, .trie = p.trie.items.len };
+        defer p.hashes.shrinkRetainingCapacity(seen.hashes);
+        defer p.trie.shrinkRetainingCapacity(seen.trie);
+        try p.ws();
         while (true) {
             if (p.eof()) return p.fail(.@"unclosed-bracket", open, "unclosed '{{'", .{});
             if (p.peek() == '}') break;
@@ -440,25 +463,25 @@ pub const Parser = struct {
             if (key.len > std.math.maxInt(u32)) return p.fail(.@"text-too-long", key_start, "record key of more than 4 GiB, the longest this binding reads", .{});
             // A duplicate is reported as soon as its key is read, before its
             // colon and value (spec §8).
-            if (!try p.insertKey(root, key)) {
+            if (!try p.isNewKey(&seen, p.fields.items[base..], key)) {
                 return p.fail(.@"duplicate-key", key_start, "duplicate key {f}", .{errors.quoted(key)});
             }
             if (p.syntax) |s| try s.keys.append(p.gpa, .{ .start = key_start, .end = p.pos });
-            try p.skipWs();
+            try p.ws();
             if (p.eof() or p.peek() != ':') {
                 var fbuf: [16]u8 = undefined;
                 return p.fail(.@"missing-colon", p.pos, "expected ':' after key {f}, found {s}", .{ errors.quoted(key), p.found(p.pos, &fbuf) });
             }
             p.pos += 1;
-            try p.skipWs();
+            try p.ws();
             if (p.eof()) return p.fail(.@"expected-value", p.pos, "expected a value, found end of input", .{});
             const val = try p.value();
             try p.fields.append(p.gpa, .{ .key = key, .value = val });
-            try p.skipWs();
+            try p.ws();
             if (p.eof()) return p.fail(.@"unclosed-bracket", open, "unclosed '{{'", .{});
             if (p.peek() == ',') {
                 p.pos += 1;
-                try p.skipWs();
+                try p.ws();
             } else if (p.peek() == '}') {
                 break;
             } else return p.afterValue('}', open);
@@ -469,9 +492,52 @@ pub const Parser = struct {
         return p.arena.dupe(Field, p.fields.items[base..]);
     }
 
+    /// How the keys of an open record are told apart: a few by comparing
+    /// them, more by their hashes, and by the trie from the first key on
+    /// that the hashes can't tell from the others.
+    const Seen = struct {
+        /// Where the record's table starts in `hashes`, its size, and the
+        /// steps left in it.
+        hashes: usize,
+        size: usize = 0,
+        steps: usize = 0,
+        /// Where its nodes start in `trie`.
+        trie: usize,
+    };
+
+    /// Whether `key` isn't one of the record's `fields` so far.
+    fn isNewKey(p: *Parser, seen: *Seen, fields: []const Field, key: []const u8) Error!bool {
+        if (fields.len < keys.pairwise) {
+            for (fields) |f| if (std.mem.eql(u8, f.key, key)) return false;
+            return true;
+        }
+        if (p.trie.items.len == seen.trie) {
+            if (try p.newHash(seen, fields, key)) return true;
+            try p.trie.append(p.gpa, .{});
+            for (fields) |f| _ = try p.insertKey(try trieIndex(seen.trie), f.key);
+        }
+        return p.insertKey(try trieIndex(seen.trie), key);
+    }
+
+    /// Adds a key to the record's table, which has those of `fields`: false
+    /// if the hashes can't tell it from them.
+    fn newHash(p: *Parser, seen: *Seen, fields: []const Field, key: []const u8) Allocator.Error!bool {
+        const full = 2 * (fields.len + 1) > seen.size;
+        if (full) {
+            seen.size = try Hashes.sizeFor(2 * fields.len);
+            p.hashes.shrinkRetainingCapacity(seen.hashes);
+            try p.hashes.resize(p.gpa, seen.hashes + seen.size);
+        }
+        const slots = p.hashes.items[seen.hashes..];
+        var table: Hashes = if (full) .init(slots) else .{ .slots = slots, .steps = seen.steps };
+        defer seen.steps = table.steps;
+        if (full) for (fields) |f| if (!table.add(f.key)) return false;
+        return table.add(key);
+    }
+
     /// Inserts a key into the record's trie; false if it was there. `name`
-    /// must stay where it is while the record is read (the arena's copy):
-    /// the trie's labels are slices of it.
+    /// must stay where it is while the record is read (in the text or the
+    /// arena): the trie's labels are slices of it.
     fn insertKey(p: *Parser, root: u32, name: []const u8) Error!bool {
         // At most two nodes are added.
         _ = try trieIndex(p.trie.items.len + 1);
@@ -525,7 +591,7 @@ pub const Parser = struct {
             var i = start + 1;
             while (i < p.end and v.isIdentChar(p.text[i])) i += 1;
             p.pos = i;
-            return p.arena.dupe(u8, p.text[start..i]);
+            return p.text[start..i];
         }
         var buf: [16]u8 = undefined;
         if (v.isTagStart(c)) {
@@ -540,7 +606,7 @@ pub const Parser = struct {
         const start = p.pos;
         var i = start + 1;
         while (i < p.end and v.isIdentChar(p.text[i])) i += 1;
-        const tag = try p.arena.dupe(u8, p.text[start..i]);
+        const tag = p.text[start..i];
         p.pos = i;
         // Only spaces and tabs between a tag and its payload (spec §5).
         var j = i;
@@ -575,17 +641,17 @@ pub const Parser = struct {
         p.pos += 1;
         const base = p.values.items.len;
         defer p.values.shrinkRetainingCapacity(base);
-        try p.skipWs();
+        try p.ws();
         if (p.eof()) return p.fail(.@"unclosed-bracket", open, "unclosed '('", .{});
         if (p.peek() == ')') return p.fail(.@"empty-payload", open, "empty payload: write the tag without parentheses", .{});
         while (true) {
             const item = try p.value();
             try p.values.append(p.gpa, item);
-            try p.skipWs();
+            try p.ws();
             if (p.eof()) return p.fail(.@"unclosed-bracket", open, "unclosed '('", .{});
             if (p.peek() == ',') {
                 p.pos += 1;
-                try p.skipWs();
+                try p.ws();
                 if (p.eof()) return p.fail(.@"unclosed-bracket", open, "unclosed '('", .{});
                 if (p.peek() == ')') break;
             } else if (p.peek() == ')') {
@@ -615,9 +681,7 @@ pub const Parser = struct {
         var run = i;
         var escaped = false;
         while (true) {
-            // Sixteen printable ASCII characters at a time (no quote,
-            // backslash or control character).
-            while (i + plain_chunk <= p.end and plainAscii(p.text[i..][0..plain_chunk].*)) i += plain_chunk;
+            i = v.plainEnd(p.text[0..p.end], i);
             if (i >= p.end) return p.fail(.@"unterminated-string", open, "unterminated string", .{});
             const c = p.text[i];
             if (c == '"') break;
@@ -631,8 +695,6 @@ pub const Parser = struct {
                 run = i;
             } else if (c == '\n') {
                 return p.fail(.@"string-line-break", i, "a raw line break in a string: write \\n, or use a block string", .{});
-            } else if (c >= 0x20 and c < 0x7F) {
-                i += 1;
             } else {
                 const d = v.decode(p.text, i);
                 if (v.isControl(d.cp)) return p.fail(.@"control-character", i, "raw control character U+{X:0>4} in a string: write it as an escape", .{d.cp});
@@ -641,19 +703,9 @@ pub const Parser = struct {
             }
         }
         p.pos = i + 1;
-        if (!escaped) return p.arena.dupe(u8, p.text[run..i]);
+        if (!escaped) return p.text[run..i];
         try p.chars.appendSlice(p.gpa, p.text[run..i]);
         return p.arena.dupe(u8, p.chars.items);
-    }
-
-    const plain_chunk = 16;
-
-    /// Whether every byte is printable ASCII other than `"` and `\`.
-    inline fn plainAscii(chunk: @Vector(plain_chunk, u8)) bool {
-        const printable = (chunk -% @as(@Vector(plain_chunk, u8), @splat(0x20))) < @as(@Vector(plain_chunk, u8), @splat(0x7F - 0x20));
-        const quote = chunk == @as(@Vector(plain_chunk, u8), @splat('"'));
-        const backslash = chunk == @as(@Vector(plain_chunk, u8), @splat('\\'));
-        return @reduce(.And, printable) and !@reduce(.Or, quote) and !@reduce(.Or, backslash);
     }
 
     /// The escape at `text[at]` (a backslash), appended to `chars`;
@@ -826,6 +878,45 @@ test "duplicate keys, whatever their common prefixes" {
         try std.testing.expectError(error.Haus, root.parse(gpa, text, .{ .diagnostic = &d }));
         try std.testing.expectEqual(Code.@"duplicate-key", d.code);
     }
+}
+
+test "duplicate keys of large records" {
+    const root = @import("root.zig");
+    const gpa = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    // Records of many keys inside one another, told apart by their hashes.
+    const n = 70;
+    for (0..n) |i| try text.print(gpa, "{{ k{d}: {{ {s} }}, z: ", .{ i, "a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10" });
+    try text.append(gpa, '1');
+    try text.appendNTimes(gpa, '}', n);
+    const nested = try root.parse(gpa, text.items, .{});
+    nested.deinit();
+    for (2..n) |count| for ([_]usize{ 0, count / 2, count - 1 }) |twice| {
+        text.clearRetainingCapacity();
+        try text.append(gpa, '{');
+        for (0..count) |i| try text.print(gpa, "key{d}: {{ a: 1 }},", .{i});
+        const at = text.items.len;
+        try text.print(gpa, "key{d}: 1 }}", .{twice});
+        var d: Diagnostic = .{};
+        try std.testing.expectError(error.Haus, root.parse(gpa, text.items, .{ .diagnostic = &d }));
+        try std.testing.expectEqual(Code.@"duplicate-key", d.code);
+        try std.testing.expectEqual(at, d.offset);
+        // The same when the hashes stop telling them apart.
+        var state = std.heap.ArenaAllocator.init(gpa);
+        defer state.deinit();
+        var p = Parser.init(state.allocator(), gpa, "", .{}, null);
+        defer p.deinit();
+        var seen: Parser.Seen = .{ .hashes = 0, .trie = 0 };
+        var fields: std.ArrayList(Field) = .empty;
+        for (0..count) |i| {
+            const key = try std.fmt.allocPrint(state.allocator(), "key{d}", .{i});
+            seen.steps = 0;
+            try std.testing.expect(try p.isNewKey(&seen, fields.items, key));
+            try fields.append(state.allocator(), .{ .key = key, .value = .{ .number = "1" } });
+        }
+        try std.testing.expect(!try p.isNewKey(&seen, fields.items, fields.items[twice].key));
+    };
 }
 
 test "positions past 2^32 lines and columns" {

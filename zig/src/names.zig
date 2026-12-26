@@ -43,29 +43,46 @@ pub const Names = struct {
     nodes: std.ArrayList(Node) = .empty,
     list: std.ArrayList(*Name) = .empty,
     mark: u32 = 0,
+    /// The last name read for each value of a hash's top bits: a schema
+    /// repeats its names, which are then found without the trie.
+    recent: []?*Name,
+
+    const recent_bits = 8;
 
     const Node = struct {
         label: []const u8 = "",
+        /// The label's first byte, kept here for the walk along the siblings.
+        first: u8 = 0,
         child: u32 = 0,
         sibling: u32 = 0,
         name: ?*Name = null,
     };
 
     pub fn init(arena: Allocator) Allocator.Error!Names {
-        var n: Names = .{ .arena = arena };
+        const recent = try arena.alloc(?*Name, 1 << recent_bits);
+        @memset(recent, null);
+        var n: Names = .{ .arena = arena, .recent = recent };
         try n.nodes.append(arena, .{});
         return n;
     }
 
     /// The name `text`, which is kept, not copied.
     pub fn intern(n: *Names, text: []const u8) Allocator.Error!*Name {
+        const recent = &n.recent[@intCast(std.hash.Wyhash.hash(0, text) >> (64 - recent_bits))];
+        if (recent.*) |name| if (std.mem.eql(u8, name.text, text)) return name;
+        const name = try n.inTrie(text);
+        recent.* = name;
+        return name;
+    }
+
+    fn inTrie(n: *Names, text: []const u8) Allocator.Error!*Name {
         var at: u32 = 0;
         var rest = text;
         while (rest.len > 0) {
             var c = n.nodes.items[at].child;
-            while (c != 0 and n.nodes.items[c].label[0] != rest[0]) c = n.nodes.items[c].sibling;
+            while (c != 0 and n.nodes.items[c].first != rest[0]) c = n.nodes.items[c].sibling;
             if (c == 0) {
-                c = try n.add(.{ .label = rest, .sibling = n.nodes.items[at].child });
+                c = try n.add(.{ .label = rest, .first = rest[0], .sibling = n.nodes.items[at].child });
                 n.nodes.items[at].child = c;
                 at = c;
                 break;
@@ -75,8 +92,8 @@ pub const Names = struct {
             if (same < label.len) {
                 // The edge is cut where the two part: its end moves down.
                 const old = n.nodes.items[c];
-                const low = try n.add(.{ .label = label[same..], .child = old.child, .name = old.name });
-                n.nodes.items[c] = .{ .label = label[0..same], .child = low, .sibling = old.sibling };
+                const low = try n.add(.{ .label = label[same..], .first = label[same], .child = old.child, .name = old.name });
+                n.nodes.items[c] = .{ .label = label[0..same], .first = label[0], .child = low, .sibling = old.sibling };
             }
             at = c;
             rest = rest[same..];
@@ -95,7 +112,7 @@ pub const Names = struct {
         var rest = text;
         while (rest.len > 0) {
             at = n.nodes.items[at].child;
-            while (at != 0 and n.nodes.items[at].label[0] != rest[0]) at = n.nodes.items[at].sibling;
+            while (at != 0 and n.nodes.items[at].first != rest[0]) at = n.nodes.items[at].sibling;
             if (at == 0 or !std.mem.startsWith(u8, rest, n.nodes.items[at].label)) return null;
             rest = rest[n.nodes.items[at].label.len..];
         }

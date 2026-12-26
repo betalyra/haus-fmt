@@ -11,6 +11,8 @@ const Code = errors.Code;
 const Diagnostic = errors.Diagnostic;
 const Error = errors.Error;
 const number = @import("number.zig");
+const keys = @import("keys.zig");
+const Hashes = keys.Hashes;
 
 /// Options for writing values: the canonical form, the layouts' writers,
 /// equality and hashing.
@@ -115,66 +117,76 @@ pub const Checker = struct {
     }
 
     /// Called for every value at nesting `depth` (the levels of spec §7 it
-    /// sits in).
-    pub fn visit(c: *Checker, val: Value, depth: u32) Error!void {
-        try c.add(switch (val) {
-            .number => |n| n.len,
-            .string => |s| blk: {
-                if (plainEnd(s, 0) == s.len) break :blk 2 + s.len;
-                const characters = v.utf8Characters(s) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a string that isn't UTF-8", .{});
-                break :blk if (c.canonical) quotedLength(s) else 2 + characters;
-            },
-            .bytes => |b| 3 + 2 * b.len,
-            .array => |xs| 2 + (xs.len -| 1),
-            .record => |fs| 2 + (fs.len -| 1),
-            .variant => |x| x.tag.len + if (x.args.len == 0) 0 else 1 + x.args.len +
-                // The commas of a record payload, which has no visit of its own.
-                if (x.args.len == 1 and x.args[0] == .record) x.args[0].record.len -| 1 else 0,
-        });
+    /// sits in). Returns whether it is written as it is: a string without
+    /// escapes, or a record (also a record payload) whose keys are all bare.
+    pub fn visit(c: *Checker, val: Value, depth: u32) Error!bool {
         const diag = c.options.diagnostic;
         const limits = c.options.limits;
         switch (val) {
-            .number => |n| if (!number.isNormalized(n)) {
-                return failValue(diag, .@"invalid-number", "{f} is not a normalized number literal", .{errors.quoted(n)});
-            },
-            .variant => |x| if (!v.isTag(x.tag)) {
-                return failValue(diag, .@"invalid-tag", "{f} is not a tag", .{errors.quoted(x.tag)});
-            },
-            else => {},
-        }
-        if (c.writer) {
-            if (childDepth(val, depth) > limits.max_depth) return failValue(diag, .@"nesting-too-deep", "nesting deeper than {d} levels", .{limits.max_depth});
-            switch (val) {
+            .number => |n| {
+                try c.add(n.len);
+                if (!number.isNormalized(n)) return failValue(diag, .@"invalid-number", "{f} is not a normalized number literal", .{errors.quoted(n)});
                 // A normalized literal is decimal, without separators: only
                 // its length and exponent can break a limit.
-                .number => |n| if (n.len > limits.max_number_length or std.mem.indexOfScalar(u8, n, 'e') != null) switch (number.scan(n, 0, limits)) {
+                if (c.writer and (n.len > limits.max_number_length or std.mem.indexOfScalar(u8, n, 'e') != null)) switch (number.scan(n, 0, limits)) {
                     .err => |code| return switch (code) {
                         .@"exponent-too-large" => failValue(diag, code, "exponent larger than {d}", .{limits.max_exponent}),
                         else => failValue(diag, .@"number-too-long", "number longer than {d} characters", .{limits.max_number_length}),
                     },
                     .ok => {},
-                },
-                else => {},
-            }
-        }
-        switch (val) {
-            .record => |fields| try c.checkKeys(fields),
-            .variant => |x| if (x.args.len == 1 and x.args[0] == .record) try c.checkKeys(x.args[0].record),
-            else => {},
+                };
+                return true;
+            },
+            .string => |s| {
+                const t = measure(s) orelse return failValue(diag, .@"cannot-encode", "a string that isn't UTF-8", .{});
+                try c.add(2 + t.characters + if (c.canonical) t.escapes else 0);
+                return t.escapes == 0;
+            },
+            .bytes => |b| {
+                try c.add(3 + 2 * b.len);
+                return true;
+            },
+            .array => |xs| {
+                try c.add(2 + (xs.len -| 1));
+                try c.deep(depth + 1);
+                return true;
+            },
+            .record => |fs| {
+                try c.add(2 + (fs.len -| 1));
+                try c.deep(depth + 1);
+                return c.checkKeys(fs);
+            },
+            .variant => |x| {
+                // The commas of a record payload, which has no visit of its own.
+                const payload: ?[]const Field = if (x.args.len == 1 and x.args[0] == .record) x.args[0].record else null;
+                try c.add(x.tag.len + if (x.args.len == 0) 0 else 1 + x.args.len + if (payload) |fs| fs.len -| 1 else 0);
+                if (!v.isTag(x.tag)) return failValue(diag, .@"invalid-tag", "{f} is not a tag", .{errors.quoted(x.tag)});
+                if (x.args.len > 0) try c.deep(depth + 1);
+                return if (payload) |fs| c.checkKeys(fs) else true;
+            },
         }
     }
 
+    /// The depth limit, for a container whose parts are at `level`.
+    fn deep(c: *Checker, level: u32) Error!void {
+        const max = c.options.limits.max_depth;
+        if (c.writer and level > max) return failValue(c.options.diagnostic, .@"nesting-too-deep", "nesting deeper than {d} levels", .{max});
+    }
+
     /// A record's keys (also a record payload's, which has no `visit` of
-    /// its own): UTF-8.
-    fn checkKeys(c: *Checker, fields: []const Field) Error!void {
+    /// its own): UTF-8. Returns whether all are bare.
+    fn checkKeys(c: *Checker, fields: []const Field) Error!bool {
+        var bare = true;
         for (fields) |f| {
             if (v.isBareKey(f.key)) {
                 try c.add(1 + f.key.len);
                 continue;
             }
-            const characters = v.utf8Characters(f.key) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a record key that isn't UTF-8", .{});
-            try c.add(1 + if (c.canonical) quotedLength(f.key) else characters);
+            bare = false;
+            const t = measure(f.key) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a record key that isn't UTF-8", .{});
+            try c.add(1 + if (c.canonical) 2 + t.characters + t.escapes else t.characters);
         }
+        return bare;
     }
 
     /// The level a value's children are at: a record payload `Tag { … }`
@@ -208,25 +220,57 @@ pub fn sortedFields(gpa: Allocator, fields: []const Field, diag: ?*Diagnostic) E
 }
 
 /// `duplicate-key` if two keys of a record are equal, as `sortedFields`
-/// reports it. A few keys are compared pairwise (no copy, no sort; a value
-/// built in code is checked once per write, not parsed, so spec §7's rule
-/// for reading crafted input doesn't apply, and the pairs are at most 120),
-/// more on a sorted copy.
+/// reports it: the first duplicate in key order. It decides wherever the
+/// keys' hashes don't tell them apart, so keys made to collide cost a sort.
 pub fn checkUniqueKeys(gpa: Allocator, fields: []const Field, diag: ?*Diagnostic) Error!void {
-    const pairwise = 16;
-    if (fields.len > pairwise) return gpa.free(try sortedFields(gpa, fields, diag));
-    for (fields, 0..) |a, i| {
-        for (fields[i + 1 ..]) |b| {
-            // The error `sortedFields` gives: the first duplicate in key order.
-            if (std.mem.eql(u8, a.key, b.key)) return gpa.free(try sortedFields(gpa, fields, diag));
+    if (fields.len < 2) return;
+    if (fields.len <= keys.pairwise) {
+        for (fields[1..], 1..) |a, i| {
+            for (fields[0..i]) |b| {
+                if (std.mem.eql(u8, a.key, b.key)) return gpa.free(try sortedFields(gpa, fields, diag));
+            }
         }
-    }
+    } else if (!try distinctHashes(gpa, fields)) gpa.free(try sortedFields(gpa, fields, diag));
+}
+
+/// Whether the hashes tell all keys apart. Never inlined: its table would
+/// grow the frames of the recursive writers (spec §7).
+noinline fn distinctHashes(gpa: Allocator, fields: []const Field) Allocator.Error!bool {
+    var small: [128]u64 = undefined;
+    const size = try Hashes.sizeFor(fields.len);
+    const slots = if (size <= small.len) small[0..size] else try gpa.alloc(u64, size);
+    defer if (size > small.len) gpa.free(slots);
+    var hashes: Hashes = .init(slots);
+    for (fields) |f| if (!hashes.add(f.key)) return false;
+    return true;
 }
 
 /// Whether a character is written as an escape in every string (spec §11,
 /// §12): control characters, bidi controls, U+2028 and U+2029.
 pub fn mustEscape(cp: u21) bool {
     return v.isControl(cp) or v.isBidi(cp) or cp == 0x2028 or cp == 0x2029;
+}
+
+/// Appends a text that is short as a rule (a key, a tag, a number), without
+/// a call to copy it.
+pub fn appendShort(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
+    try out.ensureUnusedCapacity(gpa, s.len);
+    appendShortAssumeCapacity(out, s);
+}
+
+fn appendShortAssumeCapacity(out: *std.ArrayList(u8), s: []const u8) void {
+    const to = out.addManyAsSliceAssumeCapacity(s.len);
+    inline for (.{ 8, 4, 2, 1 }) |n| {
+        // Two pieces that overlap unless they are the whole.
+        if (s.len >= n and s.len <= 2 * n) {
+            const first = s[0..n].*;
+            const last = s[s.len - n ..][0..n].*;
+            to[0..n].* = first;
+            to[s.len - n ..][0..n].* = last;
+            return;
+        }
+    }
+    @memcpy(to, s);
 }
 
 /// Appends a string as `"…"` with the minimal escapes of spec §12 (the
@@ -238,7 +282,7 @@ pub fn appendQuoted(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allo
     var run: usize = 0;
     var i: usize = 0;
     while (true) {
-        i = plainEnd(s, i);
+        i = v.plainEnd(s, i);
         if (i == s.len) break;
         const d = v.decode(s, i);
         if (s[i] >= 0x80 and !mustEscape(d.cp)) {
@@ -252,6 +296,14 @@ pub fn appendQuoted(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allo
     }
     try out.appendSlice(gpa, s[run..]);
     try out.append(gpa, '"');
+}
+
+/// Appends a string that needs no escape (`Checker.visit`) as `"…"`.
+pub fn appendPlain(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allocator.Error!void {
+    try out.ensureUnusedCapacity(gpa, s.len + 2);
+    out.appendAssumeCapacity('"');
+    appendShortAssumeCapacity(out, s);
+    out.appendAssumeCapacity('"');
 }
 
 /// One character of a `"…"` string, escaped where it must be.
@@ -271,41 +323,48 @@ pub fn appendUnicodeEscape(gpa: Allocator, out: *std.ArrayList(u8), cp: u21) All
     try out.appendSlice(gpa, std.fmt.bufPrint(&buf, "\\u{{{X}}}", .{cp}) catch unreachable);
 }
 
-/// The end of the run of characters from `s[i]` that a `"…"` string has as
-/// they are, one byte each: ASCII without control characters, `"` and `\`.
-fn plainEnd(s: []const u8, start: usize) usize {
-    var i = start;
-    inline for (.{ 16, 8 }) |n| {
-        const V = @Vector(n, u8);
-        while (i + n <= s.len) {
-            const x: V = s[i..][0..n].*;
-            const plain = (x -% @as(V, @splat(0x20))) < @as(V, @splat(0x7F - 0x20));
-            const escaped = (x == @as(V, @splat('"'))) | (x == @as(V, @splat('\\')));
-            if (!@reduce(.And, plain) or @reduce(.Or, escaped)) break;
-            i += n;
-        }
-    }
-    while (i < s.len and s[i] >= 0x20 and s[i] < 0x7F and s[i] != '"' and s[i] != '\\') i += 1;
-    return i;
-}
+/// The characters of a string, and how many more its `"…"` form has for
+/// escapes: none means that its bytes are written as they are.
+const Measure = struct { characters: u64, escapes: u64 };
 
-/// The characters of `appendQuoted`'s result.
-pub fn quotedLength(s: []const u8) u64 {
-    var n: u64 = 2;
+/// Measures a string in one walk; null when it isn't UTF-8.
+fn measure(s: []const u8) ?Measure {
+    var m: Measure = .{ .characters = s.len, .escapes = 0 };
     var i: usize = 0;
     while (true) {
-        const end = plainEnd(s, i);
-        n += end - i;
-        i = end;
-        if (i == s.len) return n;
-        const d = v.decode(s, i);
-        i += d.len;
-        n += switch (d.cp) {
-            '"', '\\', '\n', '\r', '\t' => 2,
-            // `\u{1B}`: four characters around the digits.
-            else => if (mustEscape(d.cp)) 4 + std.math.log2_int(u21, @max(d.cp, 1)) / 4 + 1 else 1,
-        };
+        i = v.plainEnd(s, i);
+        // The characters that aren't plain often stand side by side.
+        while (true) {
+            if (i == s.len) return m;
+            const c = s[i];
+            if (c >= 0x80) {
+                const n = v.utf8Sequence(s, i) orelse return null;
+                m.characters -= n - 1;
+                // C1 controls start with C2, bidi controls and separators with E2.
+                if ((c == 0xC2 or c == 0xE2) and mustEscape(v.decode(s, i).cp)) m.escapes += escapeLength(v.decode(s, i).cp) - 1;
+                i += n;
+                continue;
+            }
+            switch (c) {
+                '"', '\\', '\n', '\r', '\t' => m.escapes += 1,
+                0...8, 11, 12, 14...0x1F, 0x7F => m.escapes += escapeLength(c) - 1,
+                else => break,
+            }
+            i += 1;
+        }
     }
+}
+
+/// The characters of `\u{1B}`: four around the digits.
+fn escapeLength(cp: u21) u64 {
+    return 4 + std.math.log2_int(u21, @max(cp, 1)) / 4 + 1;
+}
+
+/// The characters of `appendQuoted`'s result (for a string that isn't UTF-8,
+/// which has none, its bytes).
+pub fn quotedLength(s: []const u8) u64 {
+    const m = measure(s) orelse Measure{ .characters = s.len, .escapes = 0 };
+    return 2 + m.characters + m.escapes;
 }
 
 /// The characters of `appendKey`'s result.
@@ -315,16 +374,14 @@ pub fn keyLength(key: []const u8) u64 {
 
 /// A key: bare if it is an identifier, else a string.
 pub fn appendKey(gpa: Allocator, out: *std.ArrayList(u8), key: []const u8) Allocator.Error!void {
-    if (v.isBareKey(key)) return out.appendSlice(gpa, key);
+    if (v.isBareKey(key)) return appendShort(gpa, out, key);
     return appendQuoted(gpa, out, key);
 }
 
 pub fn appendHex(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!void {
     const digits = "0123456789abcdef";
-    for (bytes) |b| {
-        try out.append(gpa, digits[b >> 4]);
-        try out.append(gpa, digits[b & 15]);
-    }
+    try out.ensureUnusedCapacity(gpa, 2 * bytes.len);
+    for (bytes) |b| out.appendSliceAssumeCapacity(&.{ digits[b >> 4], digits[b & 15] });
 }
 
 /// A container the canonical writer has opened: what is left to write in
@@ -387,10 +444,10 @@ fn writeCanonical(gpa: Allocator, out: *std.ArrayList(u8), root: Value, checker:
 
 /// Writes a value, or its opening and pushes its frame.
 fn openValue(gpa: Allocator, out: *std.ArrayList(u8), val: Value, checker: *Checker, stack: *std.ArrayList(Frame)) Error!void {
-    try checker.visit(val, @intCast(@min(stack.items.len, std.math.maxInt(u32))));
+    const plain = try checker.visit(val, @intCast(@min(stack.items.len, std.math.maxInt(u32) - 1)));
     switch (val) {
-        .number => |n| try out.appendSlice(gpa, n),
-        .string => |s| try appendQuoted(gpa, out, s),
+        .number => |n| try appendShort(gpa, out, n),
+        .string => |s| try if (plain) appendPlain(gpa, out, s) else appendQuoted(gpa, out, s),
         .bytes => |b| {
             try out.appendSlice(gpa, "x\"");
             try appendHex(gpa, out, b);
@@ -460,7 +517,7 @@ pub fn checkWritableAt(gpa: Allocator, val: Value, options: WriteOptions, index:
 }
 
 fn checkTree(gpa: Allocator, checker: *Checker, val: Value, depth: u32) Error!void {
-    try checker.visit(val, depth);
+    _ = try checker.visit(val, depth);
     const inner = Checker.childDepth(val, depth);
     switch (val) {
         .array => |items| for (items) |x| try checkTree(gpa, checker, x, inner),

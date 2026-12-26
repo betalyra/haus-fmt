@@ -803,6 +803,13 @@ fn CtxOf(comptime all_mode: bool) type {
         allowed: u64 = 1024,
         /// A check's cap of hints, counted apart from its errors.
         hint_cap: ?*HintCap = null,
+        /// Whether the containers of the result are kept: not while a value is
+        /// only checked, outside the types whose rules read their parts (nor
+        /// with codecs, which take them).
+        keep: bool = true,
+        /// The places in their types of the fields of the records being
+        /// decoded, an outer record's before an inner one's.
+        slots: std.ArrayList(u32) = .empty,
 
         fn collecting(c: *const Self) bool {
             return all_mode and c.secret_depth == 0;
@@ -834,6 +841,9 @@ fn CtxOf(comptime all_mode: bool) type {
         /// codec, a step of its own: the frame of the recursive `decode`
         /// stays as small as without (spec §7).
         noinline fn named(c: *Self, def: *const Def, val: Value, path: *const Path) Error!Decoded {
+            const keep = c.keep;
+            defer c.keep = keep;
+            c.keep = true;
             return c.finishDef(def, try @call(.never_inline, Self.decode, .{ c, def.end.body, val, path }), path);
         }
 
@@ -1004,23 +1014,24 @@ fn CtxOf(comptime all_mode: bool) type {
                 .Bool => return c.variant(&schema_mod.bool_variant, val, path),
                 .Array => {
                     if (val != .array) return c.mismatch(path, "an array", val);
-                    const out = try c.arena.alloc(Decoded, val.array.len);
+                    const out = try c.arena.alloc(Decoded, if (c.keep) val.array.len else 0);
                     var failed = false;
                     for (val.array, 0..) |item, i| {
                         const p = path.index(i);
-                        out[i] = c.decode(arg, item, &p) catch |e| {
+                        const d = c.decode(arg, item, &p) catch |e| {
                             if (!all_mode) return e;
                             try c.goOn(e);
                             failed = true;
                             continue;
                         };
+                        if (c.keep) out[i] = d;
                     }
                     if (failed) return error.Haus;
                     return .{ .array = out };
                 },
                 .Map => {
                     if (val != .record) return c.mismatch(path, "a record (a Map)", val);
-                    const out = try c.arena.alloc(Decoded.Entry, val.record.len);
+                    const out = try c.arena.alloc(Decoded.Entry, if (c.keep) val.record.len else 0);
                     var failed = false;
                     for (val.record, 0..) |f, i| {
                         const p = path.key(f.key);
@@ -1030,7 +1041,7 @@ fn CtxOf(comptime all_mode: bool) type {
                             failed = true;
                             continue;
                         };
-                        out[i] = .{ .key = f.key, .value = d };
+                        if (c.keep) out[i] = .{ .key = f.key, .value = d };
                     }
                     if (failed) return error.Haus;
                     return .{ .map = out };
@@ -1078,7 +1089,8 @@ fn CtxOf(comptime all_mode: bool) type {
             };
             if (range) |r| {
                 const digits = if (text[0] == '-') text.len - 1 else text.len;
-                const n: ?i128 = if (digits > 30) null else std.fmt.parseInt(i128, text, 10) catch null;
+                // Up to 18 digits fit in 64 bits, which are read faster.
+                const n: ?i128 = if (digits <= 18) std.fmt.parseInt(i64, text, 10) catch null else if (digits > 30) null else std.fmt.parseInt(i128, text, 10) catch null;
                 if (n == null or n.? < r.min or n.? > r.max) {
                     return c.fail(.@"out-of-range", path, "{f} is outside the range of {s} ({d} to {d})", .{ errors.quoted(text), @tagName(b), r.min, r.max });
                 }
@@ -1135,12 +1147,15 @@ fn CtxOf(comptime all_mode: bool) type {
             // Each field's place in the type, looked up once. A step per
             // field present, none for those the type lists.
             const absent = std.math.maxInt(u32);
-            const slots = try c.arena.alloc(u32, data.len);
+            const base = c.slots.items.len;
+            defer c.slots.shrinkRetainingCapacity(base);
+            var listed: usize = 0;
             var required: u32 = 0;
             var guess: usize = 0;
-            for (data, slots) |f, *slot| {
+            for (data, try c.slots.addManyAsSlice(c.arena, data.len)) |f, *slot| {
                 slot.* = shape.find(f.key, guess) orelse absent;
                 if (slot.* == absent) continue;
+                listed += 1;
                 guess = slot.* + 1;
                 if (!shape.fields[slot.*].optional) required += 1;
             }
@@ -1148,12 +1163,12 @@ fn CtxOf(comptime all_mode: bool) type {
             // each missing one at the record, the others each at its own place.
             var failed = false;
             if (required < shape.required) {
-                try c.missing(shape, slots, path);
+                try c.missing(shape, c.slots.items[base..], path);
                 failed = true;
             }
-            var out: std.ArrayList(Decoded.Entry) = .empty;
-            try out.ensureTotalCapacity(c.arena, data.len);
-            for (data, slots) |f, slot| {
+            var out: std.ArrayList(Decoded.Entry) = .initBuffer(try c.arena.alloc(Decoded.Entry, if (c.keep) listed else 0));
+            for (data, base..) |f, at| {
+                const slot = c.slots.items[at];
                 const p = path.key(f.key);
                 if (slot != absent) {
                     if (shape.fields[slot].deprecated != null) try c.hint(.deprecated, &p);
@@ -1163,7 +1178,7 @@ fn CtxOf(comptime all_mode: bool) type {
                         failed = true;
                         continue;
                     };
-                    out.appendAssumeCapacity(.{ .key = f.key, .value = d });
+                    if (c.keep) out.appendAssumeCapacity(.{ .key = f.key, .value = d });
                 } else if (shape.closed) {
                     const e = c.fail(.@"unknown-field", &p, "not a field of this closed record", .{});
                     if (!all_mode) return e;
@@ -1230,16 +1245,17 @@ fn CtxOf(comptime all_mode: bool) type {
                         var buf: [32]u8 = undefined;
                         return c.payload(vt, path, x.tag, std.fmt.bufPrint(&buf, "{d} argument{s}", .{ types.len, if (types.len == 1) "" else "s" }) catch unreachable);
                     }
-                    const args = try c.arena.alloc(Decoded, x.args.len);
+                    const args = try c.arena.alloc(Decoded, if (c.keep) x.args.len else 0);
                     var failed = false;
                     for (x.args, types, 0..) |a, t, i| {
                         const p = path.index(i);
-                        args[i] = c.decode(t, a, &p) catch |e| {
+                        const d = c.decode(t, a, &p) catch |e| {
                             if (!all_mode) return e;
                             try c.goOn(e);
                             failed = true;
                             continue;
                         };
+                        if (c.keep) args[i] = d;
                     }
                     if (failed) return error.Haus;
                     return .{ .variant = .{ .tag = x.tag, .args = args } };
@@ -1341,10 +1357,11 @@ pub fn decode(arena: Allocator, def: *const Def, val: Value, options: DecodeOpti
 }
 
 /// `decode` of a value already known to be within the depth limit, which
-/// is at most the supported depth.
-fn decodeWithin(arena: Allocator, def: *const Def, val: Value, options: DecodeOptions) Error!Decoded {
+/// is at most the supported depth. Without `keep`, the value is only checked:
+/// the result's parts may be missing.
+fn decodeWithin(arena: Allocator, def: *const Def, val: Value, options: DecodeOptions, keep: bool) Error!Decoded {
     std.debug.assert(options.limits.max_depth <= v.Limits.supported_depth);
-    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .refuse_secrets = options.refuse_secrets };
+    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .refuse_secrets = options.refuse_secrets, .keep = keep or options.codecs != null };
     const base = options.base orelse &Path.root;
     return c.decode(whole(def), val, base);
 }
@@ -1709,7 +1726,7 @@ pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOpti
     const decode_options: DecodeOptions = .{ .diagnostic = &inner, .limits = options.limits, .codecs = options.codecs, .refuse_secrets = !options.reveal_secrets };
     // `checkWritable` has checked the depth limit as `decode` does: it
     // needn't walk the value for it again.
-    _ = decodeWithin(arena, def, val, decode_options) catch |e| switch (e) {
+    _ = decodeWithin(arena, def, val, decode_options, false) catch |e| switch (e) {
         error.Haus => {
             if (options.diagnostic) |dg| {
                 if (inner.code == .@"invalid-secret") {
@@ -1860,10 +1877,10 @@ pub fn decodeText(gpa: Allocator, arena: Allocator, def: *const Def, text: []con
         return .{ .array = out.items };
     }
     const root = @import("root.zig");
-    const parsed = try root.parseAll(arena, text, .{ .limits = options.limits, .diagnostic = options.diagnostic });
-    if (parsed.value.len != 1) {
+    const values = try root.parseInto(arena, gpa, text, .{ .limits = options.limits, .diagnostic = options.diagnostic });
+    if (values.len != 1) {
         if (options.diagnostic) |d| {
-            d.set(.@"not-one-value", "expected one value, found {s}", .{if (parsed.value.len == 0) "none" else "more than one"});
+            d.set(.@"not-one-value", "expected one value, found {s}", .{if (values.len == 0) "none" else "more than one"});
             d.line = 0;
             d.column = 0;
             d.setPath("$");
@@ -1872,7 +1889,7 @@ pub fn decodeText(gpa: Allocator, arena: Allocator, def: *const Def, text: []con
     }
     // The parser has checked the depth limit (at most the supported depth,
     // or it would have failed), counting levels as `decode` does.
-    return decodeWithin(arena, def, parsed.value[0], .{ .diagnostic = options.diagnostic, .hints = options.hints, .limits = options.limits, .codecs = options.codecs });
+    return decodeWithin(arena, def, values[0], .{ .diagnostic = options.diagnostic, .hints = options.hints, .limits = options.limits, .codecs = options.codecs }, true);
 }
 
 /// Encodes what `decodeText` gave: an array of the items' values for a

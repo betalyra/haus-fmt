@@ -431,7 +431,7 @@ pub export fn haus_spec_version() [*:0]const u8 {
 fn parseInto(doc: *Doc, text: []const u8, d: *Diagnostic, limits: haus.Limits) haus.Error![]Value {
     try haus.checkLimits(limits, d);
     try haus.checkText(text, limits, d);
-    var p = haus.parser.Parser.init(doc.a(), allocator, text, limits, d);
+    var p = try haus.parser.Parser.keep(doc.a(), allocator, text, limits, d);
     defer p.deinit();
     return p.parseFile();
 }

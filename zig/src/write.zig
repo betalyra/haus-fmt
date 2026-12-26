@@ -167,7 +167,7 @@ const FromValues = struct {
     checker: canon.Checker,
 
     fn node(b: *FromValues, val: Value, depth: u32) Error!*Node {
-        try b.checker.visit(val, depth);
+        _ = try b.checker.visit(val, depth);
         const inner = canon.Checker.childDepth(val, depth);
         const kind: Kind = switch (val) {
             .number => |n| .{ .atom = n },
@@ -199,9 +199,8 @@ const FromValues = struct {
     }
 
     fn record(b: *FromValues, fields: []const v.Field, depth: u32) Error!Container {
-        // Duplicate keys: checked on a sorted copy (the keys themselves are
-        // checked with their record, in `visit`).
-        b.gpa.free(try canon.sortedFields(b.gpa, fields, b.checker.options.diagnostic));
+        // The keys themselves are checked with their record, in `visit`.
+        try canon.checkUniqueKeys(b.gpa, fields, b.checker.options.diagnostic);
         const out = try b.arena.alloc(Entry, fields.len);
         for (fields, 0..) |f, i| out[i] = .{ .key = f.key, .value = try b.node(f.value, depth) };
         return .{ .entries = out };
@@ -221,10 +220,6 @@ const Flat = struct {
     minimised: bool,
     sink: ?*std.Io.Writer = null,
 
-    fn put(f: *Flat, s: []const u8) Allocator.Error!void {
-        try f.out.appendSlice(f.gpa, s);
-    }
-
     /// Punctuation: a byte or two, appended without a call to copy them.
     inline fn lit(f: *Flat, comptime s: []const u8) Allocator.Error!void {
         try f.out.ensureUnusedCapacity(f.gpa, s.len);
@@ -238,11 +233,11 @@ const Flat = struct {
 
     fn value(f: *Flat, val: Value, depth: u32) canon.SinkError!void {
         try canon.passOn(f.out, f.sink);
-        try f.checker.visit(val, depth);
+        const plain = try f.checker.visit(val, depth);
         const inner = canon.Checker.childDepth(val, depth);
         switch (val) {
-            .number => |n| try f.put(n),
-            .string => |s| try canon.appendQuoted(f.gpa, f.out, s),
+            .number => |n| try canon.appendShort(f.gpa, f.out, n),
+            .string => |s| try if (plain) canon.appendPlain(f.gpa, f.out, s) else canon.appendQuoted(f.gpa, f.out, s),
             .bytes => |bytes| {
                 try f.lit("x\"");
                 try canon.appendHex(f.gpa, f.out, bytes);
@@ -253,15 +248,15 @@ const Flat = struct {
                 try f.values(items, inner);
                 try f.lit("]");
             },
-            .record => |fields| try f.record(fields, inner),
+            .record => |fields| try f.record(fields, inner, plain),
             .variant => |x| {
-                if (x.args.len == 0) return f.put(x.tag);
+                if (x.args.len == 0) return canon.appendShort(f.gpa, f.out, x.tag);
                 if (x.args.len == 1 and x.args[0] == .record) {
-                    try f.put(x.tag);
+                    try canon.appendShort(f.gpa, f.out, x.tag);
                     try f.punct("", " ");
-                    return f.record(x.args[0].record, inner);
+                    return f.record(x.args[0].record, inner, plain);
                 }
-                try f.put(x.tag);
+                try canon.appendShort(f.gpa, f.out, x.tag);
                 try f.lit("(");
                 try f.values(x.args, inner);
                 try f.lit(")");
@@ -276,13 +271,14 @@ const Flat = struct {
         }
     }
 
-    fn record(f: *Flat, fields: []const v.Field, depth: u32) canon.SinkError!void {
+    /// `bare`: whether all keys are.
+    fn record(f: *Flat, fields: []const v.Field, depth: u32, bare: bool) canon.SinkError!void {
         try canon.checkUniqueKeys(f.gpa, fields, f.checker.options.diagnostic);
         if (fields.len == 0) return f.lit("{}");
         try f.punct("{", "{ ");
         for (fields, 0..) |field, i| {
             if (i > 0) try f.punct(",", ", ");
-            try canon.appendKey(f.gpa, f.out, field.key);
+            if (bare) try canon.appendShort(f.gpa, f.out, field.key) else try canon.appendKey(f.gpa, f.out, field.key);
             try f.punct(":", ": ");
             try f.value(field.value, depth);
         }
