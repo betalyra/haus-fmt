@@ -1,0 +1,368 @@
+namespace haus
+
+priv fn sd_field_get(fs: [Field], name: str) -> Option<Value> {
+    for f in fs {
+        if f.key == name {
+            return .Some(f.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn sd_str_field(fs: [Field], name: str) -> str {
+    match sd_field_get(fs, name) {
+        .Some(.String(s)) => s.clone()
+        _ => ""
+    }
+}
+
+priv fn run_schema_cases_file(stem: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let schema_raw = std.sys.Fs.read("../test-suite/schema/${stem}.schema.haus")?
+    let schema = check_schema_bytes(schema_raw.view_of())?
+    let cases_raw = std.sys.Fs.read("../test-suite/schema/${stem}.cases.haus")?
+    let cases = parse_all_bytes(cases_raw.view_of())?
+    let failures: Vec<str> = []
+    let lim = Limits.default()
+
+    for idx in 0..cases.len() {
+        let item = cases[idx]
+        match item {
+            .Variant { tag: "Ok", args } if args.len() == 1 => {
+                let .Record(fs) = args[0] else { continue }
+                let tname = sd_str_field(fs.view_of(), "type")
+                let .Some(input) = sd_field_get(fs.view_of(), "input") else { continue }
+                let expected = match sd_field_get(fs.view_of(), "output") {
+                    .Some(v) => move v
+                    .None => input.clone()
+                }
+                let secrets_want: Vec<str> = []
+                if sd_field_get(fs.view_of(), "secrets") is .Some(.Array(xs)) {
+                    for x in xs {
+                        if x is .String(s) {
+                            secrets_want.push(s.clone())
+                        }
+                    }
+                }
+                let .Some(di) = schema.entry_defs.lookup(tname) else {
+                    failures.push("${stem}[${idx}]: unknown type ${tname}")
+                    continue
+                }
+                match try decode_value_with(schema, schema.rules, di, input, lim, true) {
+                    .Err(e) => failures.push("${stem}[${idx}] Ok(${tname}): decode err ${e.code} at ${e.path}: ${e.message}")
+                    .Ok(dec) => {
+                        if !secrets_want.is_empty() {
+                            match try encode_decoded(dec, false, lim) {
+                                .Ok(_) => failures.push("${stem}[${idx}] Ok(${tname}): expected cannot-encode without reveal_secrets")
+                                .Err(e) => {
+                                    if e.code != "cannot-encode" {
+                                        failures.push("${stem}[${idx}] Ok(${tname}): expected cannot-encode, got ${e.code}")
+                                    }
+                                    let found_path = for sp in secrets_want {
+                                        if sp == e.path {
+                                            break true
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                    if !found_path {
+                                        failures.push("${stem}[${idx}] Ok(${tname}): cannot-encode at ${e.path}, not in secrets")
+                                    }
+                                }
+                            }
+                            let got_sp = secret_paths(dec)
+                            got_sp.sort()
+                            let want_sp = secrets_want.clone()
+                            want_sp.sort()
+                            if got_sp != want_sp {
+                                failures.push("${stem}[${idx}] Ok(${tname}): secret_paths mismatch")
+                            }
+                        }
+                        match try encode_decoded(dec, !secrets_want.is_empty(), lim) {
+                            .Err(e) => failures.push("${stem}[${idx}] Ok(${tname}): encode err ${e.code} at ${e.path}: ${e.message}")
+                            .Ok(enc) => {
+                                if !equals(enc, expected) {
+                                    failures.push("${stem}[${idx}] Ok(${tname}): output mismatch: got=${canonical(enc)} want=${canonical(expected)}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .Variant { tag: "Err", args } if args.len() == 1 => {
+                let .Record(fs) = args[0] else { continue }
+                let tname = sd_str_field(fs.view_of(), "type")
+                let .Some(input) = sd_field_get(fs.view_of(), "input") else { continue }
+                let want_code = sd_str_field(fs.view_of(), "code")
+                let want_path = sd_str_field(fs.view_of(), "path")
+                let hides: Vec<str> = []
+                if sd_field_get(fs.view_of(), "hides") is .Some(.Array(xs)) {
+                    for x in xs {
+                        if x is .String(s) {
+                            hides.push(s.clone())
+                        }
+                    }
+                }
+                let .Some(di) = schema.entry_defs.lookup(tname) else {
+                    failures.push("${stem}[${idx}]: unknown type ${tname}")
+                    continue
+                }
+                match try decode_value_with(schema, schema.rules, di, input, lim, true) {
+                    .Ok(_) => failures.push("${stem}[${idx}] Err(${tname}): expected ${want_code} at ${want_path}, got Ok")
+                    .Err(e) => {
+                        if e.code != want_code || e.path != want_path {
+                            failures.push("${stem}[${idx}] Err(${tname}): got ${e.code} at ${e.path}, want ${want_code} at ${want_path}")
+                        }
+                        for h in hides {
+                            if std.text.contains(e.message, h) {
+                                failures.push("${stem}[${idx}] Err(${tname}): message leaked secret '${h}': ${e.message}")
+                            }
+                        }
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    move failures
+}
+
+test "conformance: schema/*.cases.haus (all 10 suites)" {
+    provide { std.sys.SystemFs } {
+        let stems: Vec<str> = [
+            "attributes",
+            "builtins",
+            "compiled",
+            "many-types",
+            "numbers",
+            "records",
+            "spreads",
+            "time",
+            "types",
+            "variants",
+        ]
+        let all_failures: Vec<str> = []
+        for stem in stems {
+            let fs = run_schema_cases_file(stem)?
+            for f in fs {
+                all_failures.push(f.clone())
+            }
+        }
+        let summary = std.text.join(all_failures, "\n")
+        assert summary == ""
+    }
+}
+
+priv fn format_check_issue(iss: CheckIssue) -> str {
+    match iss {
+        .Err(e) => "Error(${e.code},${e.path})"
+        .Hint { code, path } => "Hint(${code},${path})"
+        .Syntax(e) => {
+            let (l, c) = match e.place {
+                .At { line, column } => (line, column)
+                _ => (0u64, 0u64)
+            }
+            "Syntax(${e.code},${l},${c})"
+        }
+        .Stopped(_) => "Stopped"
+    }
+}
+
+priv fn format_expected_issue(v: Value) -> str {
+    match v {
+        .Variant { tag: "Error", args } if args.len() == 2 => {
+            if args[0] is .String(c) && args[1] is .String(p) {
+                "Error(${c},${p})"
+            } else {
+                "?"
+            }
+        }
+        .Variant { tag: "Hint", args } if args.len() == 2 => {
+            if args[0] is .String(c) && args[1] is .String(p) {
+                "Hint(${c},${p})"
+            } else {
+                "?"
+            }
+        }
+        .Variant { tag: "Syntax", args } if args.len() == 3 => {
+            if args[0] is .String(c) && args[1] is .Number(l) && args[2] is .Number(col) {
+                "Syntax(${c},${l},${col})"
+            } else {
+                "?"
+            }
+        }
+        .Variant { tag: "Stopped", .. } => "Stopped"
+        _ => "?"
+    }
+}
+
+test "conformance: check/cases.haus Data cases" {
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/check/cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        let failures: Vec<str> = []
+        let count: u64 = 0
+        let lim = Limits.default()
+
+        for idx in 0..cases.len() {
+            let .Variant { tag: "Data", args } = cases[idx] else { continue }
+            if args.len() != 1 { continue }
+            let .Record(fs) = args[0] else { continue }
+            count += 1
+            let schema_text = sd_str_field(fs.view_of(), "schema")
+            let tname = sd_str_field(fs.view_of(), "type")
+            let data_bytes: Vec<u8> = match sd_field_get(fs.view_of(), "data") {
+                .Some(.String(s)) => {
+                    let bs = std.bytes.of_str(s)
+                    let out: Vec<u8> = Vec.with_capacity(bs.len())
+                    for i in 0..bs.len() {
+                        out.push(bs.byte(i))
+                    }
+                    move out
+                }
+                .Some(.Bytes(bs)) => bs.clone()
+                _ => []
+            }
+            let want: Vec<str> = []
+            if sd_field_get(fs.view_of(), "issues") is .Some(.Array(xs)) {
+                for x in xs {
+                    want.push(format_expected_issue(x))
+                }
+            }
+            let sbs = std.bytes.of_str(schema_text)
+            let schema = check_schema_bytes(sbs.view_of())?
+            let .Some(di) = schema.entry_defs.lookup(tname) else {
+                failures.push("Data[${idx}]: unknown type ${tname}")
+                continue
+            }
+            let first_mode = match sd_field_get(fs.view_of(), "first") {
+                .Some(.Variant { tag: "True", .. }) => true
+                _ => false
+            }
+            let issues = check_data_text(schema, di, data_bytes.view_of(), CheckOptions { first: first_mode, hints: true, cut: true, strict: false }, lim)
+            let got: Vec<str> = []
+            for iss in issues {
+                got.push(format_check_issue(iss))
+            }
+            got.sort()
+            want.sort()
+            if got != want {
+                failures.push("Data[${idx}]: got=[${std.text.join(got, ", ")}] want=[${std.text.join(want, ", ")}]")
+            }
+        }
+        assert count > 0
+        let summary = std.text.join(failures, "\n")
+        assert summary == ""
+    }
+}
+
+test "conformance: stream/typed.cases.haus" {
+    provide { std.sys.SystemFs } {
+        let sraw = std.sys.Fs.read("../test-suite/stream/typed.schema.haus")?
+        let schema = check_schema_bytes(sraw.view_of())?
+        let craw = std.sys.Fs.read("../test-suite/stream/typed.cases.haus")?
+        let cases = parse_all_bytes(craw.view_of())?
+        let failures: Vec<str> = []
+        let lim = Limits.default()
+
+        for idx in 0..cases.len() {
+            match cases[idx] {
+                .Variant { tag: "Ok", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let tname = sd_str_field(fs.view_of(), "type")
+                    let .Some(expected) = sd_field_get(fs.view_of(), "output") else { continue }
+                    let text_bytes: Vec<u8> = match sd_field_get(fs.view_of(), "text") {
+                        .Some(.String(s)) => {
+                            let bs = std.bytes.of_str(s)
+                            let out: Vec<u8> = Vec.with_capacity(bs.len())
+                            for i in 0..bs.len() { out.push(bs.byte(i)) }
+                            move out
+                        }
+                        .Some(.Bytes(bs)) => bs.clone()
+                        _ => []
+                    }
+                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                        failures.push("typed[${idx}]: unknown type ${tname}")
+                        continue
+                    }
+                    if schema.defs[di].is_stream {
+                        // Test 1-byte chunks
+                        let chunks: Vec<Vec<u8>> = Vec.with_capacity(text_bytes.len())
+                        for b in text_bytes {
+                            chunks.push([b])
+                        }
+                        let (decs, issues) = decode_stream_chunks(schema, di, chunks.view_of(), CheckOptions { first: true, hints: false, cut: false, strict: false }, lim)
+                        if !issues.is_empty() {
+                            failures.push("typed[${idx}] Ok(${tname}): unexpected issue ${format_check_issue(issues[0])}")
+                            continue
+                        }
+                        let vals: Vec<Value> = []
+                        for d in decs {
+                            match try encode_decoded(d, false, lim) {
+                                .Ok(v) => vals.push(move v)
+                                .Err(e) => failures.push("typed[${idx}] Ok(${tname}): encode err ${e.code}")
+                            }
+                        }
+                        if !equals(.Array(move vals), expected) {
+                            failures.push("typed[${idx}] Ok(${tname}): stream output mismatch")
+                        }
+                    } else {
+                        let vals = parse_all_bytes_with(text_bytes.view_of(), lim)?
+                        if vals.len() != 1 {
+                            failures.push("typed[${idx}] Ok(${tname}): expected 1 value")
+                            continue
+                        }
+                        match try decode_value_with(schema, schema.rules, di, vals[0], lim, true) {
+                            .Err(e) => failures.push("typed[${idx}] Ok(${tname}): decode err ${e.code}")
+                            .Ok(d) => {
+                                match try encode_decoded(d, false, lim) {
+                                    .Err(e) => failures.push("typed[${idx}] Ok(${tname}): encode err ${e.code}")
+                                    .Ok(v) => {
+                                        if !equals(v, expected) {
+                                            failures.push("typed[${idx}] Ok(${tname}): doc output mismatch")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .Variant { tag: "Err", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let tname = sd_str_field(fs.view_of(), "type")
+                    let want_code = sd_str_field(fs.view_of(), "code")
+                    let want_path = sd_str_field(fs.view_of(), "path")
+                    let text_bytes: Vec<u8> = match sd_field_get(fs.view_of(), "text") {
+                        .Some(.String(s)) => {
+                            let bs = std.bytes.of_str(s)
+                            let out: Vec<u8> = Vec.with_capacity(bs.len())
+                            for i in 0..bs.len() { out.push(bs.byte(i)) }
+                            move out
+                        }
+                        .Some(.Bytes(bs)) => bs.clone()
+                        _ => []
+                    }
+                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                        failures.push("typed[${idx}]: unknown type ${tname}")
+                        continue
+                    }
+                    let issues = check_data_text(schema, di, text_bytes.view_of(), CheckOptions { first: true, hints: false, cut: false, strict: false }, lim)
+                    if issues.is_empty() {
+                        failures.push("typed[${idx}] Err(${tname}): expected ${want_code} at ${want_path}, got Ok")
+                    } else {
+                        let (gc, gp) = match issues[0] {
+                            .Err(e) => (e.code.clone(), e.path.clone())
+                            .Syntax(e) => (e.code.clone(), "$")
+                            _ => ("other", "")
+                        }
+                        if gc != want_code || gp != want_path {
+                            failures.push("typed[${idx}] Err(${tname}): got ${gc} at ${gp}, want ${want_code} at ${want_path}")
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        let summary = std.text.join(failures, "\n")
+        assert summary == ""
+    }
+}

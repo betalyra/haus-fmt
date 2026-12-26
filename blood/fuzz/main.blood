@@ -50,6 +50,7 @@ priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails {
     let args = std.os.args()
     let canonical_mode = false
     let stream_mode = false
+    let rules_mode = false
     let idx: u64 = 0
     if idx < args.len() && args[idx] == "--canonical" {
         canonical_mode = true
@@ -57,14 +58,33 @@ priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails {
     } else if idx < args.len() && args[idx] == "--stream" {
         stream_mode = true
         idx += 1
+    } else if idx < args.len() && args[idx] == "--rules" {
+        rules_mode = true
+        idx += 1
     }
     if idx + 2 != args.len() {
-        std.sys.Stdio.eprintln("usage: blood-runner [--canonical|--stream] DIR N")
+        std.sys.Stdio.eprintln("usage: blood-runner [--canonical|--stream|--rules] DIR N")
         return 2
     }
     let dir = args[idx]
     let count = std.num.parse_u64(args[idx + 1])?
     let out = std.bytes.Bytes.with_capacity(65536)
+
+    if rules_mode {
+        for i in 0..count {
+            let rpath = "${dir}/${pad5(i)}.rules"
+            let cpath = "${dir}/${pad5(i)}.cases"
+            let rraw = std.sys.Fs.read(rpath)?
+            let craw = std.sys.Fs.read_text(cpath)?
+            let lines = haus.run_rule_batch_section(i, rraw.view_of(), craw)
+            for l in lines {
+                out.push_str(l)
+                out.push_byte('\n')
+            }
+        }
+        std.sys.Stdio.write_out(out.view_of())?
+        return 0
+    }
 
     for i in 0..count {
         let path = "${dir}/${pad5(i)}.haus"

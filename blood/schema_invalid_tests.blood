@@ -1,0 +1,93 @@
+namespace haus
+
+priv fn sc_field_get(fs: [Field], name: str) -> Option<Value> {
+    for f in fs {
+        if f.key == name {
+            return .Some(f.value.clone())
+        }
+    }
+    .None
+}
+
+test "conformance: schema/invalid suite (130 files)" {
+    provide { std.sys.SystemFs } {
+        let dir = "../test-suite/schema/invalid"
+        let entries = std.sys.Fs.list(dir)?
+        let count: u64 = 0
+        let failures: Vec<str> = []
+        for e in entries {
+            if !e.name.ends_with(".schema.haus") {
+                continue
+            }
+            let stem = e.name[0..e.name.len() - 12]
+            let raw = std.sys.Fs.read("${dir}/${e.name}")?
+            let expected_code = std.sys.Fs.read_text("${dir}/${stem}.error")?.trim()
+            let res = try check_schema_bytes(raw.view_of())
+            let got = match res {
+                .Ok(_) => "OK"
+                .Err(err) => err.code.clone()
+            }
+            if got != expected_code {
+                failures.push("${stem}: got=${got} want=${expected_code}")
+            }
+            count += 1
+        }
+        assert count >= 130
+        let summary = std.text.join(failures, "; ")
+        assert summary == ""
+    }
+}
+
+test "conformance: check/cases.haus Schema warnings" {
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/check/cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        let count: u64 = 0
+        for item in cases {
+            let .Variant { tag: "Schema", args } = item else {
+                continue
+            }
+            if args.len() != 1 {
+                continue
+            }
+            let .Record(fs) = args[0] else {
+                assert false
+                continue
+            }
+            let schema_text = match sc_field_get(fs.view_of(), "schema") {
+                .Some(.String(s)) => s.clone()
+                _ => ""
+            }
+            let want_warnings: Vec<(str, u64, u64)> = []
+            if sc_field_get(fs.view_of(), "warnings") is .Some(.Array(ws)) {
+                for w in ws {
+                    if w is .Variant { tag: "Warning", args: wargs } && wargs.len() == 3 {
+                        let wc = match wargs[0] { .String(s) => s.clone(), _ => "" }
+                        let wl: u64 = match wargs[1] { .Number(n) => std.num.parse_u64(n) ?? 0, _ => 0 }
+                        let wcol: u64 = match wargs[2] { .Number(n) => std.num.parse_u64(n) ?? 0, _ => 0 }
+                        want_warnings.push((move wc, wl, wcol))
+                    }
+                }
+            }
+            let checked = check_schema_text(schema_text)?
+            assert checked.warnings.len() == want_warnings.len()
+            // Compare as sorted lists (multiset equality on (code, line, col))
+            let got: Vec<str> = []
+            for w in checked.warnings {
+                got.push("${w.code}:${w.line}:${w.col}")
+            }
+            let want: Vec<str> = []
+            for w in want_warnings {
+                let (wc, wl, wcol) = w
+                want.push("${wc}:${wl}:${wcol}")
+            }
+            got.sort()
+            want.sort()
+            for i in 0..got.len() {
+                assert got[i] == want[i]
+            }
+            count += 1
+        }
+        assert count > 0
+    }
+}

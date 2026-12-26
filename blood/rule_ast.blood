@@ -1,0 +1,215 @@
+namespace haus
+
+@derive(Copy, Eq)
+pub struct SrcPos {
+    pub line: u64
+    pub col: u64
+}
+
+pub const RULE_COUNT_CAP: u64 = 1099511627776
+pub const RULE_MAX_TEXT: u64 = 512
+
+pub struct RuleLit {
+    pub digits: str
+    pub fraction: Option<str>
+}
+
+pub struct RulePat {
+    pub node: RulePatNode
+    pub pos: SrcPos
+}
+
+pub enum RulePatNode {
+    Str(str)
+    Range { lo: str, hi: str }
+    Ref(str)
+    Seq(Vec<RulePat>)
+    Alt(Vec<RulePat>)
+    Opt(Box<RulePat>)
+    Star(Box<RulePat>)
+    Count { inner: Box<RulePat>, min: u64, max: Option<u64> }
+    Paren(Box<RulePat>)
+    Cap { name: str, inner: Box<RulePat>, range: Option<(Box<RuleExpr>, Box<RuleExpr>)> }
+}
+
+@derive(Copy, Eq)
+pub enum RuleCmp {
+    Eq
+    Ne
+    Le
+    Ge
+    Lt
+    Gt
+}
+
+@derive(Copy, Eq)
+pub enum RuleAop {
+    Add
+    Sub
+    Mul
+    Div
+    Mod
+}
+
+pub enum RuleSetLit {
+    Num { neg: bool, lit: RuleLit }
+    Str(str)
+}
+
+pub struct RuleChainStep {
+    pub op: RuleAop
+    pub rhs: RuleExpr
+}
+
+pub struct RuleExpr {
+    pub node: RuleExprNode
+    pub pos: SrcPos
+}
+
+pub enum RuleExprNode {
+    Num(RuleLit)
+    Str(str)
+    Name(str)
+    Paren(Box<RuleExpr>)
+    Neg(Box<RuleExpr>)
+    Not(Box<RuleExpr>)
+    If { cond: Box<RuleExpr>, then_e: Box<RuleExpr>, else_e: Box<RuleExpr> }
+    Or(Vec<RuleExpr>)
+    And(Vec<RuleExpr>)
+    Cmp { op: RuleCmp, lhs: Box<RuleExpr>, rhs: Box<RuleExpr> }
+    Range { val: Box<RuleExpr>, lo: Box<RuleExpr>, hi: Box<RuleExpr> }
+    Set { val: Box<RuleExpr>, items: Vec<RuleSetLit> }
+    Chain { first: Box<RuleExpr>, steps: Vec<RuleChainStep> }
+    Len(Vec<RuleExpr>)
+    Has(Vec<RuleExpr>)
+    Call { name: str, args: Vec<RuleExpr> }
+    Default { name: str, fallback: RuleSetLit }
+}
+
+pub enum RuleCondNode {
+    Is { name: str, pat: RulePat }
+    Expr(RuleExpr)
+}
+
+pub struct RuleCond {
+    pub node: RuleCondNode
+    pub otherwise: Option<str>
+    pub pos: SrcPos
+}
+
+pub struct RuleBinder {
+    pub tag: str
+    pub pos: SrcPos
+    pub subs: Option<Vec<RuleSub>>
+}
+
+pub enum RuleSub {
+    Skip(SrcPos)
+    Name { name: str, pos: SrcPos }
+    Bind(RuleBinder)
+}
+
+pub enum RuleClause {
+    Case { binder: RuleBinder, conds: Vec<RuleCond>, pos: SrcPos }
+    Tag { pat: RulePat, otherwise: Option<str>, pos: SrcPos }
+}
+
+pub struct RuleExample {
+    pub ok: bool
+    pub value: Value
+    pub pos: SrcPos
+}
+
+pub struct RuleDef {
+    pub by: str
+    pub by_pos: SrcPos
+    pub clauses: Vec<RuleClause>
+    pub examples: Vec<RuleExample>
+}
+
+pub struct NamedPos {
+    pub name: str
+    pub pos: SrcPos
+}
+
+pub struct RuleFnDef {
+    pub name: str
+    pub pos: SrcPos
+    pub params: Vec<NamedPos>
+    pub body: RuleExpr
+}
+
+pub struct RulePatDef {
+    pub name: str
+    pub pos: SrcPos
+    pub body: RulePat
+    pub conds: Vec<RuleCond>
+}
+
+pub enum RuleCItemNode {
+    Char(str)
+    Range { lo: str, hi: str }
+    Name(str)
+}
+
+pub struct RuleCItem {
+    pub node: RuleCItemNode
+    pub pos: SrcPos
+}
+
+pub struct RuleCharsDef {
+    pub name: str
+    pub pos: SrcPos
+    pub items: Vec<RuleCItem>
+}
+
+pub enum RuleTop {
+    Fn { def: RuleFnDef, seq: u64 }
+    Pattern { def: RulePatDef, seq: u64 }
+    Chars { def: RuleCharsDef, seq: u64 }
+}
+
+/// Plain text (rules.md §4.1): no control, bidi, U+2028, or U+2029.
+pub fn is_plain_text(s: str) -> bool {
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let n = view.len()
+    let i: u64 = 0
+    while i < n {
+        let cp = utf8_decode(view, i)
+        if is_control(cp) || is_bidi(cp) || cp == 0x2028 || cp == 0x2029 {
+            return false
+        }
+        i += utf8_lead_len(view[i])
+    }
+    true
+}
+
+pub fn is_long_text(s: str) -> bool {
+    if s.len() <= RULE_MAX_TEXT {
+        return false
+    }
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    utf8_count(view, 0, view.len()) > RULE_MAX_TEXT
+}
+
+pub fn is_rule_word(w: str) -> bool {
+    w == "type" || w == "fn" || w == "pattern" || w == "chars" || w == "where"
+        || w == "is" || w == "otherwise" || w == "in" || w == "by" || w == "ok"
+        || w == "bad" || w == "tag" || w == "if" || w == "then" || w == "else"
+        || w == "and" || w == "or" || w == "not" || w == "div" || w == "mod"
+        || w == "has" || w == "len"
+}
+
+pub fn is_builtin_set(w: str) -> bool {
+    w == "digit" || w == "upper" || w == "lower" || w == "alpha" || w == "alnum"
+}
+
+pub fn valid_rule_name(w: str) -> bool {
+    w != "_" && w != "import" && !is_rule_word(w) && !is_builtin_set(w)
+}
+
+pub fn valid_rule_pname(w: str) -> bool {
+    w != "_" && w != "import" && !is_rule_word(w)
+}

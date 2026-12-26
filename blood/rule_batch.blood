@@ -1,0 +1,464 @@
+namespace haus
+
+// Batch runner for the rules conformance suite (rules.md Appendix A).
+
+priv fn hex_encode_str(s: str) -> str {
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let out = std.bytes.Bytes.with_capacity(view.len() * 2)
+    let hex_chars = "0123456789abcdef"
+    for i in 0..view.len() {
+        let b = view[i].to_u64()
+        out.push_byte(hex_chars.byte(b >> 4))
+        out.push_byte(hex_chars.byte(b & 15))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn hex_decode_bytes(h: str) -> Option<std.bytes.Bytes> {
+    if (h.len() & 1) != 0 {
+        return .None
+    }
+    let out = std.bytes.Bytes.with_capacity(h.len() / 2)
+    let i: u64 = 0
+    while i < h.len() {
+        let .Some(hi) = hex_nibble(h.byte(i)) else {
+            return .None
+        }
+        let .Some(lo) = hex_nibble(h.byte(i + 1)) else {
+            return .None
+        }
+        out.push_byte((hi << 4) | lo)
+        i += 2
+    }
+    .Some(move out)
+}
+
+priv fn pad5_u64(i: u64) -> str {
+    let s = std.text.show(i)
+    let out = std.bytes.Bytes.with_capacity(5)
+    let pad = if s.len() < 5 { 5 - s.len() } else { 0 }
+    for _ in 0..pad {
+        out.push_byte('0')
+    }
+    out.push_str(s)
+    out.to_str() ?? s
+}
+
+priv fn is_prelude_ty_name(n: str) -> bool {
+    n == "String" || n == "Bytes" || n == "Int" || n == "Int8" || n == "Int16" || n == "Int32"
+        || n == "Int64" || n == "UInt" || n == "UInt8" || n == "UInt16" || n == "UInt32"
+        || n == "UInt64" || n == "Float64" || n == "Float32" || n == "Decimal" || n == "Any"
+        || n == "Array" || n == "Map" || n == "Secret" || n == "Maybe" || n == "Result"
+        || n == "Bool" || n == "Stream"
+}
+
+priv fn look_undefined_ty(
+    defs: [SchemaDef],
+    first: Map<str, u64>,
+    d: u64,
+    t: SchemaTy,
+    mut users: Vec<Vec<u64>>,
+    mut undef: Vec<bool>,
+    mut todo: Vec<u64>,
+) {
+    match t {
+        .Name { name, args, .. } => {
+            match first.lookup(name) {
+                .Some(e) => users[e].push(d)
+                .None => {
+                    if !is_prelude_ty_name(name) && !undef[d] {
+                        undef[d] = true
+                        todo.push(d)
+                    }
+                }
+            }
+            for a in args {
+                look_undefined_ty(defs, first, d, a, mut users, mut undef, mut todo)
+            }
+        }
+        .Param { name, .. } => {
+            let has_p = for p in defs[d].params {
+                if p.name == name {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !has_p && !undef[d] {
+                undef[d] = true
+                todo.push(d)
+            }
+        }
+        .Record(r) => {
+            for m in r.members {
+                match m {
+                    .Field(f) => look_undefined_ty(defs, first, d, f.ty, mut users, mut undef, mut todo)
+                    .Spread(s) => {
+                        match first.lookup(s.name) {
+                            .Some(e) => users[e].push(d)
+                            .None => {
+                                if !is_prelude_ty_name(s.name) && !undef[d] {
+                                    undef[d] = true
+                                    todo.push(d)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .Variant(v) => {
+            for alt in v.alts {
+                match alt {
+                    .Case(c) => {
+                        for a in c.args {
+                            look_undefined_ty(defs, first, d, a, mut users, mut undef, mut todo)
+                        }
+                    }
+                    .Spread(s) => {
+                        match first.lookup(s.name) {
+                            .Some(e) => users[e].push(d)
+                            .None => {
+                                if !is_prelude_ty_name(s.name) && !undef[d] {
+                                    undef[d] = true
+                                    todo.push(d)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn compute_undefined_defs(defs: [SchemaDef], first: Map<str, u64>) -> Vec<bool> {
+    let n = defs.len()
+    let users: Vec<Vec<u64>> = []
+    for _ in 0..n {
+        users.push([])
+    }
+    let undef: Vec<bool> = Vec.filled<bool>(n, false)
+    let todo: Vec<u64> = []
+    for d in 0..n {
+        look_undefined_ty(defs, first, d, defs[d].body, mut users, mut undef, mut todo)
+    }
+    let head: u64 = 0
+    while head < todo.len() {
+        let d = todo[head]
+        head += 1
+        for u in users[d] {
+            if !undef[u] {
+                undef[u] = true
+                todo.push(u)
+            }
+        }
+    }
+    move undef
+}
+
+priv fn find_def_for_line(defs: [SchemaDef], line: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..defs.len() {
+        if defs[i].type_pos.line <= line {
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn rules_of_batch_file(parsed: SchemaFile) -> Map<str, CompiledRule> fails { Error } {
+    let n = parsed.defs.len()
+    let first: Map<str, u64> = Map.new()
+    let again: Vec<bool> = Vec.filled<bool>(n, false)
+    for d in 0..n {
+        let name = parsed.defs[d].name
+        if first.contains(name) {
+            again[d] = true
+        } else {
+            first.insert(name.clone(), d)
+        }
+    }
+    let undef = compute_undefined_defs(parsed.defs.view_of(), first)
+    let any: Vec<bool> = Vec.filled<bool>(n, false)
+    for d in 0..n {
+        any[d] = undef[d] || again[d] || is_prelude_ty_name(parsed.defs[d].name)
+    }
+
+    let compiled_opt: Option<CompiledSchema> = .None
+    let tries: u64 = 0
+    while compiled_opt.is_none() && tries <= n + 1 {
+        tries += 1
+        let clean_defs: Vec<SchemaDef> = Vec.with_capacity(n)
+        for d in 0..n {
+            let src = parsed.defs[d]
+            if any[d] {
+                let cname = if again[d] || is_prelude_ty_name(src.name) {
+                    "__BatchAny_${d}"
+                } else {
+                    src.name.clone()
+                }
+                clean_defs.push(SchemaDef {
+                    attrs: []
+                    name: move cname
+                    params: []
+                    body: .Name { name: "Any", pos: src.name_pos, args: [] }
+                    paren: false
+                    rule: .None
+                    type_pos: src.type_pos
+                    name_pos: src.name_pos
+                    seq: src.seq
+                })
+            } else {
+                clean_defs.push(SchemaDef {
+                    attrs: src.attrs.clone()
+                    name: src.name.clone()
+                    params: src.params.clone()
+                    body: src.body.clone()
+                    paren: src.paren
+                    rule: .None
+                    type_pos: src.type_pos
+                    name_pos: src.name_pos
+                    seq: src.seq
+                })
+            }
+        }
+        let clean_file = SchemaFile { imports: [], defs: move clean_defs, tops: [] }
+        match try check_schema_file_opts(clean_file, true) {
+            .Ok(sc) => compiled_opt = .Some(move sc)
+            .Err(err) => {
+                if err.code == "schema-too-large" {
+                    fail move err
+                }
+                let err_line: u64 = match err.place {
+                    .At { line, .. } => line
+                    _ => 0
+                }
+                let marked = false
+                if find_def_for_line(parsed.defs.view_of(), err_line) is .Some(di) {
+                    if !any[di] {
+                        any[di] = true
+                        marked = true
+                    }
+                }
+                if !marked {
+                    for d in 0..n {
+                        if !any[d] {
+                            any[d] = true
+                            marked = true
+                            break
+                        }
+                    }
+                }
+                if !marked {
+                    fail move err
+                }
+            }
+        }
+    }
+
+    let .Some(sc) = compiled_opt else {
+        fail Error.nowhere("rule-invalid", "could not compile batch file")
+    }
+    let pairs: Vec<(u64, u64)> = Vec.with_capacity(n)
+    for d in 0..n {
+        pairs.push((d, d))
+    }
+    let cost = sc.cost
+    let fr = load_file_rules_with_place(sc, parsed, pairs.view_of(), again.view_of(), undef.view_of(), mut cost)?
+    let _ = sum_rule_steps(sc, fr.types.view_of())?
+    move fr.by_name
+}
+
+priv struct LoadedBatch {
+    types: Set<str>
+    rules: Map<str, CompiledRule>
+    parsed: SchemaFile
+    strict_done: bool
+    strict_schema: Option<CompiledSchema>
+    strict_err: Option<str>
+}
+
+priv fn load_batch_rules(raw: [u8]) -> Result<LoadedBatch, str> {
+    if utf8_first_invalid(raw).is_some() {
+        return .Err("invalid-utf8")
+    }
+    let buf = std.bytes.Bytes.with_capacity(raw.len())
+    for b in raw {
+        buf.push_byte(b)
+    }
+    let s = buf.to_str() ?? ""
+    match try parse_schema_file(s) {
+        .Err(e) => {
+            if e.code == "rule-too-large" || e.code == "number-too-long" {
+                .Err(e.code.clone())
+            } else {
+                .Err("schema-syntax")
+            }
+        }
+        .Ok(file) => {
+            match try rules_of_batch_file(file) {
+                .Err(e) => .Err(e.code.clone())
+                .Ok(rules) => {
+                    let types: Set<str> = Set.new()
+                    for d in file.defs {
+                        types.insert(d.name.clone())
+                    }
+                    .Ok(LoadedBatch {
+                        types: move types
+                        rules: move rules
+                        parsed: move file
+                        strict_done: false
+                        strict_schema: .None
+                        strict_err: .None
+                    })
+                }
+            }
+        }
+    }
+}
+
+priv fn ensure_strict(mut l: LoadedBatch) {
+    if l.strict_done {
+        return
+    }
+    l.strict_done = true
+    let no_imp = SchemaFile { imports: [], defs: l.parsed.defs.clone(), tops: l.parsed.tops.clone() }
+    match try check_schema_file(no_imp) {
+        .Ok(sc) => l.strict_schema = .Some(move sc)
+        .Err(e) => l.strict_err = .Some(e.code.clone())
+    }
+}
+
+priv fn run_batch_case(mut l: LoadedBatch, line: str) -> str {
+    let sp: u64 = for i in 0..line.len() {
+        if line.byte(i) == ' ' {
+            break i
+        }
+    } else {
+        line.len()
+    }
+    let ty = line[0..sp]
+    let rest = if sp < line.len() { line[sp + 1..line.len()] } else { "" }
+    let sp2: u64 = for i in 0..rest.len() {
+        if rest.byte(i) == ' ' {
+            break i
+        }
+    } else {
+        rest.len()
+    }
+    let h = rest[0..sp2]
+
+    let .Some(bs) = hex_decode_bytes(h) else {
+        return "err bad-hex"
+    }
+    if utf8_first_invalid(bs.view_of()).is_some() {
+        return "err invalid-utf8"
+    }
+    let s = bs.to_str() ?? ""
+    let kind: u8 = if !ty.is_empty() && (ty.byte(0) == '@' || ty.byte(0) == '=') { ty.byte(0) } else { ' ' }
+    let name = if kind == ' ' { ty } else { ty[1..ty.len()] }
+    if !l.types.contains(name) {
+        return "no ${hex_encode_str("not a type of these rules")}"
+    }
+    if kind == '@' {
+        match l.rules.get_view(name) {
+            .None => "ok"
+            .Some(r) => {
+                let (res, _) = eval_rule_tag(r, s)
+                match res {
+                    .None => "ok"
+                    .Some(m) => "no ${hex_encode_str(m)}"
+                }
+            }
+        }
+    } else if kind == ' ' {
+        match l.rules.get_view(name) {
+            .None => "ok"
+            .Some(r) => {
+                let v = Decoded.Case { tag: name.clone(), args: [Decoded.Str(s.clone())], record_case: false }
+                let (res, _) = eval_rule(r, v)
+                match res {
+                    .None => "ok"
+                    .Some(m) => "no ${hex_encode_str(m)}"
+                }
+            }
+        }
+    } else {
+        ensure_strict(mut l)
+        if l.strict_err is .Some(code) {
+            return "err ${code}"
+        }
+        let .Some(sc) = l.strict_schema else {
+            return "err unknown-type"
+        }
+        let .Some(di) = sc.entry_defs.lookup(name) else {
+            return "err unknown-type"
+        }
+        if sc.defs[di].arity > 0 {
+            return "err unknown-type"
+        }
+        match try parse_bytes(bs.view_of()) {
+            .Err(e) => "err ${e.code}"
+            .Ok(val) => {
+                match try decode_value_with(sc, sc.rules, di, val, Limits.default(), true) {
+                    .Ok(_) => "ok"
+                    .Err(e) => {
+                        if e.code == "rule-rejected" {
+                            let own = match e.detail {
+                                .Some(det) => det == sc.defs[di].id
+                                .None => false
+                            }
+                            if e.path == "$" && own {
+                                "no ${hex_encode_str(e.message)}"
+                            } else {
+                                "at ${e.path} ${hex_encode_str(e.message)}"
+                            }
+                        } else {
+                            "err ${e.code}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Run one section of a rules batch directory and return its output lines.
+pub fn run_rule_batch_section(k: u64, rules_bytes: [u8], cases_text: str) -> Vec<str> {
+    let key = pad5_u64(k)
+    match load_batch_rules(rules_bytes) {
+        .Err(code) => ["${key} load err ${code}"]
+        .Ok(loaded) => {
+            let l = loaded
+            let out: Vec<str> = ["${key} load ok"]
+            let lines = std.text.split(cases_text, "\n")
+            let idx: u64 = 0
+            for raw_line in lines {
+                let line = if !raw_line.is_empty() && raw_line.byte(raw_line.len() - 1) == '\r' {
+                    raw_line[0..raw_line.len() - 1]
+                } else {
+                    raw_line
+                }
+                if line.trim().is_empty() {
+                    continue
+                }
+                let ans = run_batch_case(mut l, line)
+                out.push("${key} ${idx} ${ans}")
+                idx += 1
+            }
+            move out
+        }
+    }
+}
