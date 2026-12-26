@@ -124,8 +124,13 @@ for _ in $(seq 1 60); do
 done
 remote 'cloud-init status --wait >/dev/null; docker --version'
 
-say "building the image"
-git show "$commit:bench/Dockerfile" | remote 'cat > /Dockerfile && docker build -q -t haus-bench - < /Dockerfile'
+say "building the image (10 to 15 minutes; each step as it starts and ends)"
+# Of the build's output only the steps, and what couldn't be installed; all of it if the build fails.
+git show "$commit:bench/Dockerfile" | remote 'cat > /Dockerfile
+  set -o pipefail
+  docker build --progress=plain -t haus-bench - < /Dockerfile 2>&1 | tee /build.log |
+    { grep --line-buffered -E "^#[0-9]+ (\[|DONE|ERROR)|^#[0-9]+ [0-9.]+ bench/Dockerfile:" || true; } ||
+    { tail -n 100 /build.log; exit 1; }'
 
 # A commit's checkout on the server: /work/<commit>.
 ship() {

@@ -100,15 +100,17 @@ drop() {
   printf '\n!! %s is not measured: %s\n' "$1" "$2" >&2
   failed=$(node -p 'JSON.stringify({ ...JSON.parse(process.argv[1]), [process.argv[2]]: process.argv[3] })' "$failed" "$1" "$2")
 }
-# attempt LANG FUNCTION REASON: the language stays in `left` if the function succeeds.
+# attempt LANG FUNCTION REASON: the language stays in `left` if the function succeeds;
+# if not, the end of what it printed is kept beside the results, in failed-LANG.txt.
 # (Not `if ( … )`: bash ignores `set -e` inside a condition.)
 attempt() {
-  local status
+  local status log=bench/.out/attempt.log
+  mkdir -p bench/.out "$dest"
   set +e
-  ( set -e; "$2" )
-  status=$?
+  ( set -e; "$2" ) 2>&1 | tee "$log"
+  status=${PIPESTATUS[0]}
   set -e
-  if [ "$status" -eq 0 ]; then left="$left $1"; else drop "$1" "$3"; fi
+  if [ "$status" -eq 0 ]; then left="$left $1"; else tail -n 200 "$log" > "$dest/failed-$1.txt"; drop "$1" "$3"; fi
 }
 
 for lang in $(echo "$langs" | tr , ' '); do
