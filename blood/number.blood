@@ -1,0 +1,333 @@
+namespace haus
+
+pub struct ScannedNumber {
+    pub stop: u64
+    pub neg: bool
+    pub base: u64
+    pub hex_digits: u64
+    pub significant: u64
+    pub raw_digits: str
+    pub decimal_text: str
+    pub exponent: str
+}
+
+pub fn is_digit_byte(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+pub fn is_hex_byte(b: u8) -> bool {
+    is_digit_byte(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+pub fn is_bin_byte(b: u8) -> bool {
+    b == '0' || b == '1'
+}
+
+/// Characters that may not directly follow a number literal.
+pub fn is_number_follow(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || is_digit_byte(b) || b == '_' || b == '.'
+}
+
+priv fn hex_digit_val(b: u8) -> u64 {
+    if b >= '0' && b <= '9' {
+        (b - '0').to_u64()
+    } else if b >= 'a' && b <= 'f' {
+        (b - 'a').to_u64() + 10
+    } else {
+        (b - 'A').to_u64() + 10
+    }
+}
+
+/// Convert hex (base 16) or binary (base 2) digits to a decimal string using
+/// 32-bit chunks and base-10^9 limbs (spec §7, "Work").
+pub fn radix_to_decimal(base: u64, digits: str) -> str {
+    let limb: u64 = 1000000000
+    let bits: u64 = if base == 16 { 4 } else { 1 }
+    let per_chunk: u64 = 32 / bits
+    let len = digits.len()
+    let cap = (len * bits) / 29 + 2
+    let limbs = Vec.filled<u64>(cap, 0)
+    let n: u64 = 1
+
+    let pos: u64 = 0
+    while pos < len {
+        let rem = len % per_chunk
+        let k = if pos == 0 && rem != 0 { rem } else { per_chunk }
+        let chunk: u64 = 0
+        for j in pos..pos + k {
+            chunk = (chunk << bits) | hex_digit_val(digits.byte(j))
+        }
+        pos += k
+        let shift = k * bits
+        let carry: u64 = chunk
+        for idx in 0..n {
+            let x = (limbs[idx] << shift) + carry
+            let q = x / limb
+            limbs[idx] = x - q * limb
+            carry = q
+        }
+        while carry > 0 {
+            limbs[n] = carry % limb
+            carry = carry / limb
+            n += 1
+        }
+    }
+
+    let out_len = n * 9
+    let buf = Vec.filled<u8>(out_len, '0')
+    for idx in 0..n {
+        let v = limbs[idx]
+        let p = (n - idx) * 9
+        while v > 0 {
+            p -= 1
+            buf[p] = '0' + (v % 10).to_u8()
+            v = v / 10
+        }
+    }
+
+    let z: u64 = 0
+    while z + 1 < out_len && buf[z] == '0' {
+        z += 1
+    }
+    let out = std.bytes.Bytes.with_capacity(out_len - z)
+    out.push_bytes(buf.view_of()[z..out_len])
+    out.to_str() ?? "0"
+}
+
+priv fn scan_digit_run(data: [u8], start: u64, stop: u64, mode: u64) -> Option<(u64, str)> {
+    // mode: 0 = decimal, 1 = hex, 2 = binary
+    if start >= stop {
+        return .None
+    }
+    let ok0 = if mode == 0 {
+        is_digit_byte(data[start])
+    } else if mode == 1 {
+        is_hex_byte(data[start])
+    } else {
+        is_bin_byte(data[start])
+    }
+    if !ok0 {
+        return .None
+    }
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(data[start])
+    let j = start + 1
+    while j < stop {
+        let b = data[j]
+        let ok = if mode == 0 {
+            is_digit_byte(b)
+        } else if mode == 1 {
+            is_hex_byte(b)
+        } else {
+            is_bin_byte(b)
+        }
+        if ok {
+            buf.push_byte(b)
+            j += 1
+        } else if b == '_' && j + 1 < stop {
+            let nb = data[j + 1]
+            let nok = if mode == 0 {
+                is_digit_byte(nb)
+            } else if mode == 1 {
+                is_hex_byte(nb)
+            } else {
+                is_bin_byte(nb)
+            }
+            if nok {
+                buf.push_byte(nb)
+                j += 2
+            } else {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    let s = buf.to_str() ?? ""
+    .Some((j, move s))
+}
+
+/// Scan a haus number literal at `start` in `data[..stop]`.
+/// Returns `.None` if the text at `start` is not a valid number literal.
+pub fn scan_number(data: [u8], start: u64, stop: u64) -> Option<ScannedNumber> {
+    let neg = start < stop && data[start] == '-'
+    let j = if neg { start + 1 } else { start }
+    if j >= stop || !is_digit_byte(data[j]) {
+        return .None
+    }
+
+    // Hex or binary
+    if data[j] == '0' && j + 1 < stop && (data[j + 1] == 'x' || data[j + 1] == 'b') {
+        let is_hex = data[j + 1] == 'x'
+        let mode: u64 = if is_hex { 1 } else { 2 }
+        let .Some((k, digits)) = scan_digit_run(data, j + 2, stop, mode) else {
+            return .None
+        }
+        if k < stop && is_number_follow(data[k]) {
+            return .None
+        }
+        let dlen = digits.len()
+        let z: u64 = 0
+        while z < dlen && digits.byte(z) == '0' {
+            z += 1
+        }
+        return .Some(ScannedNumber {
+            stop: k
+            neg
+            base: if is_hex { 16 } else { 2 }
+            hex_digits: if is_hex { dlen } else { 0 }
+            significant: dlen - z
+            raw_digits: move digits
+            decimal_text: ""
+            exponent: ""
+        })
+    }
+
+    // Decimal integer part
+    let k: u64 = 0
+    let int_digits: str = ""
+    if data[j] == '0' {
+        k = j + 1
+        int_digits = "0"
+    } else {
+        let .Some((k1, d1)) = scan_digit_run(data, j, stop, 0) else {
+            return .None
+        }
+        k = k1
+        int_digits = move d1
+    }
+
+    // Optional fraction
+    let frac_digits: str = ""
+    if k < stop && data[k] == '.' {
+        let .Some((k2, d2)) = scan_digit_run(data, k + 1, stop, 0) else {
+            return .None
+        }
+        k = k2
+        frac_digits = move d2
+    }
+
+    // Optional exponent
+    let has_exp = false
+    let exp_neg = false
+    let exp_digits: str = ""
+    if k < stop && (data[k] == 'e' || data[k] == 'E') {
+        has_exp = true
+        let k1 = k + 1
+        if k1 < stop && data[k1] == '+' {
+            k1 += 1
+        } else if k1 < stop && data[k1] == '-' {
+            exp_neg = true
+            k1 += 1
+        }
+        let .Some((k2, d3)) = scan_digit_run(data, k1, stop, 0) else {
+            return .None
+        }
+        k = k2
+        let z: u64 = 0
+        let d3len = d3.len()
+        while z < d3len && d3.byte(z) == '0' {
+            z += 1
+        }
+        if z < d3len {
+            exp_digits = d3[z..d3len].clone()
+        }
+    }
+
+    if k < stop && is_number_follow(data[k]) {
+        return .None
+    }
+
+    let out = std.bytes.Bytes.new()
+    if neg {
+        out.push_byte('-')
+    }
+    out.push_str(int_digits)
+    if !frac_digits.is_empty() {
+        out.push_byte('.')
+        out.push_str(frac_digits)
+    }
+    if has_exp {
+        out.push_byte('e')
+        if exp_digits.is_empty() {
+            out.push_byte('0')
+        } else {
+            if exp_neg {
+                out.push_byte('-')
+            }
+            out.push_str(exp_digits)
+        }
+    }
+    let decimal_text = out.to_str() ?? ""
+
+    .Some(ScannedNumber {
+        stop: k
+        neg
+        base: 10
+        hex_digits: 0
+        significant: 0
+        raw_digits: ""
+        decimal_text: move decimal_text
+        exponent: move exp_digits
+    })
+}
+
+pub fn ScannedNumber.normalize(lit: ScannedNumber) -> str {
+    if lit.base == 10 {
+        lit.decimal_text.clone()
+    } else {
+        let dec = radix_to_decimal(lit.base, lit.raw_digits)
+        if lit.neg {
+            "-${dec}"
+        } else {
+            move dec
+        }
+    }
+}
+
+/// Whether the decimal form of a hex/binary literal certainly exceeds `max_len`.
+pub fn surely_longer(lit: ScannedNumber, max_len: u64) -> bool {
+    if lit.base == 10 || lit.significant == 0 {
+        return false
+    }
+    let log10_base: f64 = if lit.base == 16 { 1.2041199826559248 } else { 0.3010299956639812 }
+    (lit.significant - 1).to_f64() * log10_base >= max_len.to_f64() + 1e-6
+}
+
+/// Whether exponent digits (stripped of leading zeros) exceed `max_exp`.
+pub fn exponent_exceeds(exp_digits: str, max_exp: u64) -> bool {
+    if exp_digits.is_empty() {
+        return false
+    }
+    let m = std.text.show(max_exp)
+    if exp_digits.len() > m.len() {
+        true
+    } else if exp_digits.len() < m.len() {
+        false
+    } else {
+        exp_digits > m
+    }
+}
+
+/// Normalize a number literal passed to `Value.number` (spec §7).
+pub fn normalize_number(text: str, lim: Limits) -> str fails { Error } {
+    let data = std.bytes.of_str(text)
+    let view = data.view_of()
+    let .Some(lit) = scan_number(view, 0, view.len()) else {
+        fail Error.nowhere("invalid-number", "not a number literal: ${quote_text(text)}")
+    }
+    if lit.stop != view.len() {
+        fail Error.nowhere("invalid-number", "not a number literal: ${quote_text(text)}")
+    }
+    if surely_longer(lit, lim.max_number_length) {
+        fail Error.nowhere("number-too-long", "a number literal longer than ${lim.max_number_length} characters")
+    }
+    let norm = lit.normalize()
+    if norm.len() > lim.max_number_length {
+        fail Error.nowhere("number-too-long", "a number literal longer than ${lim.max_number_length} characters")
+    }
+    if exponent_exceeds(lit.exponent, lim.max_exponent) {
+        fail Error.nowhere("exponent-too-large", "an exponent larger than ${lim.max_exponent}")
+    }
+    move norm
+}

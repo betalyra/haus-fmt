@@ -1,0 +1,52 @@
+namespace haus
+
+test "parse single document and stream" {
+    let v = parse("Money(19.90, EUR)")?
+    assert canonical(v) == "Money(19.90,EUR)"
+
+    let vs = parse_all("1, 2, 3,")?
+    assert vs.len() == 3
+    assert canonical(vs[0]) == "1"
+    assert canonical(vs[2]) == "3"
+}
+
+test "parse rejects empty or multiple values in single document" {
+    let r0 = try parse("")
+    assert r0 is .Err(Error { code: "not-one-value", .. })
+
+    let r2 = try parse("1, 2")
+    assert r2 is .Err(Error { code: "not-one-value", .. })
+}
+
+test "constructors enforce validation and limits" {
+    let bad_tag = try Value.variant("lower", [])
+    assert bad_tag is .Err(Error { code: "invalid-tag", .. })
+
+    let bad_num = try Value.number("007")
+    assert bad_num is .Err(Error { code: "invalid-number", .. })
+
+    let big_exp = try Value.number("1e6145")
+    assert big_exp is .Err(Error { code: "exponent-too-large", .. })
+
+    let dup = try Value.record([
+        Field { key: "a", value: Value.Number("1") }
+        Field { key: "a", value: Value.Number("2") }
+    ])
+    assert dup is .Err(Error { code: "duplicate-key", .. })
+}
+
+test "hex and binary normalization" {
+    let v1 = parse("0xFF")?
+    assert canonical(v1) == "255"
+
+    let v2 = parse("-0x0")?
+    assert canonical(v2) == "-0"
+
+    let v3 = parse("0b1010_0101")?
+    assert canonical(v3) == "165"
+}
+
+test "hash matches single value and list" {
+    let v = parse("\"just a string\"")?
+    assert hash(v) == "3fe01def54b1c6cd795b2ebfcbab64150f6a507bce043040c662c682eebfed1e"
+}

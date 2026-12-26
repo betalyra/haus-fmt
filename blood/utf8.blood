@@ -1,0 +1,164 @@
+namespace haus
+
+@derive(Copy, Eq)
+pub enum Utf8Check {
+    Valid(u64)
+    Invalid
+    Incomplete
+}
+
+/// Check the UTF-8 sequence starting at `pos` in `data[..stop]`.
+/// Rejects overlong forms, surrogates (U+D800..U+DFFF), and > U+10FFFF.
+pub fn utf8_check(data: [u8], pos: u64, stop: u64) -> Utf8Check {
+    let b0 = data[pos]
+    if b0 < 0x80 {
+        return .Valid(1)
+    }
+    let need: u64 = 0
+    let lo: u8 = 0
+    let hi: u8 = 0
+    if b0 >= 0xC2 && b0 <= 0xDF {
+        need = 2
+        lo = 0x80
+        hi = 0xBF
+    } else if b0 == 0xE0 {
+        need = 3
+        lo = 0xA0
+        hi = 0xBF
+    } else if b0 >= 0xE1 && b0 <= 0xEC {
+        need = 3
+        lo = 0x80
+        hi = 0xBF
+    } else if b0 == 0xED {
+        need = 3
+        lo = 0x80
+        hi = 0x9F
+    } else if b0 >= 0xEE && b0 <= 0xEF {
+        need = 3
+        lo = 0x80
+        hi = 0xBF
+    } else if b0 == 0xF0 {
+        need = 4
+        lo = 0x90
+        hi = 0xBF
+    } else if b0 >= 0xF1 && b0 <= 0xF3 {
+        need = 4
+        lo = 0x80
+        hi = 0xBF
+    } else if b0 == 0xF4 {
+        need = 4
+        lo = 0x80
+        hi = 0x8F
+    } else {
+        return .Invalid
+    }
+
+    for k in 1..need {
+        if pos + k >= stop {
+            return .Incomplete
+        }
+        let b = data[pos + k]
+        let cur_lo = if k == 1 { lo } else { 0x80u8 }
+        let cur_hi = if k == 1 { hi } else { 0xBFu8 }
+        if b < cur_lo || b > cur_hi {
+            return .Invalid
+        }
+    }
+    .Valid(need)
+}
+
+/// Length of a valid UTF-8 sequence from its leading byte.
+pub fn utf8_lead_len(b: u8) -> u64 {
+    if b < 0x80 {
+        1
+    } else if b < 0xE0 {
+        2
+    } else if b < 0xF0 {
+        3
+    } else {
+        4
+    }
+}
+
+/// Decode a valid UTF-8 code point starting at `pos`.
+pub fn utf8_decode(data: [u8], pos: u64) -> u32 {
+    let b0 = data[pos].to_u32()
+    if b0 < 0x80 {
+        b0
+    } else if b0 < 0xE0 {
+        let b1 = data[pos + 1].to_u32()
+        ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+    } else if b0 < 0xF0 {
+        let b1 = data[pos + 1].to_u32()
+        let b2 = data[pos + 2].to_u32()
+        ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+    } else {
+        let b1 = data[pos + 1].to_u32()
+        let b2 = data[pos + 2].to_u32()
+        let b3 = data[pos + 3].to_u32()
+        ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+    }
+}
+
+/// Index of the first byte in `data` that is not valid UTF-8, if any.
+pub fn utf8_first_invalid(data: [u8]) -> Option<u64> {
+    let n = data.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && data[i] < 0x80 {
+            i += 1
+        }
+        if i >= n {
+            return .None
+        }
+        match utf8_check(data, i, n) {
+            .Valid(k) => i += k
+            .Invalid | .Incomplete => return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn utf8_is_valid(data: [u8]) -> bool {
+    utf8_first_invalid(data).is_none()
+}
+
+/// Count code points in valid UTF-8 `data[from..upto]`.
+pub fn utf8_count(data: [u8], from: u64, upto: u64) -> u64 {
+    let count: u64 = 0
+    for i in from..upto {
+        if (data[i] & 0xC0) != 0x80 {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn utf8_has_bom(data: [u8], pos: u64, stop: u64) -> bool {
+    pos + 3 <= stop && data[pos] == 0xEF && data[pos + 1] == 0xBB && data[pos + 2] == 0xBF
+}
+
+/// 1-based (line, column) of byte offset `upto` in `data` (lines end at LF;
+/// columns count code points, spec §8).
+pub fn utf8_position(data: [u8], upto: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let col: u64 = 1
+    for i in 0..upto {
+        let b = data[i]
+        if b == '\n' {
+            line += 1
+            col = 1
+        } else if (b & 0xC0) != 0x80 {
+            col += 1
+        }
+    }
+    (line, col)
+}
+
+pub fn is_control(cp: u32) -> bool {
+    cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)
+}
+
+pub fn is_bidi(cp: u32) -> bool {
+    (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)
+}

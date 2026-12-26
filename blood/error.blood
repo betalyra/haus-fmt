@@ -1,0 +1,168 @@
+namespace haus
+
+@derive(Eq)
+pub enum Place {
+    At { line: u64, column: u64 }
+    Path(str)
+    Nowhere
+}
+
+@derive(Eq)
+pub struct Error {
+    pub code: str
+    pub message: str
+    pub place: Place
+}
+
+pub fn Error.at(code: str, line: u64, column: u64, message: str) -> Error {
+    Error {
+        code: code.clone()
+        message: message.clone()
+        place: .At { line, column }
+    }
+}
+
+pub fn Error.at_path(code: str, path: str, message: str) -> Error {
+    Error {
+        code: code.clone()
+        message: message.clone()
+        place: .Path(path.clone())
+    }
+}
+
+pub fn Error.nowhere(code: str, message: str) -> Error {
+    Error {
+        code: code.clone()
+        message: message.clone()
+        place: .Nowhere
+    }
+}
+
+pub fn Error.to_str(e: Error) -> str {
+    match e.place {
+        .At { line, column } => "${e.code} at ${line}:${column}: ${e.message}"
+        .Path(p) => "${e.code} at ${p}: ${e.message}"
+        .Nowhere => "${e.code}: ${e.message}"
+    }
+}
+
+priv const MAX_QUOTED: u64 = 40
+
+priv fn hex_upper_digit(v: u32) -> u8 {
+    if v < 10 {
+        '0' + v.to_u8()
+    } else {
+        'A' + (v - 10).to_u8()
+    }
+}
+
+priv fn push_u_escape_upper(mut out: std.bytes.Bytes, cp: u32) {
+    out.push_str("\\u{")
+    if cp == 0 {
+        out.push_byte('0')
+    } else {
+        let shift: u32 = 20
+        let started: bool = false
+        loop (s: u32 = shift, st: bool = started) {
+            let nib = (cp >> s) & 0xF
+            let next_st = st || nib != 0 || s == 0
+            if next_st {
+                out.push_byte(hex_upper_digit(nib))
+            }
+            if s == 0 {
+                break
+            }
+            continue(s - 4, next_st)
+        }
+    }
+    out.push_byte('}')
+}
+
+priv fn shown_piece_width(cp: u32) -> u64 {
+    if is_control(cp) || is_bidi(cp) || cp == 0x2028 || cp == 0x2029 {
+        if cp < 0x10 {
+            5
+        } else if cp < 0x100 {
+            6
+        } else if cp < 0x1000 {
+            7
+        } else if cp < 0x10000 {
+            8
+        } else if cp < 0x100000 {
+            9
+        } else {
+            10
+        }
+    } else {
+        1
+    }
+}
+
+/// Quote text for error messages (spec §9): escapes controls, bidi, and line
+/// separators, replaces invalid UTF-8 with U+FFFD, truncates to 40 chars with ….
+pub fn quote_text(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    quote_bytes(bytes.view_of())
+}
+
+pub fn quote_bytes(data: [u8]) -> str {
+    let n = data.len()
+    let pieces: Vec<str> = []
+    let widths: Vec<u64> = []
+    let shown: u64 = 0
+    let more: bool = false
+    let i: u64 = 0
+
+    while i < n {
+        let chk = utf8_check(data, i, n)
+        let piece_buf = std.bytes.Bytes.new()
+        let w: u64 = 1
+        let next_i: u64 = i + 1
+        match chk {
+            .Valid(k) => {
+                let cp = utf8_decode(data, i)
+                w = shown_piece_width(cp)
+                if w > 1 {
+                    push_u_escape_upper(mut piece_buf, cp)
+                } else {
+                    piece_buf.push_bytes(data[i..i + k])
+                }
+                next_i = i + k
+            }
+            .Invalid | .Incomplete => {
+                piece_buf.push_bytes([0xEF, 0xBF, 0xBD])
+                w = 1
+                next_i = i + 1
+            }
+        }
+        if shown + w > MAX_QUOTED {
+            more = true
+            break
+        }
+        let piece_str = piece_buf.to_str() ?? ""
+        pieces.push(move piece_str)
+        widths.push(w)
+        shown += w
+        i = next_i
+    }
+
+    let out = std.bytes.Bytes.new()
+    if !more {
+        for p in pieces {
+            out.push_str(p)
+        }
+    } else {
+        let acc: u64 = 0
+        for idx in 0..pieces.len() {
+            let w = widths[idx]
+            if acc + w <= MAX_QUOTED - 1 {
+                out.push_str(pieces[idx])
+                acc += w
+            } else {
+                break
+            }
+        }
+        out.push_str("…")
+    }
+    out.to_str() ?? ""
+}
