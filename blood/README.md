@@ -21,7 +21,7 @@ blood test
 blood test -k 'property:' --fuzz 500
 ```
 
-Run the 847-section rules conformance suite from the repository root:
+Run the 853-section rules conformance suite from the repository root:
 
 ```sh
 blood build blood/fuzz -o fuzz/.build/blood-runner

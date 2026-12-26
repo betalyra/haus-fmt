@@ -2,10 +2,15 @@ namespace haus
 
 /// Schema load cost budget (spec §14, "The load cost"):
 /// 32 per compiled schema entry plus P * (P + R) per pattern use (rules.md §7.3).
-/// Paid before the work it represents so one budget bounds all loading work.
+/// Paid before the work it represents so one budget bounds all loading work,
+/// paired with the loading step meter (spec §14, "A meter for loading").
 pub const LOAD_COST_BUDGET: u64 = 16777216
 pub const LOAD_COST_PER_ENTRY: u64 = 32
 pub const LOAD_COST_SAT: u64 = 1125899906842624
+pub const LOAD_STEPS_PER_UNIT: u64 = 8
+pub const LOAD_FREE_STEPS: u64 = 65536
+
+priv const DEAREST_NAMED: u64 = 3
 
 /// Saturating addition bounded by `LOAD_COST_SAT` (rules.md §7.1).
 pub fn sat_add(a: u64, b: u64) -> u64 ensures { r => r <= LOAD_COST_SAT } {
@@ -27,18 +32,112 @@ pub fn sat_mul(a: u64, b: u64) -> u64 ensures { r => r <= LOAD_COST_SAT } {
     }
 }
 
-@derive(Copy, Eq)
+pub struct CostPart {
+    pub of_type: Option<u64>
+    pub name: str
+    pub cost: u64
+}
+
 pub struct LoadCost {
+    pub bytes: u64 = 0
     pub entries: u64 = 0
     pub pairs: u64 = 0
+    pub steps: u64 = 0
+    pub most: u64 = 0
+    pub paying: CostPart = CostPart { of_type: .None, name: "", cost: 0 }
+    pub since: u64 = 0
+    pub dearest: Vec<CostPart> = []
 }
 
 pub fn LoadCost.new() -> LoadCost {
     LoadCost {}
 }
 
+pub fn LoadCost.with_bytes(bytes: u64) -> LoadCost {
+    LoadCost { bytes }
+}
+
 pub fn LoadCost.total(c: LoadCost) -> u64 ensures { r => r <= LOAD_COST_SAT } {
     sat_add(sat_mul(LOAD_COST_PER_ENTRY, c.entries), c.pairs)
+}
+
+priv fn same_cost_part(a: CostPart, b: CostPart) -> bool {
+    match (a.of_type, b.of_type) {
+        (.Some(x), .Some(y)) => x == y
+        _ => false
+    }
+}
+
+/// Format an unsigned integer with `,` between thousands (e.g. `16,777,216`).
+pub fn format_grouped_u64(n: u64) -> str {
+    let s = std.text.show(n)
+    if s.len() <= 3 {
+        return move s
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len() + s.len() / 3)
+    let rem = s.len() % 3
+    for i in 0..s.len() {
+        if i > 0 && (i % 3) == rem {
+            out.push_byte(',')
+        }
+        out.push_byte(s.byte(i))
+    }
+    out.to_str() ?? s
+}
+
+/// Record that subsequent cost payments belong to definition `name` (spec §14).
+pub fn LoadCost.enter(mut c: LoadCost, of_type: Option<u64>, name: str, before: u64) {
+    let cur_total = c.total()
+    let delta = if cur_total >= c.since { cur_total - c.since } else { 0 }
+    let finished = CostPart {
+        of_type: c.paying.of_type
+        name: c.paying.name.clone()
+        cost: sat_add(c.paying.cost, delta)
+    }
+    if finished.cost > 0 && !finished.name.is_empty() {
+        let filtered: Vec<CostPart> = []
+        for q in c.dearest {
+            if !same_cost_part(q, finished) {
+                filtered.push(q.clone())
+            }
+        }
+        filtered.push(move finished)
+        filtered.sort_by { a, b =>
+            if a.cost > b.cost {
+                Ordering.Less
+            } else if a.cost < b.cost {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        }
+        if filtered.len() > DEAREST_NAMED + 1 {
+            filtered.truncate(DEAREST_NAMED + 1)
+        }
+        c.dearest = move filtered
+    }
+    c.paying = CostPart { of_type, name: name.clone(), cost: before }
+    c.since = cur_total
+}
+
+priv fn format_too_large_msg(c: LoadCost) -> str {
+    let before: Vec<str> = []
+    for p in c.dearest {
+        if !same_cost_part(p, c.paying) && before.len() < DEAREST_NAMED {
+            before.push("${quote_text(p.name)} (${format_grouped_u64(p.cost)})")
+        }
+    }
+    let with_part = if c.paying.name.is_empty() {
+        ""
+    } else {
+        " with ${quote_text(c.paying.name)}"
+    }
+    let tail = if before.is_empty() {
+        ""
+    } else {
+        ". The dearest so far: ${std.text.join(before, ", ")}"
+    }
+    "the schema costs too much to load: ${format_grouped_u64(c.total())}${with_part}, at most ${format_grouped_u64(LOAD_COST_BUDGET)} (spec §14)${tail}"
 }
 
 /// Charge `entries` and `pairs` against `c`; fails with `schema-too-large`
@@ -47,6 +146,18 @@ pub fn LoadCost.pay(mut c: LoadCost, line: u64, column: u64, entries: u64, pairs
     c.entries = sat_add(c.entries, entries)
     c.pairs = sat_add(c.pairs, pairs)
     if c.total() > LOAD_COST_BUDGET {
-        fail Error.at("schema-too-large", line, column, "the schema costs more to load than ${LOAD_COST_BUDGET} (spec §14)")
+        fail Error.at("schema-too-large", line, column, format_too_large_msg(c))
+    }
+}
+
+/// Meter loop turns while loading a schema (spec §14, "A meter for loading").
+/// Fails with `step-budget` if loading takes more steps than allowed.
+pub fn LoadCost.step(mut c: LoadCost, line: u64, column: u64, turns: u64) fails { Error } {
+    c.steps = sat_add(c.steps, turns)
+    if c.steps > c.most {
+        c.most = sat_add(sat_mul(LOAD_STEPS_PER_UNIT, sat_add(c.bytes, c.total())), LOAD_FREE_STEPS)
+        if c.steps > c.most {
+            fail Error.at("step-budget", line, column, "loading took more steps than this schema may take: a mistake in the binding, please report it")
+        }
     }
 }

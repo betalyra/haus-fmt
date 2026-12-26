@@ -7,12 +7,12 @@
 #   bench/worst.sh                                 # writes bench/results/worst-<date>-<commit>/
 #   BENCH_QUICK=1 bench/worst.sh                   # small inputs, to check the script (bench/.out/worst-quick/)
 #
-# Environment: BENCH_LANGS (default typescript,rust,go,python,jvm,zig,swift,ocaml,roc),
+# Environment: BENCH_LANGS (default typescript,rust,go,python,jvm,zig,swift,ocaml,roc,blood),
 # BENCH_QUICK, BENCH_COMMIT and BENCH_MACHINE (as bench/run.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-langs=${BENCH_LANGS:-typescript,rust,go,python,jvm,zig,swift,ocaml,roc}
+langs=${BENCH_LANGS:-typescript,rust,go,python,jvm,zig,swift,ocaml,roc,blood}
 commit=${BENCH_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
 machine=${BENCH_MACHINE:-$(uname -n)}
 if [ -n "${BENCH_QUICK:-}" ]; then
@@ -47,6 +47,7 @@ build() {
       cp "$(swift build -c release --show-bin-path)/haus-rule-runner" ../fuzz/.build/swift-rule-runner
       ;;
     ocaml) cd ocaml && dune build --profile release fuzz/rule_runner.exe ;;
+    blood) sh fuzz/build.sh blood ;;
     roc)
       # Rust loads the schemas for it (haus-gen's side), Roc checks the values.
       cargo build -q --release --manifest-path rust/Cargo.toml -p haus-fmt-build --example rule_compile

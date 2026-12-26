@@ -21,4 +21,6 @@ export const RULE_RUNNERS: Readonly<Record<string, (root: string) => readonly st
   jvm: (root) => ["sh", join(root, "jvm/scripts/rule-runner.sh")],
   // The clean-room OCaml engine: `dune build fuzz/rule_runner.exe` in ocaml/ (fuzz/build.sh's ocaml part builds it).
   ocaml: (root) => [join(root, "ocaml/_build/default/fuzz/rule_runner.exe")],
+  // Blood rule engine: `sh fuzz/build.sh blood` builds fuzz/.build/blood-runner (supports `--rules`).
+  blood: (root) => [join(root, "fuzz/.build/blood-runner"), "--rules"],
 }

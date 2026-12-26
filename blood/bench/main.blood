@@ -1,0 +1,422 @@
+namespace haus.bench.speed
+
+// Speed benchmark for the Blood haus binding (matching bench/speed/ocaml/).
+// Reads the exported corpus at $HAUS_BENCH_OUT/<source>/corpus and writes
+// $HAUS_BENCH_OUT/<source>/speed-blood.json in the shared SpeedRow schema.
+
+priv struct BenchDoc {
+    id: str
+    root: str
+    haus_text: str
+    pretty_text: str
+    json_text: str
+}
+
+priv struct BenchRow {
+    group: str
+    input: str
+    format: str
+    impl_name: str
+    bytes: u64
+    docs: u64
+    mean_ms: f64
+    p75_ms: f64
+    p99_ms: f64
+    samples: u64
+}
+
+priv fn field_str(fs: [haus.Field], key: str) -> str {
+    for f in fs {
+        if f.key == key {
+            if f.value is .String(s) {
+                return s.clone()
+            }
+        }
+    }
+    ""
+}
+
+priv fn field_val(fs: [haus.Field], key: str) -> Option<haus.Value> {
+    for f in fs {
+        if f.key == key {
+            return .Some(f.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn quantile_f64(sorted: [f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0
+    }
+    let at = q * (sorted.len() - 1).to_f64()
+    let lo_i = at.to_u64()
+    let hi_i = if lo_i + 1 < sorted.len() { lo_i + 1 } else { lo_i }
+    let frac = at - lo_i.to_f64()
+    sorted[lo_i] + (sorted[hi_i] - sorted[lo_i]) * frac
+}
+
+priv struct BenchSpec {
+    group: str
+    input: str
+    format: str
+    impl_name: str
+}
+
+priv fn measure_task(
+    quick: bool,
+    warmup_ms: u64,
+    time_ms: u64,
+    spec: BenchSpec,
+    bytes: u64,
+    docs: u64,
+    run: || -> u64,
+) -> (BenchRow, u64) needs { std.sys.Clock } {
+    let checksum = run()
+    let w_start = std.sys.Clock.now()
+    let w_runs: u64 = 0
+    while true {
+        let _ = run()
+        w_runs += 1
+        let elapsed_ms = (std.sys.Clock.now() - w_start) / 1000000
+        if elapsed_ms >= warmup_ms {
+            break
+        }
+    }
+    let w_ns = std.sys.Clock.now() - w_start
+    let per_run_ms = (w_ns.to_f64() / 1000000.0) / w_runs.to_f64()
+    let samples: u64 = if quick { 10 } else { 30 }
+    let est = (time_ms.to_f64() / samples.to_f64()) / (if per_run_ms > 0.0001 { per_run_ms } else { 0.0001 })
+    let batch: u64 = if est < 1.0 { 1 } else { est.to_u64() }
+
+    let means: Vec<f64> = Vec.with_capacity(samples)
+    let sum_ms: f64 = 0.0
+    for _ in 0..samples {
+        let t0 = std.sys.Clock.now()
+        let acc: u64 = 0
+        for _ in 0..batch {
+            acc += run()
+        }
+        let dt_ms = ((std.sys.Clock.now() - t0).to_f64() / 1000000.0) / batch.to_f64()
+        let _ = acc
+        means.push(dt_ms)
+        sum_ms += dt_ms
+    }
+    means.sort_by { a, b =>
+        if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+    }
+    let mean_ms = sum_ms / samples.to_f64()
+    let row = BenchRow {
+        group: spec.group.clone()
+        input: spec.input.clone()
+        format: spec.format.clone()
+        impl_name: spec.impl_name.clone()
+        bytes
+        docs
+        mean_ms
+        p75_ms: quantile_f64(means.view_of(), 0.75)
+        p99_ms: quantile_f64(means.view_of(), 0.99)
+        samples
+    }
+    (move row, checksum)
+}
+
+priv fn fmt_f64_json(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_shortest(mut s, x)
+    move s
+}
+
+priv fn row_to_json(r: BenchRow) -> haus.JsonValue {
+    let hz = if r.mean_ms > 0.0 { 1000.0 / r.mean_ms } else { 0.0 }
+    let mb_s = if r.mean_ms > 0.0 { r.bytes.to_f64() / 1000.0 / r.mean_ms } else { 0.0 }
+    let us_per_doc = if r.docs > 0 { r.mean_ms * 1000.0 / r.docs.to_f64() } else { 0.0 }
+    .Obj([
+        haus.JsonMember { key: "group", value: .Str(r.group.clone()) },
+        haus.JsonMember { key: "input", value: .Str(r.input.clone()) },
+        haus.JsonMember { key: "format", value: .Str(r.format.clone()) },
+        haus.JsonMember { key: "impl", value: .Str(r.impl_name.clone()) },
+        haus.JsonMember { key: "bytes", value: .Num(std.text.show(r.bytes)) },
+        haus.JsonMember { key: "docs", value: .Num(std.text.show(r.docs)) },
+        haus.JsonMember { key: "hz", value: .Num(fmt_f64_json(hz)) },
+        haus.JsonMember { key: "mean_ms", value: .Num(fmt_f64_json(r.mean_ms)) },
+        haus.JsonMember { key: "p75_ms", value: .Num(fmt_f64_json(r.p75_ms)) },
+        haus.JsonMember { key: "p99_ms", value: .Num(fmt_f64_json(r.p99_ms)) },
+        haus.JsonMember { key: "samples", value: .Num(std.text.show(r.samples)) },
+        haus.JsonMember { key: "mb_s", value: .Num(fmt_f64_json(mb_s)) },
+        haus.JsonMember { key: "us_per_doc", value: .Num(fmt_f64_json(us_per_doc)) },
+    ])
+}
+
+priv fn bench_source(
+    out_dir: str,
+    source: str,
+    quick: bool,
+    warmup_ms: u64,
+    time_ms: u64,
+    tag_opt: Option<str>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, haus.Error, haus.DecodeError } {
+    let dir = "${out_dir}/${source}/corpus"
+    let index_raw = std.sys.Fs.read("${dir}/index.haus")?
+    let index_val = haus.parse_bytes(index_raw.view_of())?
+    let .Record(ifs) = index_val else {
+        fail haus.Error.nowhere("invalid-index", "corpus index.haus must be a record")
+    }
+    let schema_name = field_str(ifs.view_of(), "schema")
+    let schema_raw = std.sys.Fs.read("${dir}/${schema_name}")?
+    let schema = haus.check_schema_bytes(schema_raw.view_of())?
+
+    let docs: Vec<BenchDoc> = []
+    if field_val(ifs.view_of(), "documents") is .Some(.Array(items)) {
+        for it in items {
+            if it is .Record(dfs) {
+                let id = field_str(dfs.view_of(), "id")
+                let root = field_str(dfs.view_of(), "root")
+                let fname = field_str(dfs.view_of(), "file")
+                let h = std.sys.Fs.read_text("${dir}/${fname}.haus")?
+                let p = std.sys.Fs.read_text("${dir}/${fname}.pretty.haus")?
+                let j = std.sys.Fs.read_text("${dir}/${fname}.json")?
+                docs.push(BenchDoc { id: move id, root: move root, haus_text: move h, pretty_text: move p, json_text: move j })
+            }
+        }
+    }
+    let all_haus = std.sys.Fs.read_text("${dir}/all.haus")?
+    let all_json = std.sys.Fs.read_text("${dir}/all.json")?
+    let lim = haus.Limits.default()
+
+    let defs: Vec<u64> = Vec.with_capacity(docs.len())
+    let values: Vec<haus.Value> = Vec.with_capacity(docs.len())
+    let decoded: Vec<haus.Decoded> = Vec.with_capacity(docs.len())
+    let json_vals: Vec<haus.JsonValue> = Vec.with_capacity(docs.len())
+    let json_bytes: u64 = 0
+    let haus_bytes: u64 = 0
+    for d in docs {
+        let di = schema.entry_defs.lookup(d.root) ?? 0
+        defs.push(di)
+        let v = haus.parse(d.haus_text)?
+        let dec = haus.decode_value_with(schema, schema.rules, di, v, lim, true)?
+        let jbs = std.bytes.of_str(d.json_text)
+        let jv = haus.parse_json_bytes(jbs.view_of(), lim)?
+        values.push(move v)
+        decoded.push(move dec)
+        json_vals.push(move jv)
+        json_bytes += d.json_text.len()
+        haus_bytes += d.haus_text.len()
+    }
+    let all_json_bs = std.bytes.of_str(all_json)
+    let json_all = haus.parse_json_bytes(all_json_bs.view_of(), lim)?
+
+    let compact_bytes: u64 = 0
+    for v in values {
+        compact_bytes += haus.stringify(v, .Compact)?.len()
+    }
+    let typed_write_bytes: u64 = 0
+    for dec in decoded {
+        let ev = haus.encode_decoded(dec, false, lim)?
+        typed_write_bytes += haus.stringify(ev, .Minimised)?.len()
+    }
+
+    let ndocs = docs.len()
+    let rows: Vec<BenchRow> = []
+    let total_checksum: u64 = 0
+
+    let (r1, c1) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "parse", input: "corpus", format: "json", impl_name: "haus.parse_json_bytes" }, all_json.len(), ndocs, || -> u64 {
+        let bs = std.bytes.of_str(all_json)
+        match try haus.parse_json_bytes(bs.view_of(), lim) {
+            .Ok(.Arr(xs)) => xs.len()
+            _ => 0
+        }
+    })
+    rows.push(move r1)
+    total_checksum += c1
+
+    let (r2, c2) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "parse", input: "corpus", format: "haus", impl_name: "haus.parse_all" }, all_haus.len(), ndocs, || -> u64 {
+        match try haus.parse_all(all_haus) {
+            .Ok(xs) => xs.len()
+            _ => 0
+        }
+    })
+    rows.push(move r2)
+    total_checksum += c2
+
+    let (r3, c3) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "parse", input: "per doc", format: "json", impl_name: "haus.parse_json_bytes" }, json_bytes, ndocs, || -> u64 {
+        let acc: u64 = 0
+        for d in docs {
+            let bs = std.bytes.of_str(d.json_text)
+            if (try haus.parse_json_bytes(bs.view_of(), lim)) is .Ok(_) {
+                acc += 1
+            }
+        }
+        acc
+    })
+    rows.push(move r3)
+    total_checksum += c3
+
+    let (r4, c4) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "parse", input: "per doc", format: "haus", impl_name: "haus.parse" }, haus_bytes, ndocs, || -> u64 {
+        let acc: u64 = 0
+        for d in docs {
+            if (try haus.parse(d.haus_text)) is .Ok(_) {
+                acc += 1
+            }
+        }
+        acc
+    })
+    rows.push(move r4)
+    total_checksum += c4
+
+    let (r5, c5) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "typed", input: "corpus", format: "haus", impl_name: "haus.parse_all + decode_value_with" }, all_haus.len(), ndocs, || -> u64 {
+        let acc: u64 = 0
+        if (try haus.parse_all(all_haus)) is .Ok(vs) {
+            for i in 0..vs.len() {
+                if (try haus.decode_value_with(schema, schema.rules, defs[i], vs[i], lim, true)) is .Ok(_) {
+                    acc += 2
+                }
+            }
+        }
+        acc
+    })
+    rows.push(move r5)
+    total_checksum += c5
+
+    let (r6, c6) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "typed", input: "per doc", format: "haus", impl_name: "haus.parse + decode_value_with" }, haus_bytes, ndocs, || -> u64 {
+        let acc: u64 = 0
+        for i in 0..docs.len() {
+            if (try haus.parse(docs[i].haus_text)) is .Ok(v) {
+                if (try haus.decode_value_with(schema, schema.rules, defs[i], v, lim, true)) is .Ok(_) {
+                    acc += 2
+                }
+            }
+        }
+        acc
+    })
+    rows.push(move r6)
+    total_checksum += c6
+
+    let (r7, c7) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "write", input: "corpus", format: "json", impl_name: "haus.stringify_json" }, all_json.len(), ndocs, || -> u64 {
+        haus.stringify_json(json_all).len()
+    })
+    rows.push(move r7)
+    total_checksum += c7
+
+    let stream_opts = haus.FormatOptions { indent: 2, width: 80, stream: true }
+    let (r8, c8) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "write", input: "corpus", format: "haus", impl_name: "haus.stringify_all minimised (stream)" }, all_haus.len(), ndocs, || -> u64 {
+        match try haus.stringify_all_with(values.view_of(), .Minimised, stream_opts, lim) {
+            .Ok(s) => s.len()
+            .Err(_) => 0
+        }
+    })
+    rows.push(move r8)
+    total_checksum += c8
+
+    let (r9, c9) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "write", input: "per doc", format: "json", impl_name: "haus.stringify_json" }, json_bytes, ndocs, || -> u64 {
+        let acc: u64 = 0
+        for jv in json_vals {
+            acc += haus.stringify_json(jv).len()
+        }
+        acc
+    })
+    rows.push(move r9)
+    total_checksum += c9
+
+    let (r10, c10) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "write", input: "per doc", format: "haus", impl_name: "haus.stringify minimised" }, haus_bytes, ndocs, || -> u64 {
+        let acc: u64 = 0
+        for v in values {
+            if (try haus.stringify(v, .Minimised)) is .Ok(s) { acc += s.len() }
+        }
+        acc
+    })
+    rows.push(move r10)
+    total_checksum += c10
+
+    let (r11, c11) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "write", input: "per doc", format: "haus", impl_name: "haus.stringify compact" }, compact_bytes, ndocs, || -> u64 {
+        let acc: u64 = 0
+        for v in values {
+            if (try haus.stringify(v, .Compact)) is .Ok(s) { acc += s.len() }
+        }
+        acc
+    })
+    rows.push(move r11)
+    total_checksum += c11
+
+    let (r12, c12) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "write", input: "per doc", format: "haus", impl_name: "haus.encode_decoded + stringify minimised (typed)" }, typed_write_bytes, ndocs, || -> u64 {
+        let acc: u64 = 0
+        for dec in decoded {
+            if (try haus.encode_decoded(dec, false, lim)) is .Ok(v) {
+                if (try haus.stringify(v, .Minimised)) is .Ok(s) { acc += s.len() }
+            }
+        }
+        acc
+    })
+    rows.push(move r12)
+    total_checksum += c12
+
+    let doc_ids: Vec<haus.JsonValue> = Vec.with_capacity(docs.len())
+    for d in docs {
+        doc_ids.push(.Str(d.id.clone()))
+    }
+    let jrows: Vec<haus.JsonValue> = Vec.with_capacity(rows.len())
+    for r in rows {
+        jrows.push(row_to_json(r))
+    }
+    let payload: haus.JsonValue = .Obj([
+        haus.JsonMember { key: "lang", value: .Str("blood") },
+        haus.JsonMember { key: "harness", value: .Str("own timer (std.sys.Clock.now): warm-up, then equal batches") },
+        haus.JsonMember {
+            key: "machine"
+            value: .Obj([
+                haus.JsonMember { key: "runtime", value: .Str("blood 0.0.23 (native)") },
+                haus.JsonMember { key: "gc", value: .Bool(false) },
+            ])
+        },
+        haus.JsonMember {
+            key: "options"
+            value: .Obj([
+                haus.JsonMember { key: "time_ms", value: .Num(std.text.show(time_ms)) },
+                haus.JsonMember { key: "warmup_ms", value: .Num(std.text.show(warmup_ms)) },
+                haus.JsonMember { key: "quick", value: .Bool(quick) },
+            ])
+        },
+        haus.JsonMember { key: "documents", value: .Arr(move doc_ids) },
+        haus.JsonMember { key: "jsonNotStable", value: .Num("0") },
+        haus.JsonMember { key: "rows", value: .Arr(move jrows) },
+        haus.JsonMember { key: "checksum", value: .Num(std.text.show(total_checksum)) },
+    ])
+
+    let out_name = match tag_opt {
+        .Some(t) => "speed-blood.${t}.json"
+        .None => "speed-blood.json"
+    }
+    let out_path = "${out_dir}/${source}/${out_name}"
+    let json_text = haus.stringify_json(payload)
+    std.sys.write_text(out_path, json_text)?
+    let msg_bs = std.bytes.of_str("blood: wrote ${out_path} (${rows.len()} rows)\n")
+    std.sys.Stdio.write_out(msg_bs.view_of())?
+}
+
+priv fn run_bench() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let quick = std.sys.Env.var("HAUS_BENCH_QUICK").is_some()
+    let out_dir = std.sys.Env.var("HAUS_BENCH_OUT") ?? "../../.out"
+    let sources_raw = std.sys.Env.var("HAUS_BENCH_SOURCES") ?? "github-rest,kubernetes,geojson"
+    let tag_opt = std.sys.Env.var("HAUS_BENCH_TAG")
+    let warmup_ms: u64 = if quick { 100 } else { 500 }
+    let time_ms: u64 = if quick { 250 } else { 1500 }
+
+    for src in std.text.split(sources_raw, ",") {
+        let s = src.trim()
+        if s.is_empty() {
+            continue
+        }
+        let ok: Option<()> = try bench_source(out_dir, s, quick, warmup_ms, time_ms, tag_opt)
+        if ok.is_none() {
+            std.sys.Stdio.eprintln("blood bench (${s}): failed")
+            return 1
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        run_bench()
+    }
+}

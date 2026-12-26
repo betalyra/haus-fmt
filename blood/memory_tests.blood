@@ -1,0 +1,109 @@
+namespace haus
+
+// Memory regression test (docs/trust.md, "How much memory and time"):
+// Measures cumulative heap bytes allocated per character via `std.perf.heap_bytes()`
+// across the 9 worst-case shapes from `fuzz/src/worst.ts` (parsed and decoded).
+
+priv fn mem_repeat_array(piece: str, target_chars: u64) -> str {
+    let step = piece.len() + 1
+    let count = if target_chars > 2 { (target_chars - 2) / step } else { 0 }
+    let out = std.bytes.Bytes.with_capacity(target_chars + 16)
+    out.push_byte('[')
+    for i in 0..count {
+        if i > 0 {
+            out.push_byte(',')
+        }
+        out.push_str(piece)
+    }
+    out.push_byte(']')
+    out.to_str() ?? "[]"
+}
+
+priv fn mem_join_fields(n: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(n * 12)
+    for i in 0..n {
+        if i > 0 {
+            out.push_str(", ")
+        }
+        out.push_str("f${i}?: Int")
+    }
+    out.to_str() ?? ""
+}
+
+priv fn mem_join_ops(n: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(n * 16)
+    for i in 0..n {
+        if i > 0 {
+            out.push_str(", ")
+        }
+        out.push_str("a + ${i} < 1000")
+    }
+    out.to_str() ?? ""
+}
+
+priv fn check_mem_cell(
+    name: str,
+    schema_src: str,
+    text: str,
+    max_parsed_bpc: u64,
+    max_decoded_bpc: u64,
+) -> Option<str> fails { Error, DecodeError } {
+    let sbs = std.bytes.of_str(schema_src)
+    let schema = check_schema_bytes(sbs.view_of())?
+    let root = schema.entry_defs.lookup("Root") ?? 0
+    let bs = std.bytes.of_str(text)
+    let chars = bs.len()
+    let lim = Limits.default()
+
+    let b0 = std.perf.heap_bytes()
+    let val = parse_bytes(bs.view_of())?
+    let b1 = std.perf.heap_bytes()
+    let parsed_bpc = (b1 - b0) / chars
+
+    let b2 = std.perf.heap_bytes()
+    let dec = decode_value_with(schema, schema.rules, root, val, lim, true)?
+    let b3 = std.perf.heap_bytes()
+    let _ = dec
+    let decoded_bpc = (b3 - b2) / chars
+
+    if parsed_bpc > max_parsed_bpc || decoded_bpc > max_decoded_bpc {
+        .Some("${name}: parsed=${parsed_bpc} B/ch (max ${max_parsed_bpc}), decoded=${decoded_bpc} B/ch (max ${max_decoded_bpc})")
+    } else {
+        .None
+    }
+}
+
+test "memory: worst-case shapes stay within per-character heap budget" {
+    let n: u64 = 100000
+    let big_str_buf = std.bytes.Bytes.with_capacity(n)
+    big_str_buf.push_str("[\"")
+    for _ in 0..n - 4 {
+        big_str_buf.push_byte('a')
+    }
+    big_str_buf.push_str("\"]")
+    let big_str = big_str_buf.to_str() ?? "[\"a\"]"
+
+    let absent_schema = "type Root = Array { ${mem_join_fields(1000)} }\n"
+    let ops_schema = "type T = closed < T Int32 >\n  by \"worst\"\n  where T(a): ${mem_join_ops(48)}\n  ok T(1)\n  bad T(2000)\ntype Root = Array T\n"
+
+    let failures: Vec<str> = []
+    let cells: Vec<(str, str, str, u64, u64)> = [
+        ("ints", "type Root = Array Int\n", mem_repeat_array("1", n), 200, 200),
+        ("any", "type Root = Array Any\n", mem_repeat_array("1", n), 200, 260),
+        ("records", "type Root = Array { a: Int }\n", mem_repeat_array("{a:1}", n), 320, 320),
+        ("absent", move absent_schema, mem_repeat_array("{}", n), 240, 240),
+        ("variants", "type Root = Array < A | B >\n", mem_repeat_array("A", n), 280, 300),
+        ("strings", "type Root = Array String\n", mem_repeat_array("\"a\"", n), 240, 240),
+        ("string", "type Root = Array String\n", move big_str, 16, 16),
+        ("secrets", "type S = Secret (Secret (Secret (Secret Int)))\ntype Root = Array S\n", mem_repeat_array("1", n), 260, 420),
+        ("operations", move ops_schema, mem_repeat_array("T(1)", n), 250, 480),
+    ]
+    for cell in cells {
+        let (cname, sc, txt, mp, md) = cell
+        if check_mem_cell(cname, sc, txt, mp, md)? is .Some(msg) {
+            failures.push(move msg)
+        }
+    }
+    let summary = std.text.join(failures, "; ")
+    assert summary == ""
+}
