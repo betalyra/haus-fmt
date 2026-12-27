@@ -24,7 +24,7 @@ export { DEFAULT_LIMITS, limitsIssue, MAX_DEPTH, MAX_SUPPORTED_DEPTH, STACK_NEED
 export { placeInText } from "./places.js"
 export { parseStream, StreamReader, type ChunkSource, type StreamOptions } from "./stream.js"
 export { longerWritten, uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant } from "./value.js"
-export { arr, bytes, isContainer, isValue, num, rec, str, Value, variant, type HArray, type HBytes, type HNumber, type HRecord, type HString, type HVariant, type Located, type Part } from "./value.js"
+export { arr, bytes, isContainer, isValue, num, rec, str, Value, variant, type HArray, type HBytes, type HNumber, type HRecord, type HString, type HVariant, type Located, type Part, type ValueConstructors } from "./value.js"
 export { format, quote, stringify, wholeOptionIssue, type FormatOptions, type FormatStyle } from "./format.js"
 export { canonical, compare, compareCodePoints, equals, hash, hashAll } from "./canonical.js"
 export { checkUnchanged } from "./written.js"

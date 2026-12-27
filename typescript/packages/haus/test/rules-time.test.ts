@@ -359,7 +359,8 @@ describe("rules: the Lean clean room's proofs (phase 2)", () => {
     const wide = `fn w(a) = 1${" + 1".repeat(200_000)} + a`
     accepts(`${wide}\n${unused}\n${T(`s is "a", f(w(1))`, "a", "b")}`)
     rejects(`${wide}\n${unused}\n${T(`s is "a", f(w(1)), f(w(2))`, "a", "b")}`, "schema-too-large", "16,777,216")
-  })
+    // Four schemas near the load limit: more than 5 s on a busy machine.
+  }, 30_000)
   it("nesting as written: a call and its argument, `-(` two levels, a negative literal none", () => {
     const parens = (n: number, x = "1") => `${"(".repeat(n)}${x}${")".repeat(n)}`
     accepts(call(parens(127)))

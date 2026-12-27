@@ -18,7 +18,7 @@
 import { causeMessage, MAX_SUPPORTED_DEPTH } from "@haus-fmt/haus/internal"
 import { Effect, Result, Schema, SchemaIssue, SchemaTransformation } from "effect"
 import { checkEncodable, ConversionError } from "./convert.js"
-import { CAUSE, CODE, CODEC_TYPE, type HausCodecRejected } from "./errors.js"
+import { CAUSE, CODE, CODEC_TYPE, issueMessage, type HausCodecRejected } from "./errors.js"
 
 // ── type-level plumbing ──────────────────────────────────────
 
@@ -176,9 +176,6 @@ const isCodecRejection = (issue: unknown): boolean => {
   }
   return false
 }
-
-/** The message of an issue of a codec built from the base schema: Effect's. */
-const issueMessage = (issue: SchemaIssue.Issue): string => String(issue)
 
 /**
  * A codec for the named type `target`, in one of two forms:

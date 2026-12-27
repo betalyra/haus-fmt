@@ -86,6 +86,8 @@ literal (`number-too-long`, `exponent-too-large`), 256 levels
 (`text-too-long`). The length counts a part shared by two places twice, so a
 value whose parts share each other too much (`x(n+1) = [x(n), x(n)]`) is
 refused where it is built. A part parsed with larger limits keeps them.
+`Value.withLimits({ maxTextLength: 64 * 1024 * 1024 })` gives the same
+constructors with other limits, for readers that take them.
 
 So what takes a value is total: `toHausJson`, `canonical`, `equals`, `compare`
 give a result for every value, and `hash` and `hashAll` a Promise (Web Crypto)

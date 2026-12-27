@@ -5,7 +5,7 @@
  * below what the naive way took.
  */
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { compileReport, h, checkData, checkText, compileSchemaFile, fromSchemaFile, parse, parseSchemaFile, parseWithLocations, schemaDeclarations, schemaOutline, type ModuleResolver } from "../src/index.js"
+import { compileReport, h, checkData, checkText, compileSchemaFile, fromSchemaFile, parse, parseSchemaFile, parseWithLocations, Schema, schemaDeclarations, schemaOutline, Sources, type ModuleResolver } from "../src/index.js"
 import { LoadCost } from "../src/load-cost.js"
 import { cpuSeconds } from "./cpu.js"
 
@@ -220,5 +220,15 @@ describe("what a loaded schema says", () => {
     const report = compileReport(parseSchemaFile(`import ./a (A)\ntype Root = { a: A }\n`, { resolver }))
     expect(report).toBe("cost 384 12 0\ntype ./a#A 5 0\ntype ./b#Loop 3 0\ntype ./b#Old 1 0\ntype ./schema#Root 3 0")
     expect(() => compileReport({} as never)).toThrow(TypeError)
+  })
+})
+
+describe("Schema.compile", () => {
+  it("looks at each generic type once, not at each of its possible uses", () => {
+    // Each type names the one before twice, with other arguments: 2ⁿ instances, if a type without parameters asked for them.
+    const chain = (n: number) => `import std/time (Date)\ntype P a b = { x?: a, y?: b, on?: Date }\ntype D0 a = { v?: a }\n${list(n, (i) => `type D${i + 1} a = { l?: D${i} (P a Int), r?: D${i} (P Int a) }`, "\n")}\ntype Root = { d: D2 Int }\n`
+    const sources = Sources.make("x.schema.haus", { "x.schema.haus": chain(100) })
+    if (sources._tag === "Failure") throw sources.failure
+    expect(Schema.compile(sources.success)._tag).toBe("Success")
   })
 })

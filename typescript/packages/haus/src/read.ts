@@ -45,6 +45,7 @@ import { MAX_MANIFEST_BYTES, packageOf, readManifest, SEMVER, type Package } fro
 import { basename, dirname, inside, isAbsolute, join, relative, resolve } from "./paths.js"
 import { Result } from "./result.js"
 import { BuildTooLargeError, MAX_BUILD_BYTES, MAX_BUILD_ENTRIES, MAX_SCHEMA_BYTES, ModuleError, quoteText, schemaOutline } from "./schema-file.js"
+import { quotePath } from "./chars.js"
 
 /** A schema package's manifest. */
 export const MANIFEST = "package.haus"
@@ -204,8 +205,8 @@ const fromRoot = (root: string, path: string): string => {
   return isAbsolute(r) ? path : r
 }
 
-/** A path in a message: relative to the root, escaped (control and bidirectional characters), never cut (spec §13.3). */
-const shown = (r: Reader, path: string): string => quoteText(fromRoot(r.root, path), Infinity)
+/** A path in a message: relative to the root, escaped, at up to 256 characters (spec §9.2). */
+const shown = (r: Reader, path: string): string => quotePath(fromRoot(r.root, path))
 
 /** The text of a file read: UTF-8, as every haus file (spec §1), or undefined. */
 const utf8 = (bytes: Uint8Array): string | undefined => {
@@ -330,7 +331,13 @@ const notRegular = (r: Reader, what: string, path: string, read: Read): never =>
 /** The `version` of the package.json beside a package's manifest, read leniently (packages.md §4): one that can't be read gives none. */
 const packageJsonVersion = function* (r: Reader, dir: string): Step<unknown> {
   if (!(yield* has(r, dir, PACKAGE_JSON))) return undefined
-  const got = yield* readFile(r, join(dir, PACKAGE_JSON), MAX_PACKAGE_JSON_BYTES)
+  let got: Read
+  try {
+    got = yield* readFile(r, join(dir, PACKAGE_JSON), MAX_PACKAGE_JSON_BYTES)
+  } catch (e) {
+    if (e instanceof ModuleError && e.code === "invalid-utf8") return undefined
+    throw e
+  }
   if (got.kind !== "file") return undefined
   try {
     const json: unknown = JSON.parse(got.text)
@@ -447,10 +454,10 @@ const folderIn = function* (r: Reader, folder: string): Step<Folder> {
     }
     const shownAs = `${name}/${entry}`
     try {
-      packages.push(yield* packageIn(r, dir, quoteText(shownAs, Infinity), "folder"))
+      packages.push(yield* packageIn(r, dir, quotePath(shownAs), "folder"))
     } catch (e) {
       if (!(e instanceof Error) || e instanceof BuildTooLargeError) throw e
-      skipped.push(`${quoteText(shownAs, Infinity)} (${e.message})`)
+      skipped.push(`${quotePath(shownAs)} (${e.message})`)
     }
   }
   return { path: shown(r, folder), packages, skipped }
@@ -497,7 +504,7 @@ const walkDown = function* (r: Reader, dir: string, names: readonly string[], pa
   }
   let current = dir
   for (const [i, name] of names.entries()) {
-    const quoted = `"${quoteText(name, Infinity)}"`
+    const quoted = `"${quotePath(name)}"`
     const listed = yield* list(r, current)
     if (listed === undefined) return notFound(`${shown(r, current)} can't be listed, so how ${quoted} is spelled in it can't be checked`)
     if (!listed.has(name)) notFound(`its directory doesn't list ${quoted} with that spelling`)
@@ -529,7 +536,7 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
   const root = options.root === undefined ? entryDir : yield* givenDirectory(readerAt(entryDir, cwd), entryDir, options.root, "build's root")
   const r = readerAt(root, cwd, options.onOpen)
   if (!inside(root, key)) {
-    throw new ModuleError("import-outside-root", `the build's root (${quoteText(fromRoot(entryDir, root), Infinity)} from the entry file's directory) doesn't contain the entry file (${shown(r, key)}): give a root that does`)
+    throw new ModuleError("import-outside-root", `the build's root (${quotePath(fromRoot(entryDir, root))} from the entry file's directory) doesn't contain the entry file (${shown(r, key)}): give a root that does`)
   }
   checkEntryNames(fromRoot(root, key))
   if (!(yield* has(r, entryDir, basename(key)))) throw new ModuleError("import-not-found", `schema file not found: ${shown(r, key)}`)
@@ -589,7 +596,7 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
       } catch (e) {
         if (!(e instanceof Error) || e instanceof TypeError || e instanceof RangeError) throw e
         // The build ends here: nothing after this import is read.
-        if (e instanceof BuildTooLargeError) throw new HausPackageError(`can't import ${quoteText(module)} of ${quoteText(fromKey, Infinity)}: ${e.message}`, e.code)
+        if (e instanceof BuildTooLargeError) throw new HausPackageError(`can't import ${quoteText(module)} of ${quotePath(fromKey)}: ${e.message}`, e.code)
         failures.set(`${fromKey}\0${module}`, { code: e instanceof ModuleError ? e.code : undefined, message: e.message })
       }
     }

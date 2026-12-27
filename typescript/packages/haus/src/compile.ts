@@ -23,7 +23,7 @@
  * Every function that can fail gives a Result; none throws (a value changed
  * after it was built is a programming error, `value-changed`).
  */
-import { quoteText } from "./chars.js"
+import { quotePath, quoteText } from "./chars.js"
 import { HausConfigError, HausPackageError, isHausError, isValueDecodeError, placed, type ErrorCode, type HausError } from "./errors.js"
 import { wholeOptionIssue, type FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
@@ -317,7 +317,10 @@ const collect = (sources: Sources): Collected => {
     if (official(p)) return
     const first = byName.get(p.name)
     if (first === undefined) byName.set(p.name, p)
-    else if (!sameTexts(first, p)) throw new HausPackageError(`two packages are named ${p.name}: ${shownPackage(first)} and ${shownPackage(p)}`, "duplicate-package")
+    else same(first, p)
+  }
+  const same = (first: Package, p: Package): void => {
+    if (!sameTexts(first, p)) throw new HausPackageError(`two packages are named ${p.name}: ${shownPackage(first)} and ${shownPackage(p)}`, "duplicate-package")
   }
   // Given packages, with the dependencies of bundles (each once).
   const seen = new Set<Package>()
@@ -330,12 +333,17 @@ const collect = (sources: Sources): Collected => {
   }
   sources.packages.forEach(given)
   // Folders: a package given by its directory (the entry file's package too) is used instead; any other with its
-  // name and other files is a second package.
+  // name and other files is a second package. The entry file isn't one of the packages given: copies that only it
+  // replaces are compared all the same.
+  const own = entryPackageOf(sources, byName)
+  const byOwn = own !== undefined && sources.packages.filter((p) => p.name === own.name).length === 1
+  let replaced: Package | undefined
   const skipped: string[] = []
   for (const folder of sources.folders) {
     skipped.push(...folder.skipped)
     for (const p of folder.packages) {
       if (official(p)) continue
+      if (byOwn && p.name === own.name) same((replaced ??= p), p)
       if (fromDirectory.has(p.name)) continue
       add(p)
     }
@@ -351,9 +359,9 @@ const packageId = (p: Package): string => `${p.name}@${p.version.split(".")[0]}`
  * id, `@org/name@N`, and the package among those given; core §13.3,
  * packages.identity.entry-package), or undefined.
  */
-const entryPackageOf = (sources: Sources, collected: Collected): Package | undefined => {
+const entryPackageOf = (sources: Sources, byName: ReadonlyMap<string, Package>): Package | undefined => {
   const name = sources.id === undefined ? undefined : /^(@[^@]+)@[0-9]+$/.exec(sources.id)?.[1]
-  const p = name === undefined ? undefined : collected.byName.get(name)
+  const p = name === undefined ? undefined : byName.get(name)
   return p !== undefined && packageId(p) === sources.id && p.schema === sources.files.get(sources.entry) ? p : undefined
 }
 
@@ -363,7 +371,7 @@ const entryPackageOf = (sources: Sources, collected: Collected): Package | undef
  * the packages reached; any other entry has the id of its path (`./order`).
  */
 const entryOf = (sources: Sources, collected: Collected, reached: Map<string, Package>): { readonly key: string; readonly id: string } => {
-  const p = entryPackageOf(sources, collected)
+  const p = entryPackageOf(sources, collected.byName)
   if (p === undefined) return { key: sources.entry, id: sources.id ?? fileIdOf(sources.entry) }
   const problem = rulesFieldProblem(p)
   if (problem !== undefined) throw new HausPackageError(problem, "package-manifest")
@@ -385,11 +393,11 @@ const resolverOf = (sources: Sources, collected: Collected, reached: Map<string,
       while (names[up] === "..") up++
       if (up > dir.length) {
         const above = [...Array<string>(up - dir.length).fill(".."), ...names.slice(up)].join("/")
-        throw new ModuleError("import-outside-root", `${quoteText(above, Infinity)}.schema.haus is above the build's root`)
+        throw new ModuleError("import-outside-root", `${quotePath(above)}.schema.haus is above the build's root`)
       }
       const path = [...dir.slice(0, dir.length - up), ...names.slice(names[0] === "." ? 1 : up)].join("/") + ".schema.haus"
       const text = sources.files.get(path)
-      if (text === undefined) throw new Error(`file not found: ${quoteText(path, Infinity)}`)
+      if (text === undefined) throw new Error(`file not found: ${quotePath(path)}`)
       collected.count(path, text)
       return { key: path, id: fileIdOf(path), text, path }
     }
@@ -419,12 +427,16 @@ const reach = (file: SchemaFile): { readonly instances: Map<string, Instance>; r
   const seenLists = new Set<readonly SchemaType[]>()
   // An explicit stack: types nest as deep as schema files allow, and instances form cycles.
   const stack: SchemaType[] = []
-  const visit = (inst: Instance): void => {
+  // A generic type is looked at once, as it is written, and the arguments of each use apart: it names no other types
+  // with other arguments, and two uses in each of n generic types would make 2ⁿ instances.
+  const visit = (used: Instance): void => {
+    stack.push(...used.args)
+    const inst = used.args.length > 0 ? used.definition.template : used
     if (seenInstances.has(inst)) return
     seenInstances.add(inst)
     definitions.set(inst.definition.id, inst.definition)
     if (inst.args.length === 0 && !instances.has(inst.definition.id)) instances.set(inst.definition.id, inst)
-    stack.push(inst.body, ...inst.args)
+    stack.push(inst.body)
   }
   file.definitions.forEach((d) => visit(d.template))
   while (stack.length > 0) {

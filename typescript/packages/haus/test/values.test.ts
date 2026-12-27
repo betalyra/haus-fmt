@@ -42,6 +42,33 @@ describe("constructors check what they are given, with the code of the mistake (
     expect(codeOf(Value.array([{ kind: "number", text: "1" }]))).toBe("cannot-encode")
   })
 
+  it("other limits, given by the program (spec §7.2)", () => {
+    const Large = Value.withLimits({ maxNumberLength: 2000, maxExponent: 10_000, maxDepth: 300, maxTextLength: 20_000_000 })
+    const long = "1".repeat(1001)
+    const deep = (make: typeof Value.array, n: number) => {
+      let v = make([])
+      for (let i = 1; i < n; i++) v = make([v])
+      return v
+    }
+    const text = "x".repeat(17_000_000)
+    for (const [build, code] of [
+      [(v) => v.number(long), "number-too-long"], [(v) => v.number(`0x${"f".repeat(1000)}`), "number-too-long"], [(v) => v.number("1e7000"), "exponent-too-large"],
+      [(v) => v.string(text), "text-too-long"], [(v) => v.bytes(new Uint8Array(9_000_000)), "text-too-long"], [(v) => v.record({ [text]: num(1) }), "text-too-long"],
+      [(v) => v.variant(`T${text}`), "text-too-long"], [(v) => deep(v.array, 257), "nesting-too-deep"],
+    ] as readonly (readonly [(v: haus.ValueConstructors) => Result<haus.Value, HausError>, string])[]) {
+      expect(codeOf(build(Value))).toBe(code)
+      expect(codeOf(build(Large))).toBe("ok")
+    }
+    expect(codeOf(deep(Large.array, 301))).toBe("nesting-too-deep")
+    // Smaller ones too; a limit not given is the default; a part keeps those it was built with.
+    const Small = Value.withLimits({ maxNumberLength: 5 })
+    expect(codeOf(Small.number("123456"))).toBe("number-too-long")
+    expect(codeOf(Small.string("123456"))).toBe("ok")
+    expect(codeOf(Small.array([Value.number("123456")]))).toBe("ok")
+    // As every function that takes limits.
+    expect(() => Value.withLimits({ maxDepth: 1000 })).toThrow(RangeError)
+  })
+
   it("the default limits of spec §7, each one past them", () => {
     const max = 16 * 1024 * 1024
     // The length is that of the canonical form, and 2 (spec §7.2): two quotes here, `x""` for bytes, `{:1}` for a record.

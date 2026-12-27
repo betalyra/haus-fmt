@@ -4,13 +4,13 @@
  * and the Lean reference use only catalogued codes, and errors have their
  * JSON form.
  */
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { execFileSync } from "node:child_process"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   checkData, compileSchemaFile, ERROR_CODES, errorCode, errorJson, fromHausJson, HausSyntaxError, isErrorCode, parse, parseAll,
-  parseSchemaFile, parseWithLocations, type Value,
+  parseSchemaFile, parseStream, parseWithLocations, type Value,
 } from "../src/index.js"
 import * as h from "../src/schema.js"
 
@@ -168,6 +168,41 @@ describe("the JSON form (spec §17)", () => {
     expect(parseAll("1", { maxDepth: 0 })).toHaveLength(1)
     expect(thrown(() => parseAll("[]", { maxDepth: 0 }))).toBe("nesting-too-deep")
     expect(errorJson(new Error("other"))).toBeUndefined()
+  })
+
+  it("of invalid UTF-8 where the platform's decoder gives its error no code (browsers, Deno)", async () => {
+    const Platform = TextDecoder
+    class NoCode extends Platform {
+      override decode(...args: Parameters<TextDecoder["decode"]>): string {
+        try {
+          return super.decode(...args)
+        } catch {
+          throw new TypeError("The encoded data was not valid.")
+        }
+      }
+    }
+    const drain = async (source: AsyncIterable<unknown>): Promise<unknown> => {
+      const got: unknown[] = []
+      try {
+        for await (const v of source) got.push(v)
+      } catch (e) {
+        return { got: got.length, code: errorCode(e), json: errorJson(e)?.code }
+      }
+      return undefined
+    }
+    const chunks = (...bytes: number[][]) => (async function* () { for (const b of bytes) yield new Uint8Array(b) })()
+    // Bytes after which one is no character, and a character cut off at the end, after nothing, a value, a lone slash and an open string.
+    const sources = [[0x31, 0x2c, 0xff], [0x31, 0x2c, 0xe2], [0xff], [0x31, 0x2f, 0xff], [0x30, 0x31, 0xff], [0x22, 0xff]]
+    const read = () => Promise.all(sources.map((bytes) => drain(parseStream(chunks(bytes)))))
+    const here = await read()
+    expect(here[0]).toEqual({ got: 1, code: "invalid-utf8", json: "invalid-utf8" })
+    vi.stubGlobal("TextDecoder", NoCode)
+    try {
+      expect(await read()).toEqual(here)
+      expect(errorCode(new TypeError("The encoded data was not valid."))).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("schema file errors keep their quick-fix data", () => {

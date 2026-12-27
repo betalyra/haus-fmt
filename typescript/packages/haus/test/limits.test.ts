@@ -336,6 +336,12 @@ describe("a schema of more than 1 MiB is file-too-large (spec §13.3), in a file
     }
   })
 
+  it("schemaOutline and withoutAttributes refuse text without a UTF-8 form, as the parser of schema files does", async () => {
+    for (const load of [parseSchemaFile, schemaOutline, withoutAttributes]) {
+      expect(await errorOf(() => load("// \uD800\ntype T = Int"))).toMatchObject({ code: "invalid-utf8" })
+    }
+  })
+
   it("is checked before anything is parsed", async () => {
     expect(await errorOf(() => parseSchemaFile(`/* ${"x".repeat(MiB)}`))).toMatchObject({ code: "file-too-large", line: 1, column: 1 })
   })
