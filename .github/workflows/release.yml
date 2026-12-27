@@ -191,11 +191,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGES: ${{ needs.build.outputs.packages }}
+          PUBLISHED: ${{ needs.publish.result == 'success' }}
         run: |
+          missing=0
           while read -r _ _ name version; do
             tag="$name@$version"
-            status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name/\//%2f}/$version")
-            if [ "$status" != 200 ]; then echo "$tag: not on npm ($status), no tag"; continue; fi
+            # npm shows a new version only some time after it took it: wait up to five minutes for one that was published.
+            for attempt in $(seq 1 31); do
+              status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name/\//%2f}/$version")
+              if [ "$status" = 200 ] || [ "$PUBLISHED" != true ] || [ "$attempt" = 31 ]; then break; fi
+              sleep 10
+            done
+            if [ "$status" != 200 ]; then echo "$tag: not on npm ($status), no tag"; missing=1; continue; fi
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1 < /dev/null; then echo "$tag: tagged already"; continue; fi
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --jq .ref < /dev/null
           done <<< "$PACKAGES"
+          # Published, but not tagged: fail, so that the job is run again.
+          if [ "$PUBLISHED" = true ] && [ "$missing" = 1 ]; then exit 1; fi
