@@ -1,6 +1,6 @@
 ---
 import { Code as Shiki } from "astro:components";
-import { hausLang, hausTheme } from "@/lib/code";
+import { hausLang, hausSchemaLang, hausTheme } from "@/lib/code";
 import { hausHover } from "@/lib/hover";
 
 interface Props {
@@ -16,9 +16,10 @@ interface Props {
 }
 
 const { code, lang = "haus", label, size = "md", schema, fixed = false, class: className } = Astro.props;
-const shikiLang = lang === "haus" ? hausLang : lang;
+const isSchema = label?.endsWith(".schema.haus") ?? false;
+const shikiLang = lang === "haus" ? (isSchema ? hausSchemaLang : hausLang) : lang;
 // haus examples get hover types: definitions in schema files, types in data files.
-const transformers = lang === "haus" ? [hausHover(label?.endsWith(".schema.haus") ? "schema" : "data", schema ? { schema } : {})] : [];
+const transformers = lang === "haus" ? [hausHover(isSchema ? "schema" : "data", schema ? { schema } : {})] : [];
 ---
 
 <figure class:list={["code", `code--${size}`, fixed && "code--fixed", className]}>
