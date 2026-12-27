@@ -12,6 +12,7 @@ export const links = {
   tools: "/tools",
   quickstart: "/docs/install",
   trust: "/docs/trust",
+  checks: "/docs/checks",
   typedImports: `${repo}/tree/main/typescript/packages/import`,
   vscode: "https://marketplace.visualstudio.com/items?itemName=betalyra.haus",
   editors: `${repo}/tree/main/editors`,

@@ -329,6 +329,38 @@ error[type-mismatch]: expected Int, found the string "lots"
 Checked 1 file: 1 error.
 `;
 
+/** A data file and its schema (Schema.astro): checked with `haus check`. */
+export const roomHaus = `
+{
+  // cosy, but not tropical
+  name: "Living room",
+  heating: Between(18, 22),
+  light: Warm,
+}
+`;
+
+export const roomSchemaHaus = `
+type Room = {
+  name: String,
+  heating: Between,
+  light?: Light,
+}
+
+// a rule, with examples that must pass and fail
+type Between = closed < Between Int Int >
+  by "our heating rules"
+  where Between(low, high):
+    low < high  otherwise "low must be below high"
+  ok  Between(18, 22)
+  bad Between(22, 18)
+
+// open: new kinds of light can come later
+type Light = < Warm | Cool | Color String >
+
+type Root = Room
+`;
+
+/** What a plain data file gives you: no schema needed for any of these. */
 export const features = [
   {
     key: "write",
@@ -373,7 +405,7 @@ export const features = [
     file: "invoice.haus",
     wash: ["gold", "sienna"],
     title: "Exact by default",
-    text: "`19.90` stays `19.90`. Dates, times and money are types, not strings.",
+    text: "`19.90` stays `19.90`. Dates, times and money say what they are.",
     code: `{
   total: Money(19.90, EUR),
   due: Date("2027-03-15"),
@@ -381,16 +413,16 @@ export const features = [
 }`,
   },
   {
-    key: "grow",
-    file: "team.schema.haus",
+    key: "hash",
+    file: "kitchen.haus",
     wash: ["cerulean", "ultramarine"],
-    title: "Add without breaking",
-    text: "New fields and cases reach old readers safely. `closed` when every case must be handled.",
-    code: `// open: new ways to reach people can come later
-type Contact = < Email String | Slack { user: String } >
+    title: "Same data, same hash",
+    text: "However it's written, equal data has one canonical form and one hash, in every language. Sign it, cache by it, compare it.",
+    code: `{ room: "Kitchen", watts: 0x3C },     // yours
+{ watts: 60, room: "Kitchen" },       // theirs
 
-// closed: exactly these, nothing else
-type Status = closed < Available | Away >`,
+// both: {room:"Kitchen",watts:60}
+// both: 532b4b2f27f27ec1…`,
   },
   {
     key: "streams",
