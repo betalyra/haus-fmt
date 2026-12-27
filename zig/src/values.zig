@@ -246,16 +246,20 @@ pub fn repeatedKey(gpa: Allocator, keys: []const []const u8) Allocator.Error!?us
 pub const Measurer = struct {
     gpa: Allocator,
     limits: Limits = .{},
-    /// By the address of a container's slice, and whether it is a
-    /// variant's: complete measures only.
-    memo: std.AutoHashMapUnmanaged(usize, Result) = .empty,
+    /// By the slice of a container or a long string: complete measures only.
+    memo: std.AutoHashMapUnmanaged(Part, Result) = .empty,
+
+    /// A slice: two that begin at one address are the same only with one
+    /// length, and an array's items can be a variant's arguments.
+    const Part = struct { address: usize, len: usize, kind: std.meta.Tag(Value) };
 
     pub fn deinit(m: *Measurer) void {
         m.memo.deinit(m.gpa);
     }
 
     pub fn measure(m: *Measurer, val: Value) Allocator.Error!Built {
-        const r = try m.walk(val, m.limits.max_depth + 1);
+        // It recurses for each level, at most as many as this binding supports.
+        const r = try m.walk(val, @min(m.limits.max_depth, Limits.supported_depth) + 1);
         return .{ .value = val, .depth = r.depth, .length = r.length };
     }
 
@@ -263,24 +267,25 @@ pub const Measurer = struct {
     const Result = struct { depth: u32, length: u64, cut: bool = false };
 
     fn walk(m: *Measurer, val: Value, budget: u32) Allocator.Error!Result {
-        const key: usize, const parts_len: usize, const outside: u64 = switch (val) {
-            .array => |xs| .{ @intFromPtr(xs.ptr) << 1, xs.len, 0 },
-            .record => |fs| .{ @intFromPtr(fs.ptr) << 1, fs.len, 0 },
-            .variant => |x| .{ @intFromPtr(x.args.ptr) << 1 | 1, x.args.len, x.tag.len },
+        const address: usize, const parts_len: usize, const outside: u64 = switch (val) {
+            .array => |xs| .{ @intFromPtr(xs.ptr), xs.len, 0 },
+            .record => |fs| .{ @intFromPtr(fs.ptr), fs.len, 0 },
+            .variant => |x| .{ @intFromPtr(x.args.ptr), x.args.len, x.tag.len },
             .number => |n| return .{ .depth = 0, .length = n.len },
             .string => |s| {
                 // A long one that stands in many places is read once.
                 if (s.len < 256) return .{ .depth = 0, .length = canonical.quotedLength(s) };
-                const gop = try m.memo.getOrPut(m.gpa, @intFromPtr(s.ptr) << 1);
+                const gop = try m.memo.getOrPut(m.gpa, .{ .address = @intFromPtr(s.ptr), .len = s.len, .kind = .string });
                 if (!gop.found_existing) gop.value_ptr.* = .{ .depth = 0, .length = canonical.quotedLength(s) };
                 return gop.value_ptr.*;
             },
             .bytes => |b| return .{ .depth = 0, .length = 3 + 2 * @as(u64, b.len) },
         };
         if (parts_len == 0) return if (val == .variant) .{ .depth = 0, .length = outside } else .{ .depth = 1, .length = 2 };
+        const key: Part = .{ .address = address, .len = parts_len, .kind = val };
         if (m.memo.get(key)) |r| return .{ .depth = r.depth, .length = r.length +| outside };
         // Too deep already: no need to look further.
-        if (budget == 0) return .{ .depth = m.limits.max_depth + 1, .length = 0, .cut = true };
+        if (budget == 0) return .{ .depth = m.limits.max_depth +| 1, .length = 0, .cut = true };
         var r: Result = .{ .depth = 0, .length = 1 + @as(u64, parts_len) };
         switch (val) {
             .array => |xs| for (xs) |x| try m.add(&r, x, budget - 1),
@@ -292,7 +297,7 @@ pub const Measurer = struct {
             } else for (x.args) |a| try m.add(&r, a, budget - 1),
             else => unreachable,
         }
-        r.depth += 1;
+        r.depth +|= 1;
         if (!r.cut) try m.memo.put(m.gpa, key, r);
         r.length +|= outside;
         return r;
@@ -375,6 +380,30 @@ test "constructors check what they are given and the default limits" {
     const measured = try of(testing.allocator, t.value);
     try testing.expectEqual(t.length, measured.length);
     try testing.expectEqual(t.depth, measured.depth);
+}
+
+test "slices that begin at one address are measured apart" {
+    const a = testing.allocator;
+    const long: [600]u8 = @splat('x');
+    const items = [_]Value{ .{ .string = long[0..300] }, .{ .string = &long }, .{ .number = "1" } };
+    const xs: []const Value = &items;
+    const parts = [_]Value{ .{ .array = xs[0..1] }, .{ .array = xs }, .{ .variant = .{ .tag = "T", .args = xs[0..2] } }, .{ .variant = .{ .tag = "T", .args = xs } }, .{ .array = xs[0..2] } };
+    var state = std.heap.ArenaAllocator.init(a);
+    defer state.deinit();
+    const together = try of(a, .{ .array = &parts });
+    const text = try canonical.canonical(state.allocator(), together.value, .{});
+    try testing.expectEqual(text.len, together.length);
+    // However large the depth limit: no overflow, and no more levels than are supported.
+    var m: Measurer = .{ .gpa = a, .limits = .{ .max_depth = std.math.maxInt(u32) } };
+    defer m.deinit();
+    try testing.expectEqual(@as(u32, 2), (try m.measure(.{ .array = &parts })).depth);
+    var deep: Value = .{ .array = &.{} };
+    for (0..Limits.supported_depth) |_| {
+        const one = try state.allocator().alloc(Value, 1);
+        one[0] = deep;
+        deep = .{ .array = one };
+    }
+    try testing.expect((try m.measure(deep)).depth > Limits.supported_depth);
 }
 
 test "a long number is refused before it is converted" {

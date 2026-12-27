@@ -727,6 +727,10 @@ let instruction pool (v : value) : E.instr option =
       Some { op; dom = domain; a = a'; b = b'; c = c'; dst = v.slot; set = (match set with Some s -> lookup_set domain s | None -> E.empty_set) }
   | _ -> None
 
+(* An end of a capture's range as an [int], of 63 bits: what the at most 18
+   digits of a capture spell lies on the same side of it. *)
+let narrow n = Int64.to_int (Int64.max (Int64.of_int min_int) (Int64.min (Int64.of_int max_int) n))
+
 let kind_read (kind : kind) : E.kind =
   match kind with
   | Text -> Text
@@ -789,7 +793,7 @@ let compile_clause x b variables parts operations (matchers : tag Auto.auto list
             match (what, captures.(tag)) with
             | Capture { integer = Some _; range = lo, hi; _ }, Some v ->
                 want ~open_:true;
-                after := E.In_range { tag; lo = Int64.to_int lo; hi = Int64.to_int hi; slot = v.slot; present = v.present } :: !after
+                after := E.In_range { tag; lo = narrow lo; hi = narrow hi; slot = v.slot; present = v.present } :: !after
             | Capture _, Some v ->
                 if v.used || v.asked then begin
                   want ~open_:v.used;
@@ -907,7 +911,7 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
         (x.tag_of_case, compile_clause x b variables parts operations (List.map (fun (a, _, _) -> a) uses)))
       sized automata
   in
-  let cases = List.filter_map (function Some tag, c -> Some (tag, c) | None, _ -> None) compiled in
+  let cases = List.filter_map (function Some tag, c -> Some (tag, E.case_of c) | None, _ -> None) compiled in
   ( { tag_clause = List.assoc_opt None compiled; cases = E.Cases.of_list cases },
     {
       of_def = d;

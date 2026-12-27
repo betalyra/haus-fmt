@@ -489,6 +489,11 @@ Encode := [].{
 		}
 		left = if (around > e.limits.max_depth) 0 else e.limits.max_depth - around
 		Value.nests_within(v, left).map_err(|err| { ..err, reason: "nesting deeper than ${e.limits.max_depth.to_str()} levels" })?
+		# A value was built within limits already, mostly the default ones: only stricter ones are checked again.
+		stricter = e.limits.max_number_length < Value.default_limits.max_number_length or e.limits.max_exponent < Value.default_limits.max_exponent
+		if stricter {
+			Value.numbers_within(v, e.limits).map_err(|{ code, reason }| { code, reason, path: "" })?
+		}
 		made(v, e)
 	}
 

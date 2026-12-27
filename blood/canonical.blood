@@ -1,61 +1,161 @@
 namespace haus
 
-/// Write the canonical form of `v` into `out` (spec §12).
-pub fn write_canonical(mut out: std.bytes.Bytes, v: Value) {
+// The canonical form, the hash, equality and order work for a value of any
+// depth (spec §7.3). A value within the depth that this binding supports is
+// written by a function that calls itself for each level, which is fastest;
+// deeper in, which only a value put together from the enum's cases can be, the
+// open brackets are a list.
+
+/// The numbers of a record's fields in the order of their keys.
+priv fn canonical_order(v: Value) -> Vec<u64> {
+    let .Record(fs) = v else { return [] }
+    let order: Vec<u64> = Vec.with_capacity(fs.len())
+    for i in 0..fs.len() {
+        order.push(i)
+    }
+    order.sort_by { a, b => fs[a].key.cmp(fs[b].key) }
+    move order
+}
+
+/// Write a scalar or the start of a container, and return what was started: a
+/// payload that is one record is that record, written without parentheses.
+priv fn canonical_start(mut out: std.bytes.Bytes, v: Value) -> view Value from { v } {
     match v {
         .Number(n) => out.push_str(n)
         .String(s) => push_escaped_str(mut out, s)
         .Bytes(bs) => push_bytes_literal(mut out, bs.view_of())
-        .Array(xs) => {
-            out.push_byte('[')
-            for i in 0..xs.len() {
-                if i > 0 {
-                    out.push_byte(',')
-                }
-                write_canonical(mut out, xs[i])
+        .Array(_) => out.push_byte('[')
+        .Record(_) => out.push_byte('{')
+        .Variant { tag, args } => {
+            out.push_str(tag)
+            if args.len() == 1 && args[0] is .Record(_) {
+                out.push_byte('{')
+                return args[0]
             }
-            out.push_byte(']')
+            if !args.is_empty() {
+                out.push_byte('(')
+            }
         }
+    }
+    v
+}
+
+/// Write the part `i` of a container, or its start, and return what was started.
+priv fn canonical_part(mut out: std.bytes.Bytes, v: Value, i: u64) -> view Value from { v } {
+    match v {
+        .Array(xs) | .Variant { args: xs, .. } => canonical_start(mut out, xs[i])
+        .Record(fs) => {
+            push_key(mut out, fs[i].key)
+            out.push_byte(':')
+            canonical_start(mut out, fs[i].value)
+        }
+        _ => v
+    }
+}
+
+/// How many parts a container has, `.None` for a value without brackets.
+priv fn part_count(v: Value) -> Option<u64> {
+    match v {
+        .Array(xs) => .Some(xs.len())
+        .Record(fs) => .Some(fs.len())
+        .Variant { args, .. } if !args.is_empty() => .Some(args.len())
+        _ => .None
+    }
+}
+
+priv fn closer_of(v: Value) -> u8 {
+    match v {
+        .Array(_) => ']'
+        .Record(_) => '}'
+        _ => ')'
+    }
+}
+
+/// Write the canonical form of `v` into `out` (spec §12).
+pub fn write_canonical(mut out: std.bytes.Bytes, v: Value) {
+    write_canonical_within(mut out, v, DEEPEST_CALLS)
+}
+
+/// `room`: how many more calls inside each other there may be.
+priv fn write_canonical_within(mut out: std.bytes.Bytes, v: Value, room: u64) {
+    if room == 0 {
+        write_canonical_deep(mut out, v)
+        return
+    }
+    match v {
+        .Number(n) => out.push_str(n)
+        .String(s) => push_escaped_str(mut out, s)
+        .Bytes(bs) => push_bytes_literal(mut out, bs.view_of())
+        .Array(xs) => write_canonical_list(mut out, '[', xs.view_of(), ']', room)
         .Record(fs) => {
             out.push_byte('{')
-            let idxs: Vec<u64> = Vec.with_capacity(fs.len())
-            for i in 0..fs.len() {
-                idxs.push(i)
-            }
-            idxs.sort_by { a, b =>
-                if fs[a].key < fs[b].key {
-                    Ordering.Less
-                } else if fs[a].key > fs[b].key {
-                    Ordering.Greater
-                } else {
-                    Ordering.Equal
-                }
-            }
-            for pos in 0..idxs.len() {
-                if pos > 0 {
+            let order = canonical_order(v)
+            for n in 0..fs.len() {
+                if n > 0 {
                     out.push_byte(',')
                 }
-                let f = fs[idxs[pos]]
+                let f = fs[order[n]]
                 push_key(mut out, f.key)
                 out.push_byte(':')
-                write_canonical(mut out, f.value)
+                write_canonical_within(mut out, f.value, room - 1)
             }
             out.push_byte('}')
         }
         .Variant { tag, args } => {
             out.push_str(tag)
             if args.len() == 1 && args[0] is .Record(_) {
-                write_canonical(mut out, args[0])
+                write_canonical_within(mut out, args[0], room - 1)
             } else if !args.is_empty() {
-                out.push_byte('(')
-                for i in 0..args.len() {
-                    if i > 0 {
-                        out.push_byte(',')
-                    }
-                    write_canonical(mut out, args[i])
-                }
-                out.push_byte(')')
+                write_canonical_list(mut out, '(', args.view_of(), ')', room)
             }
+        }
+    }
+}
+
+priv fn write_canonical_list(mut out: std.bytes.Bytes, opener: u8, xs: [Value], closer: u8, room: u64) {
+    out.push_byte(opener)
+    for i in 0..xs.len() {
+        if i > 0 {
+            out.push_byte(',')
+        }
+        write_canonical_within(mut out, xs[i], room - 1)
+    }
+    out.push_byte(closer)
+}
+
+/// The same with a list of the open brackets, for any depth.
+priv fn write_canonical_deep(mut out: std.bytes.Bytes, v: Value) {
+    let at: view Value = v
+    at = canonical_start(mut out, v)
+    let .Some(size) = part_count(at) else { return }
+    let next: u64 = 0
+    // The containers around `at`, each with its next part; the orders are of
+    // these and of `at`.
+    let around: Vec<(view Value, u64)> = []
+    let orders: Vec<Vec<u64>> = [canonical_order(at)]
+    while true {
+        let level = orders.len() - 1
+        if next == size {
+            out.push_byte(closer_of(at))
+            orders.truncate(level)
+            let .Some((outer, after)) = (try around.pop()).ok() else { break }
+            at = outer
+            next = after
+            size = part_count(at) ?? 0
+            continue
+        }
+        if next > 0 {
+            out.push_byte(',')
+        }
+        let i = if orders[level].is_empty() { next } else { orders[level][next] }
+        next += 1
+        let part: view Value = canonical_part(mut out, at, i)
+        if part_count(part) is .Some(n) {
+            around.push((at, next))
+            orders.push(canonical_order(part))
+            at = part
+            next = 0
+            size = n
         }
     }
 }

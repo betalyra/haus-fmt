@@ -41,12 +41,12 @@ pub fn json_equals(a: JsonValue, b: JsonValue) -> bool {
             if xs.len() != ys.len() {
                 return false
             }
-            let by_k: Map<str, u64> = Map.new()
+            let by_k: std.BTreeMap<str, u64> = std.BTreeMap.new()
             for i in 0..ys.len() {
                 by_k.insert(ys[i].key.clone(), i)
             }
             for m in xs {
-                match by_k.lookup(m.key) {
+                match by_k.get_view(m.key) {
                     .Some(yi) => {
                         if !json_equals(m.value, ys[yi].value) {
                             return false
@@ -259,17 +259,7 @@ priv fn check_json_number_limits(text: str, lim: Limits) -> Option<(str, str)> {
         while j < text.len() && text.byte(j) == '0' {
             j += 1
         }
-        let rem = text[j..text.len()]
-        if rem.len() > 15 {
-            return .Some(("exponent-too-large", "exponent larger than ${lim.max_exponent}"))
-        }
-        let ev: u64 = if rem.is_empty() {
-            0
-        } else {
-            let parsed: Option<u64> = try std.num.parse_u64(rem)
-            parsed ?? (lim.max_exponent + 1)
-        }
-        if ev > lim.max_exponent {
+        if exponent_exceeds(text[j..text.len()], lim.max_exponent) {
             return .Some(("exponent-too-large", "exponent larger than ${lim.max_exponent}"))
         }
     }
@@ -441,13 +431,9 @@ priv fn parse_json_inner(
     reject_controls: bool,
     allow_bom: bool,
 ) -> JsonValue fails { Error } {
-    if utf8_first_invalid(data) is .Some(at) {
-        fail jp_fail(data, at, "invalid-utf8", "invalid UTF-8")
-    }
-    let start: u64 = if allow_bom && data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
-    if data.len() - start > lim.max_text_length && utf8_count(data, start, data.len()) > lim.max_text_length {
-        fail Error.at("text-too-long", 1, 1, "JSON text longer than ${lim.max_text_length} characters")
-    }
+    lim.validate()?
+    check_text_bytes(data, lim)?
+    let start: u64 = if allow_bom && utf8_has_bom(data, 0, data.len()) { 3 } else { 0 }
     let p = JsonParser { pos: start, lim, reject_controls }
     jp_skip_ws(data, mut p)
     let v = jp_value(data, mut p, 0, max_json_depth)?
@@ -836,10 +822,14 @@ priv fn unwrap_envelope(j: JsonValue, mut path: Vec<PathStep>) -> view JsonValue
     ms[v_idx].value
 }
 
+/// How deep self-describing JSON nests for a value within `lim`: the envelope,
+/// and four levels for each `Tag { key: … }` (spec §16, "Limits").
+priv fn haus_json_depth(lim: Limits) -> u64 {
+    sat_add(sat_mul(4, lim.max_depth), 2)
+}
+
 pub fn from_haus_json_bytes(data: [u8], lim: Limits) -> Value fails { DecodeError } {
-    // The envelope, and four levels for each `Tag { key: … }` (spec §16.2).
-    let max_jdepth = 4 * lim.max_depth + 2
-    let j = match try parse_json_inner(data, lim, max_jdepth, true, true) {
+    let j = match try parse_json_inner(data, lim, haus_json_depth(lim), true, true) {
         .Ok(v) => move v
         .Err(e) => fail syn_to_dec(e)
     }
@@ -849,17 +839,11 @@ pub fn from_haus_json_bytes(data: [u8], lim: Limits) -> Value fails { DecodeErro
     value_of_haus_json_rec(inner, lim, 0, false, mut path)?
 }
 
+/// Read JSON Lines, one envelope each. The first error in the order of the lines
+/// is reported, at its line's index: each line is checked when it is read.
 pub fn from_haus_json_lines(data: [u8], lim: Limits) -> Vec<Value> fails { DecodeError } {
-    if utf8_first_invalid(data) is .Some(at) {
-        fail syn_to_dec(jp_fail(data, at, "invalid-utf8", "invalid UTF-8"))
-    }
-    let start: u64 = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
-    if start >= data.len() {
-        return []
-    }
     let out: Vec<Value> = []
-    let max_jdepth = 4 * lim.max_depth + 1
-    let pos = start
+    let pos: u64 = if utf8_has_bom(data, 0, data.len()) { 3 } else { 0 }
     let idx: u64 = 0
     while pos < data.len() {
         let nl = pos
@@ -870,16 +854,12 @@ pub fn from_haus_json_lines(data: [u8], lim: Limits) -> Vec<Value> fails { Decod
         if end == pos {
             fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "empty line in JSON Lines", detail: .None }
         }
-        if end - pos >= 3 && data[pos] == 0xEF && data[pos + 1] == 0xBB && data[pos + 2] == 0xBF {
-            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "BOM on non-initial line", detail: .None }
+        if utf8_has_bom(data, pos, end) {
+            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "a byte order mark that isn't at the start of the stream", detail: .None }
         }
-        if end - pos > lim.max_text_length && utf8_count(data, pos, end) > lim.max_text_length {
-            fail DecodeError { code: "text-too-long", path: "$[${idx}]", message: "line longer than ${lim.max_text_length} characters", detail: .None }
-        }
-        let line_slice = data[pos..end]
-        let j = match try parse_json_inner(line_slice, lim, max_jdepth, true, false) {
+        let j = match try parse_json_inner(data[pos..end], lim, haus_json_depth(lim), true, false) {
             .Ok(v) => move v
-            .Err(e) => fail syn_to_dec(e)
+            .Err(e) => fail DecodeError { path: "$[${idx}]", ..syn_to_dec(e) }
         }
         let path: Vec<PathStep> = [.Idx(idx)]
         let inner = unwrap_envelope(j, mut path)?
@@ -1001,7 +981,7 @@ priv fn schema_can_be_null(schema: CompiledSchema, start_tid: u64) -> bool {
     let end = false
     while true {
         let rtid = schema.resolve(cur)
-        if seen.lookup(rtid) is .Some(cycle_idx) {
+        if seen.get_cloned(rtid) is .Some(cycle_idx) {
             // Cycle of only Maybe/Secret links: nodes in the cycle are tagged (false),
             // while nodes leading into the cycle compute from end = false.
             chain.truncate(cycle_idx)
@@ -1774,8 +1754,7 @@ pub fn from_schema_json_bytes(
         .Ok(t) => t
         .Err(e) => fail move e
     }
-    let max_jdepth = 4 * lim.max_depth + 1
-    let j = match try parse_json_inner(data, lim, max_jdepth, false, true) {
+    let j = match try parse_json_inner(data, lim, sat_add(sat_mul(4, lim.max_depth), 1), false, true) {
         .Ok(v) => move v
         .Err(e) => fail syn_to_dec(e)
     }

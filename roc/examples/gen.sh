@@ -60,7 +60,9 @@ gen roc $lang/ruled.schema.haus --module Ruled --json --out $lang/Ruled.roc
 gen roc $lang/hostile.schema.haus --module Hostile --json --out $lang/Hostile.roc
 gen roc ../../test-suite/rules/schemas/geo.schema.haus --module Geo --json --out $lang/Geo.roc
 gen roc ../../test-suite/rules/schemas/std-time.schema.haus --module StdTime --out $lang/StdTime.roc
-for f in $lang/Ruled.roc $lang/Hostile.roc $lang/Geo.roc $lang/StdTime.roc; do
+# Every way a value holds another one: LevelsTest reads JSON at the depth limit with it.
+gen roc ../../rust/haus-build-tests/levels.schema.haus --module Levels --json --out $lang/Levels.roc
+for f in $lang/Ruled.roc $lang/Hostile.roc $lang/Geo.roc $lang/StdTime.roc $lang/Levels.roc; do
   roc fmt "$f" >/dev/null
 done
 

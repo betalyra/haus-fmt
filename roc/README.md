@@ -8,7 +8,7 @@ Built against Roc 0.1.0 and basic-cli 0.28.1.
 | [`examples/`](examples) | The same examples as in TypeScript and Rust, on the same files in [`../examples`](../examples), plus `shop`, a Roc showcase |
 | [`schema-test/`](schema-test) | Generated: the schema conformance suite ([`../test-suite/schema`](../test-suite/schema)) as Roc tests |
 | [`json-test/`](json-test) | Generated: the JSON suite ([`../test-suite/json`](../test-suite/json)) as Roc tests |
-| [`rule-language-test/`](rule-language-test) | Generated modules of schemas with rules in the rule language, and their tests |
+| [`rule-language-test/`](rule-language-test) | Generated modules of schemas with rules in the rule language, and one with every kind of nesting (the depth limit in JSON), and their tests |
 | [`rules-test/`](rules-test) | The official packages' rules and std/uuid's, checked by the generated modules: the schemas' examples, and inside another package's types |
 | [`stack-test/`](stack-test) | Every path that recurses per level of nesting, run on a small stack by [`scripts/small_stack.py`](scripts/small_stack.py) |
 | [`rules-runner/`](rules-runner) | The batch runner of the rule language (spec/rules.md, Appendix A), run by [`scripts/rule-runner.sh`](scripts/rule-runner.sh) |

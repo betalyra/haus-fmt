@@ -341,7 +341,7 @@ pub noinline fn checkCase(case: *const CaseRule, file: *const FileRules, gpa: Al
     var regs: Room(i64) = undefined;
     var run: Run = .{ .program = &case.program, .values = .{ .binders = binders, .captures = captures }, .regs = try regs.take(gpa, case.program.ops.len) };
     defer regs.free(gpa);
-    defer gpa.free(run.wide);
+    defer run.deinit();
     for (case.steps) |*step| switch (step.*) {
         .is => |*is| {
             const s = binders[is.binder].text;
@@ -431,7 +431,7 @@ fn conditions(program: *const Program, gpa: Allocator, own: []const u32, values:
     var regs: Room(i64) = undefined;
     var run: Run = .{ .program = program, .values = .{ .captures = captures }, .regs = try regs.take(gpa, program.ops.len) };
     defer regs.free(gpa);
-    defer gpa.free(run.wide);
+    defer run.deinit();
     for (program.conds) |*cond| if (!try run.next(gpa)) return cond;
     return null;
 }
@@ -446,6 +446,15 @@ fn digitsValue(text: []const u8) i64 {
 
 // ── programs ─────────────────────────────────────────────────
 
+const Big = std.math.big.int.Managed;
+
+/// Registers of any size, all that is allocated for them in one arena.
+/// A value has at most 96 operations, so they are few and at most 6,300 bits.
+const Wide = struct {
+    arena: std.heap.ArenaAllocator,
+    regs: []Big = &.{},
+};
+
 /// A program run condition by condition.
 const Run = struct {
     program: *const Program,
@@ -454,26 +463,30 @@ const Run = struct {
     done: u32 = 0,
     regs: []i64,
     /// The registers when a length is beyond the default text limit, for
-    /// which the 64-bit check was made (§6.5): 128 bits hold what 64 hold
-    /// for lengths up to 2²⁴, times 2⁴⁰. From the allocator, when needed.
-    wide: []i128 = &.{},
+    /// which the 64-bit check was made (§6.5).
+    wide: ?Wide = null,
+
+    fn deinit(r: *Run) void {
+        if (r.wide) |*w| w.arena.deinit();
+    }
 
     /// Whether the next condition holds.
     fn next(r: *Run, gpa: Allocator) Allocator.Error!bool {
         const cond = &r.program.conds[r.cond];
         r.cond += 1;
         for (cond.floats) |slot| if (std.math.isNan(r.values.binders[slot].float)) return false;
-        if (r.wide.len == 0) {
-            if (r.compute(i64, r.regs, r.done, cond.end)) {
+        if (r.wide == null) {
+            if (r.compute(r.done, cond.end)) {
                 r.done = cond.end;
-                return r.get(i64, r.regs, cond.value) != 0;
+                return r.get(cond.value) != 0;
             }
-            r.wide = try gpa.alloc(i128, r.regs.len);
+            r.wide = .{ .arena = .init(gpa) };
+            r.wide.?.regs = try r.wide.?.arena.allocator().alloc(Big, r.regs.len);
             r.done = 0;
         }
-        _ = r.compute(i128, r.wide, r.done, cond.end);
+        try r.computeWide(&r.wide.?, r.done, cond.end);
         r.done = cond.end;
-        return r.get(i128, r.wide, cond.value) != 0;
+        return !(try r.getBig(&r.wide.?, cond.value)).eqlZero();
     }
 
     /// The condition that has just failed.
@@ -481,9 +494,9 @@ const Run = struct {
         return &r.program.conds[r.cond - 1];
     }
 
-    inline fn get(r: *const Run, comptime I: type, regs: []const I, x: Ref) I {
+    inline fn get(r: *const Run, x: Ref) i64 {
         return switch (x.kind) {
-            .reg => regs[x.index],
+            .reg => r.regs[x.index],
             .constant => r.program.constants[x.index],
             .binder => r.values.binders[x.index].int,
             .capture => r.values.captures[x.index].int,
@@ -494,40 +507,33 @@ const Run = struct {
     /// is too large for 64 bits. No operation can fail: the 64-bit check
     /// proved that every result fits, and the literals of `div` and `mod`
     /// are positive.
-    fn compute(r: *Run, comptime I: type, regs: []I, from: u32, to: u32) bool {
-        for (r.program.ops[from..to], regs[from..to]) |*op, *out| out.* = switch (op.*) {
-            .neg => |a| -r.get(I, regs, a),
-            .not => |a| @intFromBool(r.get(I, regs, a) == 0),
-            .add => |x| r.get(I, regs, x[0]) + r.get(I, regs, x[1]),
-            .sub => |x| r.get(I, regs, x[0]) - r.get(I, regs, x[1]),
-            .mul => |x| r.get(I, regs, x[0]) * r.get(I, regs, x[1]),
-            .div => |x| @divFloor(r.get(I, regs, x[0]), r.get(I, regs, x[1])),
-            .mod => |x| @mod(r.get(I, regs, x[0]), r.get(I, regs, x[1])),
-            .@"and" => |x| r.get(I, regs, x[0]) & r.get(I, regs, x[1]),
-            .@"or" => |x| r.get(I, regs, x[0]) | r.get(I, regs, x[1]),
-            .@"if" => |x| r.get(I, regs, if (r.get(I, regs, x[0]) != 0) x[1] else x[2]),
-            .cmp => |*x| @intFromBool(compare(x.op, std.math.order(r.get(I, regs, x.a), r.get(I, regs, x.b)))),
+    fn compute(r: *Run, from: u32, to: u32) bool {
+        for (r.program.ops[from..to], r.regs[from..to]) |*op, *out| out.* = switch (op.*) {
+            .neg => |a| -r.get(a),
+            .not => |a| @intFromBool(r.get(a) == 0),
+            .add => |x| r.get(x[0]) + r.get(x[1]),
+            .sub => |x| r.get(x[0]) - r.get(x[1]),
+            .mul => |x| r.get(x[0]) * r.get(x[1]),
+            .div => |x| @divFloor(r.get(x[0]), r.get(x[1])),
+            .mod => |x| @mod(r.get(x[0]), r.get(x[1])),
+            .@"and" => |x| r.get(x[0]) & r.get(x[1]),
+            .@"or" => |x| r.get(x[0]) | r.get(x[1]),
+            .@"if" => |x| r.get(if (r.get(x[0]) != 0) x[1] else x[2]),
+            .cmp => |*x| @intFromBool(compare(x.op, std.math.order(r.get(x.a), r.get(x.b)))),
             .in_range => |x| blk: {
-                const a = r.get(I, regs, x[0]);
-                break :blk @intFromBool(r.get(I, regs, x[1]) <= a and a <= r.get(I, regs, x[2]));
+                const a = r.get(x[0]);
+                break :blk @intFromBool(r.get(x[1]) <= a and a <= r.get(x[2]));
             },
-            .in_ints => |*x| blk: {
-                const a = std.math.cast(i64, r.get(I, regs, x.x)) orelse break :blk 0;
-                break :blk @intFromBool(search(i64, x.set, a, struct {
-                    fn order(p: i64, q: i64) std.math.Order {
-                        return std.math.order(p, q);
-                    }
-                }.order));
-            },
+            .in_ints => |*x| @intFromBool(search(i64, x.set, r.get(x.x), orderInts)),
             .len => |slot| blk: {
                 const n = r.values.binders[slot].size;
-                if (I == i64 and n > len_max) return false;
+                if (n > len_max) return false;
                 break :blk @intCast(n);
             },
             .len_text => |x| blk: {
                 const t = r.text(x);
                 const n = t.chars orelse codePoints(t.bytes);
-                if (I == i64 and n > len_max) return false;
+                if (n > len_max) return false;
                 break :blk @intCast(n);
             },
             .has => |slot| @intFromBool(r.values.captures[slot].text != null),
@@ -538,6 +544,52 @@ const Run = struct {
             .cmp_num, .in_range_num, .in_nums => @intFromBool(r.number(op)),
         };
         return true;
+    }
+
+    /// `compute` for integers of any size. What isn't about them is computed
+    /// as there, into the register of 64 bits.
+    noinline fn computeWide(r: *Run, w: *Wide, from: u32, to: u32) Allocator.Error!void {
+        const gpa = w.arena.allocator();
+        for (r.program.ops[from..to], w.regs[from..to], from..) |*op, *out, i| {
+            out.* = try .init(gpa);
+            switch (op.*) {
+                .neg => |x| {
+                    try out.copy((try r.getBig(w, x)).toConst());
+                    out.negate();
+                },
+                .add => |x| try out.add(&try r.getBig(w, x[0]), &try r.getBig(w, x[1])),
+                .sub => |x| try out.sub(&try r.getBig(w, x[0]), &try r.getBig(w, x[1])),
+                .mul => |x| try out.mul(&try r.getBig(w, x[0]), &try r.getBig(w, x[1])),
+                .div, .mod => |x| {
+                    var other: Big = try .init(gpa);
+                    const q, const rest = if (op.* == .div) .{ out, &other } else .{ &other, out };
+                    try q.divFloor(rest, &try r.getBig(w, x[0]), &try r.getBig(w, x[1]));
+                },
+                .not => |x| try out.set(@intFromBool((try r.getBig(w, x)).eqlZero())),
+                .@"and" => |x| try out.set(@intFromBool(!(try r.getBig(w, x[0])).eqlZero() and !(try r.getBig(w, x[1])).eqlZero())),
+                .@"or" => |x| try out.set(@intFromBool(!(try r.getBig(w, x[0])).eqlZero() or !(try r.getBig(w, x[1])).eqlZero())),
+                .@"if" => |x| try out.copy((try r.getBig(w, if ((try r.getBig(w, x[0])).eqlZero()) x[2] else x[1])).toConst()),
+                .cmp => |*x| try out.set(@intFromBool(compare(x.op, (try r.getBig(w, x.a)).order(try r.getBig(w, x.b))))),
+                .in_range => |x| {
+                    const a = try r.getBig(w, x[0]);
+                    try out.set(@intFromBool((try r.getBig(w, x[1])).order(a) != .gt and a.order(try r.getBig(w, x[2])) != .gt));
+                },
+                .in_ints => |*x| try out.set(if ((try r.getBig(w, x.x)).toInt(i64)) |a| @intFromBool(search(i64, x.set, a, orderInts)) else |_| 0),
+                .len => |slot| try out.set(r.values.binders[slot].size),
+                .len_text => |x| {
+                    const t = r.text(x);
+                    try out.set(t.chars orelse codePoints(t.bytes));
+                },
+                .has, .default, .known, .cmp_text, .in_texts, .cmp_num, .in_range_num, .in_nums => {
+                    std.debug.assert(r.compute(@intCast(i), @intCast(i + 1)));
+                    try out.set(r.regs[i]);
+                },
+            }
+        }
+    }
+
+    fn getBig(r: *const Run, w: *Wide, x: Ref) Allocator.Error!Big {
+        return if (x.kind == .reg) w.regs[x.index] else .initSet(w.arena.allocator(), r.get(x));
     }
 
     fn text(r: *const Run, t: TextRef) Text {
@@ -582,6 +634,10 @@ const Run = struct {
 
 /// The interval of `len` (§6.5): the default text limit of core §7.
 pub const len_max = 16 * 1024 * 1024;
+
+fn orderInts(a: i64, b: i64) std.math.Order {
+    return std.math.order(a, b);
+}
 
 pub fn orderFloats(a: Number, b: Number) std.math.Order {
     return std.math.order(a.float, b.float);

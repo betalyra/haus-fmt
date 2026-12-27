@@ -201,6 +201,48 @@ let decode_paths () =
   ok "core §14 in a schema binding: duplicate-type"
     (load_code "type T = closed < T String >\n by \"t\"\n where T(s): len(s) > 0\n ok T(\"a\")\n bad T(\"\")\ntype T = String\n" = "duplicate-type")
 
+(* ── integers of any size (§6.5): a text longer than the default limit, under a raised one ── *)
+
+let big_integers () =
+  let module B = Rule_eval.Big in
+  (* q·k + r = a with 0 <= r < k, for numbers of many limbs and both signs *)
+  let rng = Random.State.make [| 7 |] in
+  let some () = Int64.shift_right (Random.State.bits64 rng) (Random.State.int rng 64) in
+  let holds = ref true in
+  for _ = 1 to 20_000 do
+    let a = List.fold_left (fun a n -> B.add (B.mul a (B.of_int64 n)) (B.of_int64 (some ()))) (B.of_int64 (some ())) (List.init (Random.State.int rng 6) (fun _ -> some ())) in
+    let k = Int64.add (Int64.shift_right_logical (Random.State.bits64 rng) (1 + Random.State.int rng 62)) 1L in
+    let q, r = B.div_mod a k in
+    let again = B.add (B.mul q (B.of_int64 k)) (B.of_int64 r) in
+    if not (B.compare again a = 0 && Int64.compare r 0L >= 0 && Int64.compare r k < 0 && B.compare (B.sub a again) (B.of_int64 0L) = 0) then holds := false
+  done;
+  ok "Big: q·k + r is the number again" !holds;
+  let small = [ Int64.min_int; Int64.max_int; -1L; 0L; 1L; 1073741823L; 1073741824L; -1073741824L; 4611686018427387904L ] in
+  ok "Big: 64 bits go in and out, in order"
+    (List.for_all (fun a -> B.fits (B.of_int64 a) && B.to_int64 (B.of_int64 a) = a && List.for_all (fun b -> compare (B.compare (B.of_int64 a) (B.of_int64 b)) 0 = compare (Int64.compare a b) 0) small) small);
+  ok "Big: 2^63 doesn't fit" (not (B.fits (B.neg (B.of_int64 Int64.min_int))));
+  let limits = Limits.make ~max_text_length:17_000_000 () in
+  let long = Value.variant ~limits "T" [ Value.string ~limits (String.make 16_777_217 'a') ] in
+  let decode condition =
+    let text = "type T = closed < T String >\n  by \"t\"\n  where T(s): " ^ condition ^ "\n  ok T(\"a\")\n  bad T(\"b\")\n" in
+    match Decode.decode_value ~limits (Option.get (Schema.find (Schema.check_text text) "T")) long with Ok _ -> "ok" | Error e -> e.code
+  in
+  let max = " * 9223372036854775807)" in
+  let product = "(((((len(s) div 16777217)" ^ max ^ max ^ max ^ max in
+  List.iter
+    (fun (condition, want) -> ok ("a text of 16,777,217 characters: " ^ condition) (decode condition = want))
+    [
+      (product ^ " > 0", "ok");
+      ("-" ^ product ^ " < -9223372036854775807", "ok");
+      (product ^ " mod 9223372036854775807 == 0", "ok");
+      ("(" ^ product ^ " + 5) mod 9223372036854775807 == 5", "ok");
+      (product ^ " div 9223372036854775807 > 9223372036854775807", "ok");
+      (product ^ " in { 1, 0 }", "rule-rejected");
+      ("(len(s) * 536870911) mod 2 == 1", "ok");
+      ("(if len(s) > 16777216 then " ^ product ^ " else 0) > 9223372036854775807", "ok");
+      ("not (len(s) > 5 and " ^ product ^ " in 0..9223372036854775807)", "ok");
+    ]
+
 (* ── the standard modules and the package layer 0.3 ── *)
 
 let has s sub =
@@ -356,6 +398,7 @@ let () =
   messages ();
   decode_paths ();
   kinds ();
+  big_integers ();
   standard ();
   examples ();
   codes ();

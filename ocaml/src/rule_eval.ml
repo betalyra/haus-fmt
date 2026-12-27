@@ -37,51 +37,90 @@ let compare_decimal a b =
 (* ── integers beyond 64 bits ── *)
 
 (* [len] of a text longer than the default limit, which only a raised limit
-   allows, is more than §6.5 checked for: integers are 128 bits wide then,
-   which holds what the operations of a clause can make of any length. *)
-module Wide = struct
-  type t = { hi : int64; lo : int64 }
+   allows, is more than §6.5 checked for, and what the operations of a clause
+   make of it has no bound of 128 bits or of any fixed width: a check that
+   meets one counts in these. A sign, and limbs of 30 bits, the lowest first,
+   the last of them not zero; zero has none and isn't negative. *)
+module Big = struct
+  type t = { neg : bool; limbs : int array }
 
-  let of_int64 lo = { hi = Int64.shift_right lo 63; lo }
-  let fits x = Int64.equal x.hi (Int64.shift_right x.lo 63)
+  let bits = 30
+  let mask = (1 lsl bits) - 1
+  let limb x i = if i < Array.length x then x.(i) else 0
+
+  (* Without the zeros at the top. *)
+  let make neg limbs =
+    let rec size n = if n > 0 && limbs.(n - 1) = 0 then size (n - 1) else n in
+    let n = size (Array.length limbs) in
+    { neg = neg && n > 0; limbs = Array.sub limbs 0 n }
+
+  let of_int64 x =
+    let neg = Int64.compare x 0L < 0 in
+    let m = if neg then Int64.neg x else x in  (* -2^63 stays, and is 2^63 as an unsigned number *)
+    make neg (Array.init 3 (fun i -> Int64.to_int (Int64.shift_right_logical m (bits * i)) land mask))
+
+  (* The number modulo 2^64: itself if it fits. *)
+  let to_int64 x =
+    let m = Array.fold_right (fun l acc -> Int64.logor (Int64.shift_left acc bits) (Int64.of_int l)) x.limbs 0L in
+    if x.neg then Int64.neg m else m
+
+  let compare_limbs a b =
+    let rec go i = if i < 0 then 0 else match Int.compare a.(i) b.(i) with 0 -> go (i - 1) | c -> c in
+    match Int.compare (Array.length a) (Array.length b) with 0 -> go (Array.length a - 1) | c -> c
+
+  let compare a b =
+    match (a.neg, b.neg) with
+    | false, false -> compare_limbs a.limbs b.limbs
+    | true, true -> compare_limbs b.limbs a.limbs
+    | false, true -> 1
+    | true, false -> -1
+
+  let fits x = compare x (of_int64 (to_int64 x)) = 0
+  let neg x = make (not x.neg) x.limbs
+
+  (* a + sign·b, limb by limb; not below 0. The shift rounds down, so a carry can be -1. *)
+  let sum a sign b =
+    let carry = ref 0 in
+    Array.init (max (Array.length a) (Array.length b) + 1) (fun i ->
+        let x = limb a i + (sign * limb b i) + !carry in
+        carry := x asr bits;
+        x land mask)
 
   let add a b =
-    let lo = Int64.add a.lo b.lo in
-    let carry = if Int64.unsigned_compare lo a.lo < 0 then 1L else 0L in
-    { hi = Int64.add (Int64.add a.hi b.hi) carry; lo }
+    if a.neg = b.neg then make a.neg (sum a.limbs 1 b.limbs)
+    else if compare_limbs a.limbs b.limbs >= 0 then make a.neg (sum a.limbs (-1) b.limbs)
+    else make b.neg (sum b.limbs (-1) a.limbs)
 
-  let neg a = add { hi = Int64.lognot a.hi; lo = Int64.lognot a.lo } (of_int64 1L)
   let sub a b = add a (neg b)
-  let compare a b = match Int64.compare a.hi b.hi with 0 -> Int64.unsigned_compare a.lo b.lo | c -> c
 
   let mul a b =
-    let low x = Int64.logand x 0xFFFFFFFFL and high x = Int64.shift_right_logical x 32 in
-    let ( * ) = Int64.mul and ( + ) = Int64.add in
-    let ll = low a.lo * low b.lo and lh = low a.lo * high b.lo and hl = high a.lo * low b.lo in
-    let middle = high ll + low lh + low hl in
-    {
-      lo = a.lo * b.lo;
-      hi = (high a.lo * high b.lo) + high lh + high hl + high middle + (a.hi * b.lo) + (a.lo * b.hi);
-    }
+    let n = Array.length a.limbs and m = Array.length b.limbs in
+    let r = Array.make (n + m) 0 in
+    for i = 0 to n - 1 do
+      let carry = ref 0 in
+      for j = 0 to m - 1 do
+        let x = r.(i + j) + (a.limbs.(i) * b.limbs.(j)) + !carry in
+        r.(i + j) <- x land mask;
+        carry := x lsr bits
+      done;
+      r.(i + m) <- !carry
+    done;
+    make (a.neg <> b.neg) r
 
   (* Rounded down, and what is left, by a positive [k] of 64 bits. *)
   let div_mod a k =
-    let negative = Int64.compare a.hi 0L < 0 in
-    let m = if negative then neg a else a in
-    let q = ref (of_int64 0L) and r = ref 0L in
-    for i = 127 downto 0 do
-      let word = if i >= 64 then m.hi else m.lo in
-      let bit = Int64.logand (Int64.shift_right_logical word (i land 63)) 1L in
-      r := Int64.logor (Int64.shift_left !r 1) bit;
-      q := add !q !q;
+    let n = Array.length a.limbs in
+    let q = Array.make n 0 and r = ref 0L in
+    for i = (n * bits) - 1 downto 0 do
+      let l = i / bits and at = i mod bits in
+      r := Int64.logor (Int64.shift_left !r 1) (Int64.of_int ((a.limbs.(l) lsr at) land 1));
       if Int64.unsigned_compare !r k >= 0 then begin
         r := Int64.sub !r k;
-        q := add !q (of_int64 1L)
+        q.(l) <- q.(l) lor (1 lsl at)
       end
     done;
-    if not negative then (!q, !r)
-    else if Int64.equal !r 0L then (neg !q, 0L)
-    else (sub (neg !q) (of_int64 1L), Int64.sub k !r)
+    let q = make a.neg q in
+    if a.neg && not (Int64.equal !r 0L) then (sub q (of_int64 1L), Int64.sub k !r) else (q, !r)
 end
 
 (* The default text limit, the longest length in the 64-bit check. *)
@@ -186,7 +225,12 @@ type 'tag clause = {
 
 module Cases = Map.Make (String)
 
-type 'tag rule = { tag_clause : 'tag clause option;  (** its text is in the text slot 0 *) cases : 'tag clause Cases.t }
+(* A clause that reads nothing of a value, such as each one for a case without
+   payload, holds for all of them or for none: its outcome is worked out when
+   the schema is loaded, and takes no operation of a check (§7.4). *)
+type 'tag case = Reads of 'tag clause | Always of string option
+
+type 'tag rule = { tag_clause : 'tag clause option;  (** its text is in the text slot 0 *) cases : 'tag case Cases.t }
 
 (* ── the slots of a check ── *)
 
@@ -195,18 +239,18 @@ type frame = {
   t : text array;
   d : decimal array;
   f : float array;
-  mutable high : Bytes.t;  (** the upper halves of the integers, if [wide] *)
+  mutable big : Big.t array;  (** the integers again, exact, if [wide]; [i] has them modulo 2^64 then *)
   mutable wide : bool;
   mutable steps : int;  (** at most, those of the check; characters counted as bytes *)
 }
 
 let make_frame c =
   {
-    i = Bytes.create (8 * c.ints);
+    i = Bytes.make (8 * c.ints) '\000';
     t = (match c.texts with 0 -> [||] | 1 -> [| no_text |] | n -> Array.make n no_text);
     d = (if c.decimals = 0 then [||] else Array.make c.decimals zero);
     f = (if c.floats = 0 then [||] else Array.make c.floats 0.);
-    high = Bytes.empty;
+    big = [||];
     wide = false;
     steps = c.operations;
   }
@@ -218,16 +262,15 @@ let[@inline] float c fr k = if k >= 0 then fr.f.(k) else c.const_floats.(lnot k)
 
 let[@inline] set_int fr k (v : int64) =
   Bytes.set_int64_ne fr.i (8 * k) v;
-  if fr.wide then Bytes.set_int64_ne fr.high (8 * k) (Int64.shift_right v 63)
+  if fr.wide then fr.big.(k) <- Big.of_int64 v
 
 let[@inline] set_bool fr k b = set_int fr k (Int64.of_int (Bool.to_int b))
 
-(* From here on every integer of the check is 128 bits wide. *)
+(* From here on the integers of the check have any size. *)
 let widen fr =
   if not fr.wide then begin
-    fr.high <- Bytes.create (Bytes.length fr.i);
-    fr.wide <- true;
-    for k = 0 to (Bytes.length fr.i / 8) - 1 do set_int fr k (Bytes.get_int64_ne fr.i (8 * k)) done
+    fr.big <- Array.init (Bytes.length fr.i / 8) (fun k -> Big.of_int64 (Bytes.get_int64_ne fr.i (8 * k)));
+    fr.wide <- true
   end
 
 let set_length fr k n =
@@ -275,24 +318,23 @@ let[@inline] int_op op (a : int64) (b : int64) (c : int64) : int64 =
   | op -> of_bool (holds op (Int64.compare a b))
 
 let wide_op c fr x =
-  let get k = if k >= 0 then { Wide.hi = Bytes.get_int64_ne fr.high (8 * k); lo = Bytes.get_int64_ne fr.i (8 * k) } else Wide.of_int64 (int c fr k) in
-  let put (v : Wide.t) =
-    Bytes.set_int64_ne fr.i (8 * x.dst) v.lo;
-    Bytes.set_int64_ne fr.high (8 * x.dst) v.hi
+  let get k = if k >= 0 then fr.big.(k) else Big.of_int64 (int c fr k) in
+  let put v =
+    Bytes.set_int64_ne fr.i (8 * x.dst) (Big.to_int64 v);
+    fr.big.(x.dst) <- v
   in
-  let a = get x.a in
   match x.op with
-  | Neg -> put (Wide.neg a)
-  | Add -> put (Wide.add a (get x.b))
-  | Sub -> put (Wide.sub a (get x.b))
-  | Mul -> put (Wide.mul a (get x.b))
-  | Div -> put (fst (Wide.div_mod a (int c fr x.b)))
-  | Mod -> put (Wide.of_int64 (snd (Wide.div_mod a (int c fr x.b))))
-  | If -> put (if Int64.equal a.lo 0L then get x.c else get x.b)
-  | Range -> set_bool fr x.dst (Wide.compare (get x.b) a <= 0 && Wide.compare a (get x.c) <= 0)
-  | In -> set_bool fr x.dst (Wide.fits a && member Int64.compare x.set.ints a.lo)
-  | Not | And | Or -> set_int fr x.dst (int_op x.op a.lo (int c fr x.b) 0L)
-  | op -> set_bool fr x.dst (holds op (Wide.compare a (get x.b)))
+  | Neg -> put (Big.neg (get x.a))
+  | Add -> put (Big.add (get x.a) (get x.b))
+  | Sub -> put (Big.sub (get x.a) (get x.b))
+  | Mul -> put (Big.mul (get x.a) (get x.b))
+  | Div -> put (fst (Big.div_mod (get x.a) (int c fr x.b)))
+  | Mod -> set_int fr x.dst (snd (Big.div_mod (get x.a) (int c fr x.b)))
+  | If -> put (get (if Int64.equal (int c fr x.a) 0L then x.c else x.b))
+  | Range -> set_bool fr x.dst (Big.compare (get x.b) (get x.a) <= 0 && Big.compare (get x.a) (get x.c) <= 0)
+  | In -> set_bool fr x.dst (Big.fits (get x.a) && member Int64.compare x.set.ints (int c fr x.a))
+  | Not | And | Or -> set_int fr x.dst (int_op x.op (int c fr x.a) (int c fr x.b) 0L)
+  | op -> set_bool fr x.dst (holds op (Big.compare (get x.a) (get x.b)))
 
 (* Literals are equal when they are the same one; other texts by their
    lengths first, then their characters. *)
@@ -451,6 +493,8 @@ let run_clause c args =
   let failed = if fill fr args c.binds then run_steps c fr else None in
   (failed, fr.steps)
 
+let case_of c = if c.binds = [] then Always (fst (run_clause c [])) else Reads c
+
 (* The tag clause on the tag of a value without payload (§4.3), without
    length first. *)
 let check_tag rule tag =
@@ -466,7 +510,9 @@ let check_tag rule tag =
    message of the failure, or [None] if the value passes, and the steps taken
    (§7.4, §7.5). *)
 let check rule (v : Decoded.t) : string option * int =
-  let case tag args = match Cases.find_opt tag rule.cases with Some c -> run_clause c args | None -> passes in
+  let case tag args =
+    match Cases.find_opt tag rule.cases with Some (Reads c) -> run_clause c args | Some (Always failed) -> (failed, 0) | None -> passes
+  in
   match (v, rule.tag_clause) with
   | Case (tag, args, _), None -> case tag args
   | (Case (_, _ :: _, _) | Unknown (_, _ :: _)), Some { steps = Is is :: _; _ } -> (Some (message is.message None no_match), 0)

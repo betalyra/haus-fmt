@@ -1,0 +1,45 @@
+namespace haus
+
+// The meter of loading (spec §14): it stops only a mistake in this binding, so
+// the schemas that take the most steps for their size and cost must stay well
+// below the 8 it allows for each.
+
+priv fn meter_ratio(schema_text: str) -> f64 fails { Error } {
+    let c = check_schema_bytes(schema_text)?.cost
+    c.steps.to_f64() / (c.bytes + c.total()).to_f64()
+}
+
+priv fn meter_rule(pattern: str) -> str {
+    "type T = closed < T String >\n  by \"x\"\n  where T(s): s is ${pattern}\n  ok T(\"\")\n  bad T(\"~\")\n"
+}
+
+priv fn meter_hex(x: u64) -> str {
+    std.text.fmt_hex_u64_upper(x, 4)
+}
+
+priv fn meter_join(n: u64, sep: str, part: u64 -> str) -> str {
+    std.text.join([part(i) for i in 0..n], sep)
+}
+
+test "the meter of loading is far from what any schema takes" {
+    let wide = meter_join(60, " | ", { i => "\"\\u{${meter_hex(0x1000 + 8 * i)}}\"..\"\\u{${meter_hex(0x3000 + 8 * i)}}\"" })
+    let nested = meter_join(1500, "\n", { i => "type G${i} a = Array ${"(Maybe ".repeat(60)}{ x: a }${")".repeat(60)}" })
+    let cases: Vec<(str, str)> = [
+        ("one digit after another", meter_rule("(${"digit ".repeat(900)})?")),
+        ("optional parts", meter_rule(meter_join(200, " ", { i => "\"\\u{${meter_hex(0x1000 + i)}}\"?" }))),
+        ("many readings of a letter", meter_rule("c* \"a\" c*30").replace("type T", "chars c = \"a\" | \"b\"\ntype T")),
+        ("captures", meter_rule("(${meter_join(60, " ", { i => "{x${i}: \"\\u{${meter_hex(0x1000 + i)}}\"}" })})?")),
+        ("wide sets", "chars c = ${wide}\n${meter_rule("c*200").replace("T(\"\")", "T(\"${"\u{3000}".repeat(200)}\")")}"),
+        ("nested generic types", "${nested}\n"),
+        ("fields", "type T = { ${meter_join(5000, ", ", { i => "f${i}: Int" })} }\n"),
+        ("definitions", "${meter_join(5000, "\n", { i => "type T${i} = Maybe T${i + 1}" })}\ntype T5000 = Int\n"),
+    ]
+    let over: Vec<str> = []
+    for (name, text) in cases {
+        match try meter_ratio(text) {
+            .Ok(x) => if x > 4.0 { over.push("${name}: ${x}") }
+            .Err(e) => over.push("${name}: ${e.to_str()}")
+        }
+    }
+    assert std.text.join(over, "; ") == ""
+}

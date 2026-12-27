@@ -212,9 +212,12 @@ pub struct CompiledSchema {
     pub cases: Vec<CompiledCase>
     /// The keys and tags, each once.
     pub names: Vec<str>
-    pub entry_defs: Map<str, u64>
+    pub entry_defs: std.BTreeMap<str, u64>
     pub rules: Map<u64, CompiledRule>
-    pub time_rules: Map<str, CompiledRule>
+    /// The string literals of the rules, by file (`CompiledRule.file`) and number.
+    pub rule_texts: Vec<Vec<str>>
+    pub time_rules: std.BTreeMap<str, CompiledRule>
+    pub time_texts: Vec<str>
     pub warnings: Vec<SchemaWarning>
     pub warnings_left_out: u64
     pub cost: LoadCost
@@ -231,5 +234,5 @@ pub fn CompiledSchema.resolve(s: CompiledSchema, tid: u64) -> u64 {
 }
 
 pub fn CompiledSchema.find(s: CompiledSchema, name: str) -> Option<u64> {
-    s.entry_defs.lookup(name)
+    s.entry_defs.get_cloned(name)
 }

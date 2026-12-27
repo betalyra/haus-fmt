@@ -175,7 +175,7 @@ be a regular file).
   tags crossed for each live state.
 - `Rule_eval` checks a value on numbered slots: the tag clause, then the
   clause of its case. Integers are 64 bits wide, which the interval check makes
-  exact, and 128 bits for a text longer than the default text limit.
+  exact, and of any size for a text longer than the default text limit.
 - `Rule_batch` and `fuzz/rule_runner.exe` are the batch runner of Appendix A.
 
 Every rule, those of `std/time` and `std/uuid` included, is checked by this
@@ -186,8 +186,7 @@ engine; there is no code of its own for particular types.
 JSON (§16; `Json_out` writes the form of the test suite's `.jsonl` files, for
 the tests), and codecs beyond what the tests need: a codec is a function on the
 decoded tree whose host value is a wrapper, `Decode.Hosted`, and runs after the
-type's rule; there is no `unused-codec`, `codec-unreachable` or `cannot-encode`
-from a codec.
+type's rule; there is no `codec-unreachable`.
 
 ## Build and test
 

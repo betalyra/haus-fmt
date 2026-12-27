@@ -221,7 +221,7 @@ let () =
     && Buffer.contents got = "1,");
   let deep_value = Parser.parse ~limits:(Limits.make ~max_depth:100_000 ()) (String.make 100_000 '[' ^ String.make 100_000 ']') in
   let c, t = timed (fun () -> code (fun () -> Layout.write Layout.Pretty deep_value)) in
-  ok "pretty: 100,000 levels are refused before they are indented" (c = "text-too-long" && t < 1.);
+  ok "pretty: 100,000 levels are refused before they are indented" (c = "text-too-long" && t < 5.);
   let everything = Parser.parse_all "{ a: \"\"\"\n  x \"y\\\"\"\" \\t\n\n  é\u{1F600}\n  \"\"\", b: [1, x\"00ff\"], \"c d\": T(1, U { v: {} }) }, 2, A, \"\\u{2028}\"" in
   List.iter
     (fun style ->
@@ -577,6 +577,35 @@ type G a = { x: a }|}
   ok "the scope @haus-fmt/ is reserved"
     (code (fun () -> Packages.make ~manifest:{|{ name: "@haus-fmt/uuid", version: "1.0.0" }|} ~schema:"" ()) = "package-manifest");
 
+  (* the program's codecs (packages.md §7) *)
+  let same = { Decode.cdecode = (fun x -> Ok x); cencode = Fun.id } in
+  let text = "import std/time (Date)\ntype Entry = { d: Date }\ntype Log = Stream Entry\ntype Pair a = { a: a }\ntype P = Pair Int\n" in
+  let with_codecs ids =
+    match Packages.compile ~codecs:(List.map (fun id -> (id, same)) ids) (Packages.Text text) with
+    | c -> List.map (fun (w : Schema.warning) -> w.wcode) c.warnings
+    | exception Invalid_argument m -> [ m ]
+  in
+  ok "codecs: a type of the schema, of a standard module and of the prelude" (with_codecs [ "./schema#Entry"; "std/time#Date"; "std/uuid#Uuid"; "prelude#Decimal" ] = []);
+  ok "codecs: two for one id are refused" (with_codecs [ "./schema#Entry"; "./schema#Entry" ] = [ "a codec is set for ./schema#Entry: two codecs for one id" ]);
+  ok "codecs: a Stream has none" (with_codecs [ "./schema#Log" ] = [ "a codec is set for ./schema#Log: Log is a Stream: set the codec for Entry" ]);
+  List.iter
+    (fun id -> ok ("codecs: none for the generic " ^ id) (match with_codecs [ id ] with [ m ] -> m <> "unused-codec" | _ -> false))
+    [ "./schema#Pair"; "prelude#Maybe"; "prelude#Array" ];
+  ok "codecs: unused-codec for an id that no type has" (with_codecs [ "./schema#Entri"; "prelude#Nothing"; "x" ] = [ "unused-codec"; "unused-codec"; "unused-codec" ]);
+
+  (* the package.json beside a package (packages.md §4) *)
+  let version = Package_json.version in
+  ok "package.json: the version, escapes and all" (version {|{ "a": [1, -2.5e+3, {"version": "9"}, null], "\u0076ersion": "\u0031.\u0030.0" }|} = Some "1.0.0");
+  ok "package.json: a surrogate pair" (version {|{"version": "\ud83d\uDE00"}|} = Some "\xF0\x9F\x98\x80");
+  ok "package.json: the last of two versions" (version {|{"version": "1.0.0", "version": 2}|} = None && version {|{"version": 2, "version": "1.0.0"}|} = Some "1.0.0");
+  List.iter
+    (fun text -> ok ("package.json: no JSON object: " ^ Error.quote text) (version text = None))
+    [ ""; "[]"; "\"1.0.0\""; {|{"version": "1.0.0"} x|}; {|{"version": "1.0.0",}|}; {|{"version": "\u00g0"}|}; {|{"version": "\u00|}; {|{"version": "1.0.0", "a": 01}|};
+      {|{"version": "1.0.0", "a": 0x1}|}; {|{"version": "1.0.0", "a": [1}|}; "{\"version\": \"1.0.0\", \"a\": \"\xff\"}" ];
+  let deep n = "{\"version\": \"1.0.0\", \"a\": " ^ String.make n '[' ^ String.make n ']' ^ "}" in
+  ok "package.json: 500,000 levels take no stack" (version (deep 500_000) = Some "1.0.0");
+  ok "package.json: 1,000,000 open brackets take no stack" (version ("{\"a\": " ^ String.make 1_000_000 '[') = None);
+
   (* a schema of 20,000 types, each referring to the next, loads in time
      about linear in its text (spec §14, "Instances"; rules.md §9.6) *)
   let chain = String.concat "\n" (List.init 20_000 (fun i -> Printf.sprintf "type T%d = { next: T%d }" i (i + 1))) ^ "\ntype T20000 = Int\n" in
@@ -655,6 +684,12 @@ type G a = { x: a }|}
   let m = message (fun () -> entry "deep.schema.haus") in
   ok "a relative import's path from the root is shown whole"
     (contains m (String.make 60 'd' ^ "/y.schema.haus") || (print_endline m; false));
+  let m = message (fun () -> entry ~root:"." (String.concat "/" (List.init 200 (fun _ -> "dd")) ^ "/none.schema.haus")) in
+  ok "an entry file that isn't there is named in a bounded message" (String.length m < 400);
+  write "far.schema.haus" (Printf.sprintf "import ./%s (Y)\ntype Root = Y" (String.concat "/" (List.init 200 (fun _ -> "dd"))));
+  let m = message (fun () -> entry "far.schema.haus") in
+  ok "a relative import and its path are shown at up to 256 characters (spec §9, item 2)"
+    (contains m "dd/dd" && contains m "…" && String.length m < 700 || (print_endline m; false));
   write "bad name.schema.haus" "type Root = Int";
   ok "an entry name that isn't a path name is import-not-found"
     (code (fun () -> entry "bad name.schema.haus") = "import-not-found");

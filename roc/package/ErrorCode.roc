@@ -863,19 +863,10 @@ ErrorCode := [].{
 		var $i = 0
 		while $i < b.len() {
 			c = at(b, $i)
-			next = at(b, $i + 1)
-			third = at(b, $i + 2)
-			# The line and paragraph separators and the bidirectional controls
-			# (U+2028–U+2029, U+202A–U+202E, U+2066–U+2069): E2 80 A8–AE, E2 81 A6–A9.
-			bidi = c == 0xE2 and ((next == 0x80 and third >= 0xA8 and third <= 0xAE) or (next == 0x81 and third >= 0xA6 and third <= 0xA9))
-			# C1 controls (U+0080–U+009F): C2 80–9F.
-			c1 = c == 0xC2 and next >= 0x80 and next <= 0x9F
-			if c1 {
-				$out = $out.concat(unicode_escape(next.to_u64()))
-				$i = $i + 2
-			} else if bidi {
-				$out = $out.concat(unicode_escape(if (next == 0x80) 0x2000 + third.to_u64() - 0x80 else 0x2040 + third.to_u64() - 0x80))
-				$i = $i + 3
+			(unseen, width) = unseen_at(b, $i)
+			if unseen != 0 {
+				$out = $out.concat(unicode_escape(unseen))
+				$i = $i + width
 			} else {
 				$out =
 					if c == '"' or c == '\\' {
@@ -886,7 +877,7 @@ ErrorCode := [].{
 						$out.concat(['\\', 'r'])
 					} else if c == '\t' {
 						$out.concat(['\\', 't'])
-					} else if c < 0x20 or c == 0x7F {
+					} else if c < 0x20 {
 						$out.concat(unicode_escape(c.to_u64()))
 					} else {
 						$out.append(c)
@@ -1010,13 +1001,41 @@ cut = |b| {
 	if ($count > 40) b.take_first($end).concat("…".to_utf8()) else b
 }
 
-## A JSON string.
+## The character at `i` and its length, if it is one that text shows in no way
+## or that changes how it shows: DEL and the C1 controls (U+0080–U+009F: C2
+## 80–9F), and the line and paragraph separators and the bidirectional controls
+## (U+2028–U+2029, U+202A–U+202E, U+2066–U+2069: E2 80 A8–AE, E2 81 A6–A9).
+## For another character 0.
+unseen_at : List(U8), U64 -> (U64, U64)
+unseen_at = |b, i| {
+	(c, next, third) = (at(b, i), at(b, i + 1), at(b, i + 2))
+	if c == 0x7F {
+		(0x7F, 1)
+	} else if c == 0xC2 and next >= 0x80 and next <= 0x9F {
+		(next.to_u64(), 2)
+	} else if c == 0xE2 and next == 0x80 and third >= 0xA8 and third <= 0xAE {
+		(0x2000 + third.to_u64() - 0x80, 3)
+	} else if c == 0xE2 and next == 0x81 and third >= 0xA6 and third <= 0xA9 {
+		(0x2040 + third.to_u64() - 0x80, 3)
+	} else {
+		(0, 0)
+	}
+}
+
+## A JSON string, with what JSON requires escaped and what the binding's other
+## JSON escapes (spec §16, "JSON that is written").
 quote : Str -> Str
 quote = |s| {
+	b = s.to_utf8()
 	var $out = ['"']
-	for c in s.to_utf8() {
+	var $i = 0
+	while $i < b.len() {
+		c = at(b, $i)
+		(unseen, width) = unseen_at(b, $i)
 		$out =
-			if c == '"' or c == '\\' {
+			if unseen != 0 {
+				$out.concat(['\\', 'u']).concat([12, 8, 4, 0].map(|shift| hex_digit((unseen.shr_wrap(shift) % 16).to_u8_wrap())))
+			} else if c == '"' or c == '\\' {
 				$out.append('\\').append(c)
 			} else if c == '\n' {
 				$out.concat(['\\', 'n'])
@@ -1029,6 +1048,7 @@ quote = |s| {
 			} else {
 				$out.append(c)
 			}
+		$i = $i + (if (unseen != 0) width else 1)
 	}
 	Str.from_utf8($out.append('"')) ?? "\"\""
 }
@@ -1060,6 +1080,7 @@ expect ErrorCode.shown_path(ErrorCode.path_key("${"é".repeat(36)}\u(1)\"x")) ==
 expect ErrorCode.haus_key("a_1") == "a_1" and ErrorCode.haus_key("A") == "\"A\""
 expect ErrorCode.json({ code: "missing-comma", message: "expected ','", at: Position(2, 1) }) == "{\"code\":\"missing-comma\",\"message\":\"expected ','\",\"line\":2,\"column\":1,\"hint\":\"Add a comma between the two values.\",\"docs\":\"https://haus-fmt.org/docs/errors#missing-comma\"}"
 expect ErrorCode.json({ code: "missing-field", message: "missing field 'id'", at: Path(".items[2]") }) == "{\"code\":\"missing-field\",\"message\":\"missing field 'id'\",\"path\":\"$.items[2]\",\"hint\":\"Add the field, or mark it optional in the schema with `?` after its name.\",\"docs\":\"https://haus-fmt.org/docs/errors#missing-field\"}"
+expect ErrorCode.json({ code: "x", message: "a\u(7F)\u(85)\u(202E)\u(2028)\u(2069)\u(2027)é\u(1)", at: Position(1, 1) }).contains("\"a\\u007f\\u0085\\u202e\\u2028\\u2069\u(2027)é\\u0001\"")
 # Text in messages (spec §9): escaped first, then at most 40 characters as shown, a cut never inside an escape.
 expect ErrorCode.shown("a\u(7)b\u(202E)c\u(85)") == "a\\u{7}b\\u{202E}c\\u{85}" and ErrorCode.shown("café 😀") == "café 😀"
 expect ErrorCode.shown(Str.repeat("a", 40)) == Str.repeat("a", 40) and ErrorCode.shown(Str.repeat("a", 41)) == "${Str.repeat("a", 39)}…"

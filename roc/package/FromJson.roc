@@ -75,6 +75,10 @@ FromJson := [].{
 	## The depth and the numbers of the haus value are checked as `encode`
 	## checks them for these limits; like its errors inside a `Secret`, these
 	## say what, not where. The text limit is the JSON's (spec §16, "Limits").
+	##
+	## Limits above the defaults hold for the JSON and its number tokens, but
+	## the readers take no limits: a number in a string (`Int`, `Decimal`), an
+	## `Any` and an unknown value are read within the default ones first.
 	within_limits : JsonValue, (JsonValue -> Try(a, Decode.Error)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), Value.Limits -> Try(a, Decode.Error)
 	within_limits = |json, reader, encode, limits| {
 		Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "", detail: None })?
@@ -764,6 +768,19 @@ expect FromJson.one_with("123", small, FromJson.u16) == Ok(123)
 expect FromJson.one_with("1234", small, FromJson.u16) == Err(Syntax({ code: "number-too-long", reason: "number literal longer than 3 characters", line: 1, column: 1 }))
 expect FromJson.lines_with("123\n123\n", small, FromJson.u16) == Ok([123, 123]) and FromJson.lines_with("123\n1234\n", small, FromJson.u16).is_err()
 expect FromJson.within_limits(Null, |_| Ok(nest(2)), Encode.any, small).is_ok()
+# The numbers in strings too, and those of an `Any`: read within the default limits, and then held to these.
+expect {
+	code = |text, reader, encode| match FromJson.one_with(text, small, |j| FromJson.within_limits(j, reader, encode, small)) {
+		Ok(_) => "ok"
+		Err(Decode(e)) => e.code
+		Err(Syntax(e)) => e.code
+	}
+	code("\"123\"", FromJson.int, Encode.int) == "ok"
+		and code("\"1234\"", FromJson.int, Encode.int) == "number-too-long"
+		and code("\"1234\"", FromJson.decimal, Encode.decimal) == "number-too-long"
+		and code("{\"_num\":\"1234\"}", FromJson.any, Encode.any) == "number-too-long"
+		and code("[[[]]]", FromJson.any, Encode.any) == "nesting-too-deep"
+}
 expect FromJson.within_limits(Null, |_| Ok(nest(3)), Encode.any, small).map_ok(|_| {}).map_err(Decode.message) == Err("nesting deeper than 2 levels")
 
 # The text limit counts the JSON text (spec §16, "Limits"), not what it is read as: `True` is longer than `true`.
@@ -795,6 +812,7 @@ unsupported : Str
 unsupported = "max_depth 1025 is more than the supported maximum, 1024"
 expect FromJson.one_with("1", too_deep, FromJson.u16) == Err(Syntax({ code: "unsupported-depth", reason: unsupported, line: 1, column: 1 }))
 expect FromJson.lines_with("1", too_deep, FromJson.u16) == Err(Syntax({ code: "unsupported-depth", reason: unsupported, line: 1, column: 1 }))
+expect FromJson.lines_with("", too_deep, FromJson.u16) == Err(Syntax({ code: "unsupported-depth", reason: unsupported, line: 1, column: 1 }))
 expect FromJson.within_limits(Null, |_| Ok(nest(1)), Encode.any, too_deep).map_ok(|_| {}).map_err(Decode.message) == Err(unsupported)
 
 ## `type Loop = Maybe Loop` read from schema-based JSON, as its haus value.

@@ -1,0 +1,186 @@
+namespace haus
+
+// Integers of any size, for a rule that measures a text longer than the
+// default text limit under a raised one: there the 64-bit check of rules.md
+// §6.5 no longer bounds what `len` and the arithmetic on it give. The standard
+// library has none.
+
+/// A sign, and limbs of 32 bits, the lowest first and the last of them not
+/// zero. Zero has no limbs and isn't negative.
+priv struct BigInt {
+    neg: bool
+    limbs: Vec<u64>
+}
+
+priv const LIMB_BITS: u64 = 32
+priv const LIMB_MASK: u64 = 0xFFFFFFFF
+
+/// The number of a sign and limbs that may have zeros at the top.
+priv fn big_make(neg: bool, move limbs: Vec<u64>) -> BigInt {
+    let n = limbs.len()
+    while n > 0 && limbs[n - 1] == 0 {
+        n -= 1
+    }
+    limbs.truncate(n)
+    BigInt { neg: neg && n > 0, limbs: move limbs }
+}
+
+priv fn big_of_i64(v: i64) -> BigInt {
+    let m: u64 = if v < 0 { (~v).to_u64() + 1 } else { v.to_u64() }
+    big_make(v < 0, [m & LIMB_MASK, m >> LIMB_BITS])
+}
+
+/// The number, if 64 bits hold it.
+priv fn big_to_i64(x: BigInt) -> Option<i64> {
+    if x.limbs.len() > 2 {
+        return .None
+    }
+    let low = if x.limbs.is_empty() { 0 } else { x.limbs[0] }
+    let high = if x.limbs.len() < 2 { 0 } else { x.limbs[1] }
+    let m = (high << LIMB_BITS) | low
+    if m < 0x8000000000000000 {
+        .Some(if x.neg { -m.to_i64() } else { m.to_i64() })
+    } else if x.neg && m == 0x8000000000000000 {
+        .Some(m.to_i64())
+    } else {
+        .None
+    }
+}
+
+priv fn compare_limbs(a: [u64], b: [u64]) -> Ordering {
+    if a.len() != b.len() {
+        return a.len().cmp(b.len())
+    }
+    let i = a.len()
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] {
+            return a[i].cmp(b[i])
+        }
+    }
+    .Equal
+}
+
+priv fn big_cmp(a: BigInt, b: BigInt) -> Ordering {
+    match (a.neg, b.neg) {
+        (false, false) => compare_limbs(a.limbs.view_of(), b.limbs.view_of())
+        (true, true) => compare_limbs(b.limbs.view_of(), a.limbs.view_of())
+        (false, true) => .Greater
+        (true, false) => .Less
+    }
+}
+
+priv fn add_limbs(a: [u64], b: [u64]) -> Vec<u64> {
+    let n = std.num.max(a.len(), b.len())
+    let out: Vec<u64> = Vec.with_capacity(n + 1)
+    let carry: u64 = 0
+    for i in 0..n {
+        let sum = carry + (if i < a.len() { a[i] } else { 0 }) + (if i < b.len() { b[i] } else { 0 })
+        out.push(sum & LIMB_MASK)
+        carry = sum >> LIMB_BITS
+    }
+    out.push(carry)
+    move out
+}
+
+/// a - b, which isn't below 0.
+priv fn sub_limbs(a: [u64], b: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(a.len())
+    let borrow: u64 = 0
+    for i in 0..a.len() {
+        let take = borrow + (if i < b.len() { b[i] } else { 0 })
+        borrow = if a[i] < take { 1 } else { 0 }
+        out.push(a[i] + (borrow << LIMB_BITS) - take)
+    }
+    move out
+}
+
+priv fn big_neg(a: BigInt) -> BigInt {
+    big_make(!a.neg, a.limbs.clone())
+}
+
+priv fn big_add(a: BigInt, b: BigInt) -> BigInt {
+    let x = a.limbs.view_of()
+    let y = b.limbs.view_of()
+    if a.neg == b.neg {
+        big_make(a.neg, add_limbs(x, y))
+    } else if compare_limbs(x, y) is .Less {
+        big_make(b.neg, sub_limbs(y, x))
+    } else {
+        big_make(a.neg, sub_limbs(x, y))
+    }
+}
+
+priv fn big_sub(a: BigInt, b: BigInt) -> BigInt {
+    big_add(a, big_neg(b))
+}
+
+priv fn big_mul(a: BigInt, b: BigInt) -> BigInt {
+    let n = a.limbs.len()
+    let m = b.limbs.len()
+    let out = Vec.filled<u64>(n + m, 0)
+    for i in 0..n {
+        let carry: u64 = 0
+        for j in 0..m {
+            let x = out[i + j] + a.limbs[i] * b.limbs[j] + carry
+            out[i + j] = x & LIMB_MASK
+            carry = x >> LIMB_BITS
+        }
+        out[i + m] = carry
+    }
+    big_make(a.neg != b.neg, move out)
+}
+
+/// The quotient, rounded down, and what is left, by a `k` from 1 to 2^63 - 1.
+priv fn big_div_mod(a: BigInt, k: u64) -> (BigInt, u64) {
+    let out = Vec.filled<u64>(a.limbs.len(), 0)
+    let left: u64 = 0
+    let i = a.limbs.len() * LIMB_BITS
+    while i > 0 {
+        i -= 1
+        let limb = i / LIMB_BITS
+        let at = i % LIMB_BITS
+        left = (left << 1) | ((a.limbs[limb] >> at) & 1)
+        if left >= k {
+            left -= k
+            out[limb] |= 1 << at
+        }
+    }
+    let q = big_make(a.neg, move out)
+    if a.neg && left > 0 {
+        (big_sub(q, big_of_i64(1)), k - left)
+    } else {
+        (move q, left)
+    }
+}
+
+test "integers of any size: q·k + r is the number again" {
+    let seed: u64 = 12345
+    let next = seed
+    for round in 0..300 {
+        let a = big_of_i64(round.to_i64() - 150)
+        for _ in 0..round % 7 {
+            next = next.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            a = big_add(big_mul(a, big_of_i64(next.to_i64())), big_of_i64((next >> (round % 60)).to_i64()))
+        }
+        let k = (next >> (1 + round % 62)) + 1
+        let (q, r) = big_div_mod(a, k)
+        assert r < k
+        let again = big_add(big_mul(q, big_of_i64(k.to_i64())), big_of_i64(r.to_i64()))
+        assert big_cmp(again, a) is .Equal
+        assert big_sub(a, again).limbs.is_empty()
+    }
+}
+
+test "integers of any size: 64 bits go in and out, in order" {
+    let min: i64 = -9223372036854775807 - 1
+    let xs: Vec<i64> = [min, min + 1, -4294967296, -4294967295, -1, 0, 1, 4294967295, 4294967296, 9223372036854775807]
+    for i in 0..xs.len() {
+        assert big_to_i64(big_of_i64(xs[i])) == Option.Some(xs[i])
+        for j in 0..xs.len() {
+            assert big_cmp(big_of_i64(xs[i]), big_of_i64(xs[j])) == i.cmp(j)
+        }
+    }
+    assert big_to_i64(big_neg(big_of_i64(min))) == Option<i64>.None
+    assert big_to_i64(big_sub(big_of_i64(min), big_of_i64(1))) == Option<i64>.None
+}

@@ -346,6 +346,42 @@ const Pieces = struct {
     }
 };
 
+test "integers of any size: a text longer than the default limit, under a raised one" {
+    const text = try testing.allocator.alloc(u8, 16_777_217);
+    defer testing.allocator.free(text);
+    @memset(text, 'a');
+    const times = " * 9223372036854775807)";
+    const product = "(((((len(s) div 16777217)" ++ times ++ times ++ times ++ times;
+    inline for (.{
+        .{ product ++ " > 0", true },
+        .{ "-" ++ product ++ " < -9223372036854775807", true },
+        .{ product ++ " mod 9223372036854775807 == 0", true },
+        .{ "(" ++ product ++ " + 5) mod 9223372036854775807 == 5", true },
+        .{ "(-" ++ product ++ " - 5) mod 9223372036854775807 == 9223372036854775802", true },
+        .{ product ++ " div 9223372036854775807 > 9223372036854775807", true },
+        .{ product ++ " in { 1, 0 }", false },
+        .{ "(len(s) * 536870911) mod 2 == 1", true },
+        .{ "(if len(s) > 16777216 then " ++ product ++ " else 0) > 9223372036854775807", true },
+        .{ "not (len(s) > 5 and " ++ product ++ " in 0..9223372036854775807)", true },
+        .{ "s != \"b\" and len(s) > 16777216 or " ++ product ++ " == 0", true },
+    }) |c| {
+        const s = try schema.load(testing.allocator, "type T = closed < T String >\n  by \"t\"\n  where T(s): " ++ c[0] ++ "\n  ok T(\"a\")\n  bad T(\"b\")\n", .{});
+        defer s.deinit();
+        errdefer std.debug.print("{s}\n", .{c[0]});
+        try testing.expectEqual(c[1], try checkString(s, "T", text) == .ok);
+    }
+    // Nothing leaks when an allocation fails on the way.
+    const s = try schema.load(testing.allocator, "type T = closed < T String >\n  by \"t\"\n  where T(s): -" ++ product ++ " mod 7 == 2\n  ok T(\"a\")\n  bad T(\"b\")\n", .{});
+    defer s.deinit();
+    try testing.checkAllAllocationFailures(testing.allocator, struct {
+        fn check(gpa: std.mem.Allocator, sc: *const schema.Schema, long: []const u8) !void {
+            const rule = sc.get("T").?.lang_rule.?;
+            var binders = [_]eval.RVal{.{ .text = long }};
+            _ = try eval.checkCase(rule.cases[0].?, rule.file, gpa, &binders);
+        }
+    }.check, .{ s, @as([]const u8, text) });
+}
+
 test "every part of loading is metered (spec §14)" {
     var p: Pieces = .{};
     var texts: [9][]const u8 = undefined;

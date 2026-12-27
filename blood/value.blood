@@ -131,100 +131,144 @@ priv fn key_repeats(mut seen: KeysSeen, before: [Field], k: str) -> bool {
     !seen.sorted.insert(k.clone())
 }
 
-/// Nesting depth of a value (spec §7.3).
-/// Scalars and bare tags have depth 0; `Tag { ... }` counts as 1 level with its record.
-pub fn Value.depth(v: Value) -> u64 {
-    match v {
-        .Number(_) | .String(_) | .Bytes(_) => 0
-        .Array(xs) => {
-            let best: u64 = 0
-            for x in xs {
-                let d = x.depth()
-                if d > best {
-                    best = d
-                }
-            }
-            1 + best
-        }
-        .Record(fs) => {
-            let best: u64 = 0
-            for f in fs {
-                let d = f.value.depth()
-                if d > best {
-                    best = d
-                }
-            }
-            1 + best
-        }
-        .Variant { tag: _, args } => {
-            if args.is_empty() {
-                0
-            } else if args.len() == 1 && args[0] is .Record(_) {
-                args[0].depth()
-            } else {
-                let best: u64 = 0
-                for a in args {
-                    let d = a.depth()
-                    if d > best {
-                        best = d
-                    }
-                }
-                1 + best
-            }
-        }
-    }
-}
-
-/// Character length of the canonical form of `v` (spec §7.2, §12).
-pub fn Value.canonical_len(v: Value) -> u64 {
+/// The characters of the canonical form that are of `v` itself, and not of the
+/// values in it. For a payload that is one record, that record's are its own too.
+priv fn own_canonical_len(v: Value) -> u64 {
     match v {
         .Number(n) => n.len()
         .String(s) => escaped_str_len(s)
         .Bytes(bs) => 3 + 2 * bs.len()
-        .Array(xs) => {
-            if xs.is_empty() {
-                2
-            } else {
-                let sum: u64 = 1
-                for x in xs {
-                    sum += x.canonical_len() + 1
-                }
-                sum
-            }
-        }
+        .Array(xs) => 1 + std.num.max(xs.len(), 1)
         .Record(fs) => {
-            if fs.is_empty() {
-                2
-            } else {
-                let sum: u64 = 1
-                for f in fs {
-                    sum += key_canonical_len(f.key) + 1 + f.value.canonical_len() + 1
-                }
-                sum
+            let sum = 1 + std.num.max(fs.len(), 1)
+            for f in fs {
+                sum += key_canonical_len(f.key) + 1
             }
+            sum
         }
         .Variant { tag, args } => {
             if args.is_empty() {
                 tag.len()
             } else if args.len() == 1 && args[0] is .Record(_) {
-                tag.len() + args[0].canonical_len()
+                tag.len() + own_canonical_len(args[0])
             } else {
-                let sum: u64 = tag.len() + 1
-                for a in args {
-                    sum += a.canonical_len() + 1
-                }
-                sum
+                tag.len() + 1 + args.len()
             }
         }
     }
 }
 
+/// The part `i` of a container.
+priv fn part_at(v: Value, i: u64) -> view Value from { v } {
+    match v {
+        .Array(xs) | .Variant { args: xs, .. } => xs[i]
+        .Record(fs) => fs[i].value
+        _ => v
+    }
+}
+
+/// The part `i` of a container; for a payload that is one record, that record.
+priv fn inner_at(v: Value, i: u64) -> view Value from { v } {
+    let x: view Value = part_at(v, i)
+    if x is .Variant { args, .. } && args.len() == 1 && args[0] is .Record(_) {
+        return part_at(x, 0)
+    }
+    x
+}
+
+/// The calls inside each other that a value of the greatest supported depth
+/// takes: two for each `Tag { … }`, which is one level.
+priv const DEEPEST_CALLS: u64 = 2 * MAX_SUPPORTED_DEPTH + 2
+
+/// The length of the canonical form (spec §7.2, §12) and the nesting depth
+/// (§7.3) of `v`, by calls inside each other, at most `room` of them.
+priv fn measure_value(v: Value, room: u64) -> (u64, u64) {
+    if room == 0 {
+        return measure_deep_value(v)
+    }
+    if v is .Variant { tag, args } && args.len() == 1 && args[0] is .Record(_) {
+        let (len, depth) = measure_value(args[0], room - 1)
+        return (tag.len() + len, depth)
+    }
+    let len = own_canonical_len(v)
+    let deepest: u64 = 0
+    match v {
+        .Array(xs) | .Variant { args: xs, .. } => {
+            for x in xs {
+                let (inner, depth) = measure_value(x, room - 1)
+                len += inner
+                deepest = std.num.max(deepest, depth)
+            }
+        }
+        .Record(fs) => {
+            for f in fs {
+                let (inner, depth) = measure_value(f.value, room - 1)
+                len += inner
+                deepest = std.num.max(deepest, depth)
+            }
+        }
+        .Number(_) | .String(_) | .Bytes(_) => return (len, 0)
+    }
+    (len, if part_count(v).is_some() { deepest + 1 } else { 0 })
+}
+
+/// The same with a list of the open brackets, for any depth.
+priv fn measure_deep_value(v: Value) -> (u64, u64) {
+    let len = own_canonical_len(v)
+    let .Some(size) = part_count(v) else { return (len, 0) }
+    let at: view Value = v
+    if v is .Variant { args, .. } && args.len() == 1 && args[0] is .Record(fs) {
+        at = part_at(v, 0)
+        size = fs.len()
+    }
+    let around: Vec<(view Value, u64)> = []
+    let next: u64 = 0
+    let deepest: u64 = 1
+    while true {
+        if next == size {
+            let .Some((outer, after)) = (try around.pop()).ok() else { break }
+            at = outer
+            next = after
+            size = part_count(at) ?? 0
+            continue
+        }
+        len += own_canonical_len(part_at(at, next))
+        let part: view Value = inner_at(at, next)
+        next += 1
+        if part_count(part) is .Some(n) {
+            around.push((at, next))
+            deepest = std.num.max(deepest, around.len() + 1)
+            at = part
+            next = 0
+            size = n
+        }
+    }
+    (len, deepest)
+}
+
+/// Nesting depth of a value (spec §7.3).
+/// Scalars and bare tags have depth 0; `Tag { ... }` counts as 1 level with its record.
+pub fn Value.depth(v: Value) -> u64 {
+    let (_, depth) = measure_value(v, DEEPEST_CALLS)
+    depth
+}
+
+/// Character length of the canonical form of `v` (spec §7.2, §12).
+pub fn Value.canonical_len(v: Value) -> u64 {
+    let (len, _) = measure_value(v, DEEPEST_CALLS)
+    len
+}
+
+/// Check a value built in code against the limits. It is measured whole each
+/// time: a value is plain data that a program may change in place, so a length
+/// recorded in it could be wrong.
 priv fn check_built_value(v: Value, lim: Limits) fails { Error } {
-    let most = if lim.max_text_length >= 2 { lim.max_text_length - 2 } else { 0 }
-    if v.canonical_len() > most {
+    lim.validate()?
+    let (len, depth) = measure_value(v, DEEPEST_CALLS)
+    if len + 2 > lim.max_text_length {
         fail Error.nowhere("text-too-long", "written out, the value would be longer than ${lim.max_text_length} characters")
     }
-    if v.depth() > lim.max_depth {
+    if depth > lim.max_depth {
         fail Error.nowhere("nesting-too-deep", "the value would be nested deeper than ${lim.max_depth} levels")
     }
 }

@@ -50,7 +50,7 @@ priv fn check_mem_cell(
 ) -> Option<str> fails { Error, DecodeError } {
     let sbs = std.bytes.of_str(schema_src)
     let schema = check_schema_bytes(sbs.view_of())?
-    let root = schema.entry_defs.lookup("Root") ?? 0
+    let root = schema.find("Root") ?? 0
     let bs = std.bytes.of_str(text)
     let chars = bs.len()
     let lim = Limits.default()

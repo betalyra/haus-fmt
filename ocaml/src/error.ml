@@ -53,24 +53,24 @@ let shown_char (s : string) i =
 
 (* Text quoted in a message (spec §9, item 2): control, bidi and line
    separator characters escaped, bytes that aren't UTF-8 shown as U+FFFD, at
-   most 40 characters as shown, a cut marked with … within those 40. Only the
+   most [most] characters as shown, a cut marked with … within those. Only the
    characters shown are looked at: the cost is constant whatever the text. *)
-let cut_to_quote shown_char (s : string) =
+let cut_to_quote ?(most = max_quoted) shown_char (s : string) =
   let n = String.length s in
-  (* the pieces that fit in 40, and whether the text goes on after them *)
+  (* the pieces that fit, and whether the text goes on after them *)
   let rec take i shown acc =
     if i >= n then (List.rev acc, shown, false)
     else
       let piece, w, next = shown_char s i in
-      if shown + w > max_quoted then (List.rev acc, shown, true) else take next (shown + w) ((piece, w) :: acc)
+      if shown + w > most then (List.rev acc, shown, true) else take next (shown + w) ((piece, w) :: acc)
   in
   let pieces, _, more = take 0 0 [] in
   let b = Buffer.create 48 in
   if not more then List.iter (fun (p, _) -> Buffer.add_string b p) pieces
   else begin
-    (* cut: the pieces that fit in 39, then … *)
+    (* cut: the pieces that fit beside the … *)
     let rec add shown = function
-      | (p, w) :: rest when shown + w <= max_quoted - 1 -> Buffer.add_string b p; add (shown + w) rest
+      | (p, w) :: rest when shown + w <= most - 1 -> Buffer.add_string b p; add (shown + w) rest
       | _ -> ()
     in
     add 0 pieces;
@@ -78,7 +78,11 @@ let cut_to_quote shown_char (s : string) =
   end;
   Buffer.contents b
 
-let quote = cut_to_quote shown_char
+let quote s = cut_to_quote shown_char s
+
+(* The module of an import, the path of a file and a type's id: as [quote],
+   at up to 256 characters (spec §9, item 2). *)
+let quote_path s = cut_to_quote ~most:256 shown_char s
 
 (* A key inside the quotes of a path (spec §15), escaped as the canonical form
    writes it, and cut as [quote] cuts. *)
@@ -92,20 +96,3 @@ let quote_key =
       | '\r' -> escaped "\\r"
       | '\t' -> escaped "\\t"
       | _ -> shown_char s i)
-
-(* Text shown whole in a message, escaped as [quote] escapes it and never
-   cut: a path a build computed itself, such as a relative import's path
-   from the root (spec §13.3, "The root"), whose length its own limits
-   bound. *)
-let escape (s : string) =
-  let n = String.length s in
-  let b = Buffer.create (n + 8) in
-  let rec go i =
-    if i < n then begin
-      let piece, _, next = shown_char s i in
-      Buffer.add_string b piece;
-      go next
-    end
-  in
-  go 0;
-  Buffer.contents b

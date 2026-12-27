@@ -591,13 +591,13 @@ priv fn sp_typedef(mut c: Cursor, data: [u8], seq: u64) -> SchemaDef fails { Err
     }
 }
 
-priv fn check_name_clash(defined: Set<str>, name: str, pos: SrcPos) fails { Error } {
+priv fn check_name_clash(defined: std.BTreeSet<str>, name: str, pos: SrcPos) fails { Error } {
     if defined.contains(name) {
         fail Error.at("schema-syntax", pos.line, pos.col, "${quote_text(name)} is the name of a character set, pattern or function of this file")
     }
 }
 
-priv fn check_pat_clashes(defined: Set<str>, pat: RulePat) fails { Error } {
+priv fn check_pat_clashes(defined: std.BTreeSet<str>, pat: RulePat) fails { Error } {
     match pat.node {
         .Str(_) | .Range { .. } | .Ref(_) => ()
         .Seq(xs) | .Alt(xs) => {
@@ -613,14 +613,14 @@ priv fn check_pat_clashes(defined: Set<str>, pat: RulePat) fails { Error } {
     }
 }
 
-priv fn check_cond_clashes(defined: Set<str>, cond: RuleCond) fails { Error } {
+priv fn check_cond_clashes(defined: std.BTreeSet<str>, cond: RuleCond) fails { Error } {
     match cond.node {
         .Is { name: _, pat } => check_pat_clashes(defined, pat)?
         .Expr(_) => ()
     }
 }
 
-priv fn check_binder_clashes(defined: Set<str>, b: RuleBinder) fails { Error } {
+priv fn check_binder_clashes(defined: std.BTreeSet<str>, b: RuleBinder) fails { Error } {
     if b.subs is .Some(subs) {
         for s in subs {
             match s {
@@ -633,7 +633,7 @@ priv fn check_binder_clashes(defined: Set<str>, b: RuleBinder) fails { Error } {
 }
 
 priv fn check_rule_names(defs: [SchemaDef], tops: [RuleTop]) fails { Error } {
-    let defined: Set<str> = Set.new()
+    let defined: std.BTreeSet<str> = std.BTreeSet.new()
     for t in tops {
         match t {
             .Fn { def, seq: _ } => { let _ = defined.insert(def.name.clone()) }
@@ -744,7 +744,7 @@ pub fn parse_schema_bytes(data: [u8]) -> SchemaFile fails { Error } {
         }
     }
     check_rule_names(defs.view_of(), tops.view_of())?
-    SchemaFile { imports: move imports, defs: move defs, tops: move tops }
+    SchemaFile { imports: move imports, defs: move defs, tops: move tops, bytes: data.len() }
 }
 
 /// Parse a `.schema.haus` file from a string (spec §14, grammar.ebnf).

@@ -14,6 +14,7 @@
 ##
 ##     program = Rules.load(bytes) ?? Rules.empty
 ##     Rules.check(program, 0, value)   # Ok({}), or Err(Rejected("the latitude is out of range"))
+import BigInt
 import Value
 
 Rules := [].{
@@ -38,7 +39,9 @@ Rules := [].{
 	Parts : { neg : Bool, digits : List(U8), exp : I128 }
 
 	## The elements of `in { … }`, each kind in its own order, searched by halves.
-	LiteralSet : [Ints(List(I128)), Texts(List(List(U8))), Numbers(List(NumberLiteral))]
+	## The texts are there twice: for a text of the value, and, by their indexes,
+	## for one that is itself a literal.
+	LiteralSet : [Ints(List(I128)), Texts({ bytes : List(List(U8)), literals : List(U64) }), Numbers(List(NumberLiteral))]
 
 	## A type's rule: its tag clause (§4.3) and its case clauses (§4.2), in the order of their tags.
 	TypeRule : { tag : [None, Some(Clause)], cases : List(CaseClause) }
@@ -273,14 +276,18 @@ search = |list, order| {
 }
 
 ## A value that operations work on. An integer is within 64 bits for every
-## text within the default limits (§6.5), and within 128 for a longer one.
+## text within the default limits (§6.5); `Big` is one beyond them, which only
+## the length of a longer text leads to.
 V : [
 	Bool(Bool),
 	Int(I128),
+	Big(BigInt.Big),
 
 	## A text's bytes, and its characters where they are known: those of a
-	## literal, and of a capture, whose place says them.
-	Text({ bytes : List(U8), chars : [Known(U64), Unknown] }),
+	## literal, and of a capture, whose place says them. A literal has its index
+	## too: each text of the schema is there once, so two of them are equal when
+	## they are the same one, however long they are (§7.2).
+	Text({ bytes : List(U8), chars : [Known(U64), Unknown], literal : [None, Some(U64)] }),
 
 	## The bytes of a byte string, the parts of an array or a map: how many.
 	Count(U64),
@@ -354,14 +361,14 @@ bound = |kind, v| match (kind, v.view()) {
 }
 
 text_value : Str -> V
-text_value = |s| Text({ bytes: s.to_utf8(), chars: Unknown })
+text_value = |s| Text({ bytes: s.to_utf8(), chars: Unknown, literal: None })
 
 check_clause : Rules.Program, Rules.Clause, List(V) -> Try({}, Rules.Failure)
 check_clause = |program, clause, args| {
 	characters = args.fold(
 		0,
 		|n, v| match v {
-			Text({ bytes, chars: _ }) => n + bytes.len()
+			Text({ bytes, chars: _, literal: _ }) => n + bytes.len()
 			Exact(x) => n + x.characters
 			_ => n
 		},
@@ -415,7 +422,7 @@ check_holds = |env, test, state| {
 check_is : Env, Rules.Matcher, U64, [None, Some(U64)], State -> Try(State, Rules.Failure)
 check_is = |env, m, bind, otherwise, state| {
 	text = match arg_at(env, bind) {
-		Text({ bytes, chars: _ }) => bytes
+		Text({ bytes, chars: _, literal: _ }) => bytes
 		_ => return Err(Rejected(no_match))
 	}
 	match m.bound {
@@ -695,10 +702,51 @@ is_true = |v| match v {
 	_ => Bool.False
 }
 
-int : V -> I128
-int = |v| match v {
-	Int(n) => n
-	_ => 0
+## The integer `n`, of any size.
+integer : I128 -> V
+integer = |n| if (BigInt.fits(n)) Int(n) else Big(BigInt.from(n))
+
+of_big : BigInt.Big -> V
+of_big = |x| match BigInt.small(x) {
+	Ok(n) => Int(n)
+	Err(TooBig) => Big(x)
+}
+
+big : V -> BigInt.Big
+big = |v| match v {
+	Int(n) => BigInt.from(n)
+	Big(x) => x
+	_ => BigInt.from(0)
+}
+
+# Two integers of 64 bits have a sum, a difference and a product of 128.
+
+plus : V, V -> V
+plus = |v, w| match (v, w) {
+	(Int(x), Int(y)) => integer(x + y)
+	_ => of_big(BigInt.add(big(v), big(w)))
+}
+
+subtract : V, V -> V
+subtract = |v, w| match (v, w) {
+	(Int(x), Int(y)) => integer(x - y)
+	_ => of_big(BigInt.sub(big(v), big(w)))
+}
+
+times : V, V -> V
+times = |v, w| match (v, w) {
+	(Int(x), Int(y)) => integer(x * y)
+	_ => of_big(BigInt.mul(big(v), big(w)))
+}
+
+## Division by a positive literal, rounding down, and what is left.
+divide : V, I128 -> (V, V)
+divide = |v, k| match v {
+	Int(x) => (Int(floor_div(x, k)), Int(floor_mod(x, k)))
+	_ => {
+		(quotient, left) = BigInt.div_mod(big(v), k)
+		(of_big(quotient), Int(left))
+	}
 }
 
 ## Runs the operations `from` up to `to` of the clause, each once: a loop
@@ -731,7 +779,7 @@ value = |env, state, x| match x {
 	Int(n) => Int(n)
 	Text(i) => {
 		text = env.program.literals.texts.get(i) ?? { bytes: [], chars: 0 }
-		Text({ bytes: text.bytes, chars: Known(text.chars) })
+		Text({ bytes: text.bytes, chars: Known(text.chars), literal: Some(i) })
 	}
 	Number(i) => Number(env.program.literals.numbers.get(i) ?? { parts: parts("0"), float: 0.0 })
 	Arg(i) => arg_at(env, i)
@@ -741,8 +789,8 @@ value = |env, state, x| match x {
 		span = state.spans.get(at.slot) ?? nowhere
 		match arg_at(env, at.bind) {
 			_ if at.int => Int(state.ints.get(at.slot) ?? 0)
-			Text({ bytes, chars: _ }) if span.from != absent =>
-				Text({ bytes: bytes.sublist({ start: span.from, len: span.to - span.from }), chars: Known(span.chars_to - span.chars_from) })
+			Text({ bytes, chars: _, literal: _ }) if span.from != absent =>
+				Text({ bytes: bytes.sublist({ start: span.from, len: span.to - span.from }), chars: Known(span.chars_to - span.chars_from), literal: None })
 			_ => Bool(Bool.False)
 		}
 	}
@@ -759,19 +807,18 @@ is_present = |env, state, i| match env.clause.captures.get(i) {
 apply : Env, State, Rules.Op -> (V, U64)
 apply = |env, state, op| {
 	at = |x| value(env, state, x)
-	n = |x| int(at(x))
 	b = |x| is_true(at(x))
 	match op {
-		Neg(x) => (Int(-n(x)), 0)
-		Add(x, y) => (Int(n(x) + n(y)), 0)
-		Sub(x, y) => (Int(n(x) - n(y)), 0)
-		Mul(x, y) => (Int(n(x) * n(y)), 0)
-		Div(x, k) => (Int(floor_div(n(x), k)), 0)
-		Mod(x, k) => (Int(floor_mod(n(x), k)), 0)
+		Neg(x) => (subtract(Int(0), at(x)), 0)
+		Add(x, y) => (plus(at(x), at(y)), 0)
+		Sub(x, y) => (subtract(at(x), at(y)), 0)
+		Mul(x, y) => (times(at(x), at(y)), 0)
+		Div(x, k) => (divide(at(x), k).0, 0)
+		Mod(x, k) => (divide(at(x), k).1, 0)
 		Len(x) =>
 			match at(x) {
-				Text({ bytes: _, chars: Known(count) }) => (Int(count.to_i128()), 0)
-				Text({ bytes, chars: Unknown }) => (Int(code_points(bytes).to_i128()), bytes.len())
+				Text({ bytes: _, chars: Known(count), literal: _ }) => (Int(count.to_i128()), 0)
+				Text({ bytes, chars: Unknown, literal: _ }) => (Int(code_points(bytes).to_i128()), bytes.len())
 				Count(count) => (Int(count.to_i128()), 0)
 				_ => (Int(0), 0)
 			}
@@ -798,7 +845,7 @@ apply = |env, state, op| {
 ## The steps a comparison takes for the characters of `v`: none for a literal, whose length the schema fixes.
 read_by : V -> U64
 read_by = |v| match v {
-	Text({ bytes, chars: _ }) => bytes.len()
+	Text({ bytes, chars: _, literal: None }) => bytes.len()
 	Exact(x) => x.steps
 	_ => 0
 }
@@ -831,7 +878,13 @@ holds = |c, o| match (c, o) {
 order : V, V -> Order
 order = |a, b| match (a, b) {
 	(Int(x), Int(y)) => widen(if (x < y) Less else if (x > y) Greater else Equal)
-	(Text(x), Text(y)) => widen(compare_texts(x.bytes, y.bytes))
+	(Big(_), Int(_)) => widen(BigInt.compare(big(a), big(b)))
+	(Int(_), Big(_)) => widen(BigInt.compare(big(a), big(b)))
+	(Big(x), Big(y)) => widen(BigInt.compare(x, y))
+	(Text(x), Text(y)) => match (x.literal, y.literal) {
+		(Some(i), Some(j)) => widen(compare(i, j))
+		_ => widen(compare_texts(x.bytes, y.bytes))
+	}
 	(Exact(x), Exact(y)) => widen(compare_decimals(x.parts, y.parts))
 	(Exact(x), Number(y)) => widen(compare_decimals(x.parts, y.parts))
 	(Number(x), Exact(y)) => widen(compare_decimals(x.parts, y.parts))
@@ -884,7 +937,10 @@ member = |v, set| {
 	steps = |characters, count| characters * (1 + halvings(count))
 	(found, taken) = match (v, set) {
 		(Int(x), Ints(list)) => (search(list, |n| if (n < x) Less else if (n > x) Greater else Equal).is_ok(), 0)
-		(Text(x), Texts(list)) => (search(list, |t| compare_texts(t, x.bytes)).is_ok(), steps(x.bytes.len(), list.len()))
+		(Text(x), Texts(texts)) => match x.literal {
+			Some(i) => (search(texts.literals, |l| compare(l, i)).is_ok(), 0)
+			None => (search(texts.bytes, |t| compare_texts(t, x.bytes)).is_ok(), steps(x.bytes.len(), texts.bytes.len()))
+		}
 		(Exact(x), Numbers(list)) => (search(list, |n| compare_decimals(n.parts, x.parts)).is_ok(), steps(x.characters, list.len()))
 		# Never a NaN: it fails the condition first (§6.6).
 		(Float(x), Numbers(list)) => (search(list, |n| if (n.float < x) Less else if (n.float > x) Greater else Equal).is_ok(), 0)
@@ -1184,8 +1240,8 @@ set_of = |elements, literals| {
 	)
 	match elements.first() {
 		Ok(Text(_)) =>
-			Texts(
-				sorted(
+			Texts({
+				bytes: sorted(
 					elements.map(
 						|x| match x {
 							Text(i) => (literals.texts.get(i) ?? { bytes: [], chars: 0 }).bytes
@@ -1194,7 +1250,16 @@ set_of = |elements, literals| {
 					),
 					compare_texts,
 				),
-			)
+				literals: sorted(
+					elements.map(
+						|x| match x {
+							Text(i) => i
+							_ => 0
+						},
+					),
+					compare,
+				),
+			})
 		Ok(Number(_)) =>
 			Numbers(
 				elements.map(
@@ -1548,4 +1613,61 @@ expect {
 		other => other
 	}
 	cases.all(|(a, b, want)| compare_decimals(parts(a), parts(b)) == want and compare_decimals(parts(b), parts(a)) == reversed(want))
+}
+
+# ── integers of any size (§6.5) ──
+
+## A clause of the operations `ops` on the length of a text, the last of them its condition.
+on_length : List(Rules.Op), U64 -> Try({}, Rules.Failure)
+on_length = |ops, characters| {
+	last = ops.len() - 1
+	test = { from: 0, to: ops.len(), result: Op(last), otherwise: None, nan: [] }
+	check_clause(Rules.empty, { conditions: [{ test: Holds(test), otherwise: None }], ops, captures: [], operations: ops.len() }, [Count(characters)])
+}
+
+max64 : I128
+max64 = 9_223_372_036_854_775_807
+
+## `((len(s) div 16777217) * (2^63 - 1))`, and that three times more: 2^252 for a text of 16,777,217.
+huge : List(Rules.Op)
+huge = [Len(Arg(0)), Div(Op(0), 16_777_217), Mul(Op(1), Int(max64)), Mul(Op(2), Int(max64)), Mul(Op(3), Int(max64)), Mul(Op(4), Int(max64))]
+
+expect on_length(huge.append(Compare(Gt, Op(5), Int(0))), 16_777_217) == Ok({})
+expect on_length(huge.append(Compare(Gt, Op(5), Int(0))), 16_777_216).is_err()
+expect on_length(huge.concat([Neg(Op(5)), Compare(Lt, Op(6), Int(-max64))]), 16_777_217) == Ok({})
+expect on_length(huge.concat([Mod(Op(5), max64), Compare(Eq, Op(6), Int(0))]), 16_777_217) == Ok({})
+expect on_length(huge.concat([Add(Op(5), Int(5)), Mod(Op(6), max64), Compare(Eq, Op(7), Int(5))]), 16_777_217) == Ok({})
+expect on_length(huge.concat([Div(Op(5), max64), Compare(Gt, Op(6), Int(max64))]), 16_777_217) == Ok({})
+expect on_length(huge.concat([Div(Op(5), max64), Div(Op(6), max64), Div(Op(7), max64), Compare(Eq, Op(8), Int(max64))]), 16_777_217) == Ok({})
+expect on_length(huge.concat([InRange(Op(5), Int(0), Int(max64)), Not(Op(6))]), 16_777_217) == Ok({})
+expect on_length(huge.concat([Sub(Op(5), Op(5)), Compare(Eq, Op(6), Int(0))]), 16_777_217) == Ok({})
+expect on_length([Len(Arg(0)), Mul(Op(0), Int(536_870_911)), Mod(Op(1), 2), Compare(Eq, Op(2), Int(1))], 16_777_217) == Ok({})
+
+# q·k + r is the number again, with 0 <= r < k.
+expect {
+	numbers = [0, 1, -1, 4_294_967_295, 4_294_967_296, -4_294_967_296, max64, -max64 - 1, max64 * max64, -max64 * 12_345_678_901]
+	divisors = [1, 2, 4_294_967_296, 12_345_678_901, max64]
+	products = numbers.fold(numbers.map(BigInt.from), |all, n| all.concat(numbers.map(|m| BigInt.mul(BigInt.from(n), BigInt.from(m)))))
+	products.all(
+		|x| divisors.all(
+			|k| {
+				(q, left) = BigInt.div_mod(x, k)
+				again = BigInt.add(BigInt.mul(q, BigInt.from(k)), BigInt.from(left))
+				again == x and left >= 0 and left < k and BigInt.compare(again, x) == Equal and BigInt.sub(x, again) == BigInt.from(0)
+			},
+		),
+	)
+}
+expect BigInt.small(BigInt.from(-max64 - 1)) == Ok(-max64 - 1) and BigInt.small(BigInt.from(max64)) == Ok(max64)
+expect BigInt.small(BigInt.from(-max64 - 2)) == Err(TooBig) and BigInt.small(BigInt.from(max64 + 1)) == Err(TooBig)
+
+# Two literals are compared by their indexes, in no steps; a text of the value by its length first.
+expect {
+	text = |literal| Text({ bytes: List.repeat('x', 1000), chars: Known(1000), literal })
+	set = set_of([Text(1), Text(0)], { texts: [{ bytes: List.repeat('x', 1000), chars: 1000 }, { bytes: ['y'], chars: 1 }], numbers: [], sets: [] })
+	(order(text(Some(3)), text(Some(3))), order(text(Some(3)), text(Some(4))), order(text(Some(3)), text(None))) == (Equal, Less, Equal)
+		and (read_by(text(Some(3))), read_by(text(None))) == (0, 1000)
+		and member(text(Some(0)), set) == (Bool(Bool.True), 0)
+		and member(text(Some(7)), set) == (Bool(Bool.False), 0)
+		and member(text(None), set) == (Bool(Bool.True), 2000)
 }

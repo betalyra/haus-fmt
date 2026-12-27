@@ -65,7 +65,7 @@ priv fn is_prelude_ty_name(n: str) -> bool {
 
 priv fn look_undefined_ty(
     defs: [SchemaDef],
-    first: Map<str, u64>,
+    first: std.BTreeMap<str, u64>,
     d: u64,
     t: SchemaTy,
     mut users: Vec<Vec<u64>>,
@@ -74,7 +74,7 @@ priv fn look_undefined_ty(
 ) {
     match t {
         .Name { name, args, .. } => {
-            match first.lookup(name) {
+            match first.get_cloned(name) {
                 .Some(e) => users[e].push(d)
                 .None => {
                     if !is_prelude_ty_name(name) && !undef[d] {
@@ -105,7 +105,7 @@ priv fn look_undefined_ty(
                 match m {
                     .Field(f) => look_undefined_ty(defs, first, d, f.ty, mut users, mut undef, mut todo)
                     .Spread(s) => {
-                        match first.lookup(s.name) {
+                        match first.get_cloned(s.name) {
                             .Some(e) => users[e].push(d)
                             .None => {
                                 if !is_prelude_ty_name(s.name) && !undef[d] {
@@ -127,7 +127,7 @@ priv fn look_undefined_ty(
                         }
                     }
                     .Spread(s) => {
-                        match first.lookup(s.name) {
+                        match first.get_cloned(s.name) {
                             .Some(e) => users[e].push(d)
                             .None => {
                                 if !is_prelude_ty_name(s.name) && !undef[d] {
@@ -143,7 +143,7 @@ priv fn look_undefined_ty(
     }
 }
 
-priv fn compute_undefined_defs(defs: [SchemaDef], first: Map<str, u64>) -> Vec<bool> {
+priv fn compute_undefined_defs(defs: [SchemaDef], first: std.BTreeMap<str, u64>) -> Vec<bool> {
     let n = defs.len()
     let users: Vec<Vec<u64>> = []
     for _ in 0..n {
@@ -178,9 +178,9 @@ priv fn find_def_for_line(defs: [SchemaDef], line: u64) -> Option<u64> {
     best
 }
 
-priv fn rules_of_batch_file(parsed: SchemaFile) -> Map<str, CompiledRule> fails { Error } {
+priv fn rules_of_batch_file(parsed: SchemaFile) -> FileRules fails { Error } {
     let n = parsed.defs.len()
-    let first: Map<str, u64> = Map.new()
+    let first: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let again: Vec<bool> = Vec.filled<bool>(n, false)
     for d in 0..n {
         let name = parsed.defs[d].name
@@ -234,7 +234,7 @@ priv fn rules_of_batch_file(parsed: SchemaFile) -> Map<str, CompiledRule> fails 
                 })
             }
         }
-        let clean_file = SchemaFile { imports: [], defs: move clean_defs, tops: [] }
+        let clean_file = SchemaFile { imports: [], defs: move clean_defs, tops: [], bytes: parsed.bytes }
         match try check_schema_file_opts(clean_file, true) {
             .Ok(sc) => compiled_opt = .Some(move sc)
             .Err(err) => {
@@ -277,13 +277,13 @@ priv fn rules_of_batch_file(parsed: SchemaFile) -> Map<str, CompiledRule> fails 
     }
     let cost = sc.cost.clone()
     let fr = load_file_rules_with_place(sc, parsed, pairs.view_of(), again.view_of(), undef.view_of(), mut cost)?
-    let _ = sum_rule_steps(sc, fr.types.view_of())?
-    move fr.by_name
+    let _ = sum_rule_steps(sc, fr.types.view_of(), mut cost)?
+    move fr
 }
 
 priv struct LoadedBatch {
-    types: Set<str>
-    rules: Map<str, CompiledRule>
+    types: std.BTreeSet<str>
+    rules: FileRules
     parsed: SchemaFile
     strict_done: bool
     strict_schema: Option<CompiledSchema>
@@ -311,7 +311,7 @@ priv fn load_batch_rules(raw: [u8]) -> Result<LoadedBatch, str> {
             match try rules_of_batch_file(file) {
                 .Err(e) => .Err(e.code.clone())
                 .Ok(rules) => {
-                    let types: Set<str> = Set.new()
+                    let types: std.BTreeSet<str> = std.BTreeSet.new()
                     for d in file.defs {
                         types.insert(d.name.clone())
                     }
@@ -334,7 +334,7 @@ priv fn ensure_strict(mut l: LoadedBatch) {
         return
     }
     l.strict_done = true
-    let no_imp = SchemaFile { imports: [], defs: l.parsed.defs.clone(), tops: l.parsed.tops.clone() }
+    let no_imp = SchemaFile { imports: [], defs: l.parsed.defs.clone(), tops: l.parsed.tops.clone(), bytes: l.parsed.bytes }
     match try check_schema_file(no_imp) {
         .Ok(sc) => l.strict_schema = .Some(move sc)
         .Err(e) => l.strict_err = .Some(e.code.clone())
@@ -373,10 +373,10 @@ priv fn run_batch_case(mut l: LoadedBatch, line: str) -> str {
         return "no ${hex_encode_str("not a type of these rules")}"
     }
     if kind == '@' {
-        match l.rules.get_view(name) {
+        match l.rules.by_name.get_view(name) {
             .None => "ok"
             .Some(r) => {
-                let (res, _) = eval_rule_tag(r, s)
+                let (res, _) = eval_rule_tag(r, l.rules.texts.view_of(), s)
                 match res {
                     .None => "ok"
                     .Some(m) => "no ${hex_encode_str(m)}"
@@ -384,11 +384,11 @@ priv fn run_batch_case(mut l: LoadedBatch, line: str) -> str {
             }
         }
     } else if kind == ' ' {
-        match l.rules.get_view(name) {
+        match l.rules.by_name.get_view(name) {
             .None => "ok"
             .Some(r) => {
                 let v = Decoded.Case { tag: name.clone(), args: [Decoded.Str(s.clone())], record_case: false }
-                let (res, _) = eval_rule(r, v)
+                let (res, _) = eval_rule(r, l.rules.texts.view_of(), v)
                 match res {
                     .None => "ok"
                     .Some(m) => "no ${hex_encode_str(m)}"
@@ -403,7 +403,7 @@ priv fn run_batch_case(mut l: LoadedBatch, line: str) -> str {
         let .Some(sc) = l.strict_schema else {
             return "err unknown-type"
         }
-        let .Some(di) = sc.entry_defs.lookup(name) else {
+        let .Some(di) = sc.find(name) else {
             return "err unknown-type"
         }
         if sc.defs[di].arity > 0 {

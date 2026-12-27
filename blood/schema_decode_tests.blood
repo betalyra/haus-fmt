@@ -43,7 +43,7 @@ priv fn run_schema_cases_file(stem: str) -> Vec<str> needs { std.sys.Fs } fails 
                         }
                     }
                 }
-                let .Some(di) = schema.entry_defs.lookup(tname) else {
+                let .Some(di) = schema.find(tname) else {
                     failures.push("${stem}[${idx}]: unknown type ${tname}")
                     continue
                 }
@@ -102,7 +102,7 @@ priv fn run_schema_cases_file(stem: str) -> Vec<str> needs { std.sys.Fs } fails 
                         }
                     }
                 }
-                let .Some(di) = schema.entry_defs.lookup(tname) else {
+                let .Some(di) = schema.find(tname) else {
                     failures.push("${stem}[${idx}]: unknown type ${tname}")
                     continue
                 }
@@ -230,7 +230,7 @@ test "conformance: check/cases.haus Data cases" {
             }
             let sbs = std.bytes.of_str(schema_text)
             let schema = check_schema_bytes(sbs.view_of())?
-            let .Some(di) = schema.entry_defs.lookup(tname) else {
+            let .Some(di) = schema.find(tname) else {
                 failures.push("Data[${idx}]: unknown type ${tname}")
                 continue
             }
@@ -280,7 +280,7 @@ test "conformance: stream/typed.cases.haus" {
                         .Some(.Bytes(bs)) => bs.clone()
                         _ => []
                     }
-                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                    let .Some(di) = schema.find(tname) else {
                         failures.push("typed[${idx}]: unknown type ${tname}")
                         continue
                     }
@@ -341,7 +341,7 @@ test "conformance: stream/typed.cases.haus" {
                         .Some(.Bytes(bs)) => bs.clone()
                         _ => []
                     }
-                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                    let .Some(di) = schema.find(tname) else {
                         failures.push("typed[${idx}]: unknown type ${tname}")
                         continue
                     }
@@ -388,7 +388,7 @@ priv fn sd_encode_failures(cases: Vec<(str, Decoded, bool, str, str)>) -> str fa
     let schema = sd_encode_types()?
     let failures: Vec<str> = []
     for (tname, x, reveal, want, at) in cases {
-        let di = schema.entry_defs.lookup(tname) ?? 0
+        let di = schema.find(tname) ?? 0
         // Schema-based JSON makes the same checks first.
         let json = match try to_schema_json(schema, di, x, reveal, Limits.default()) {
             .Ok(_) => "ok"
@@ -449,7 +449,7 @@ test "encoding: a value the type or its rule doesn't accept is cannot-encode" {
 
 test "encoding: a secret, held in a Secret or not, is refused or written, never shown" {
     let plain = Decoded.Str("hunter2")
-    let hidden = Decoded.Secret(Box.new(Decoded.Str("hunter2")))
+    let hidden = Decoded.Secret(SecretValue.new(Decoded.Str("hunter2")))
     let bad = Decoded.Dec("hunter2")
     assert sd_encode_failures([
         ("S", sd_rec("k", sd_case("Some", hidden)), true, "ok", "{k:Some(\"hunter2\")}"),

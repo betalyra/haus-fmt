@@ -791,7 +791,7 @@ pub export fn haus_new_variant(doc: ?*haus_doc, tag: ?[*]const u8, tag_len: usiz
     const t = input(tag, tag_len) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     if (!haus.value.isTag(t)) {
-        return failWith(err, .@"invalid-tag", "{f} is not a tag: [A-Z][A-Za-z0-9_]*", .{haus.errors.quoted(if (std.unicode.utf8ValidateSlice(t)) t else "…")});
+        return failWith(err, .@"invalid-tag", "{f} is not a tag: [A-Z][A-Za-z0-9_]*", .{haus.errors.quoted(t)});
     }
     var status: c_int = HAUS_OK;
     const xs = listValues(d, args, n, &status) orelse return status;
@@ -1498,7 +1498,7 @@ fn reportEncode(err: ?*haus_error, e: haus.Error, d: *Diagnostic, secret: bool) 
         if (secret) {
             inner.set(code, "the value can't be written with this type ({s}; it holds a Secret, so no more is shown)", .{d.code.name()});
         } else inner.set(code, "the value can't be written with this type: {s}", .{d.message()});
-        inner.setPath(d.path());
+        inner.keepPath(d.path());
         return report(err, e, &inner);
     }
     return report(err, e, d);
@@ -1971,6 +1971,16 @@ test "an error past what haus_error holds" {
     try std.testing.expectEqualStrings("$." ++ long_key, out.?[0..out_len]);
     haus_free(out, out_len);
     try std.testing.expectEqual(HAUS_INVALID_ARGUMENT, haus_last_path(&out, &out_len));
+    // An encoder's error has its path whole too, however long.
+    const longer = "$." ++ @as([2 * Diagnostic.path_capacity]u8, @splat('k'));
+    var long: Diagnostic = .{};
+    long.set(.@"type-mismatch", "expected a string", .{});
+    long.keepPath(longer);
+    var other: haus_error = undefined;
+    try std.testing.expectEqual(HAUS_ERROR, reportEncode(&other, error.Haus, &long, false));
+    try std.testing.expectEqual(HAUS_OK, haus_last_path(&out, &out_len));
+    try std.testing.expectEqualStrings(longer, out.?[0..out_len]);
+    haus_free(out, out_len);
     try std.testing.expectEqualStrings(fill ++ "…", std.mem.sliceTo(&err.message, 0));
     // One that fits is whole.
     d.set(.@"rule-rejected", "{s}\u{20AC}{s}", .{ &fill, "abcd" });
