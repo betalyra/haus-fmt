@@ -33,11 +33,11 @@
  * `Haus.instantAsDateTime` and `Haus.zonedDateTimeAsDateTime`.
  */
 import {
-  buildingCost, definitionDoc, deprecatedDoc, describeType, nameCounter, parseSchemaFile, partsOf as typesIn, quoteText, reaching, writtenTypes, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions,
-  type Payload, type SchemaFile, type StdType, type Type,
+  buildingCost, definitionDoc, deprecatedDoc, describeType, nameCounter, nodesOf, parseSchemaFile, partsOf as typesIn, quoteText, reaching, writtenTypes, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions,
+  type Payload, type SchemaFile, type StdType, type Type, type TypeNode,
 } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
-import { applyCodec, entries, idOf, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
+import { applyCodec, entries, idOf, listedOnly, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
 import { BARE_TAG, CLOSED, NESTED, NUMBER, RULE, SECRET, STRICT, UUID, VALUES, type RuleCheck } from "./convert.js"
 import { CODE, schemaErrorOf } from "./errors.js"
 import { unwrapUuid, UUID_ID } from "./uuid.js"
@@ -190,6 +190,9 @@ export const withCodecs = (schema: Schema.Top, codecs: ReadonlyArray<AnyCodec>):
   return compiled.schemas[source.name]!
 }
 
+/** Whether a closed record stands in a type, at any depth and through names. */
+const holdsClosed = reaching<TypeNode>((t) => "kind" in t && t.kind === "record" && t.closed, nodesOf)
+
 /** Types inside each other built in one go; deeper ones are suspended schemas, as those of recursive types are. Effect goes through a schema recursively. */
 const MAX_BUILT_DEPTH = 64
 
@@ -233,7 +236,8 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
       if (inst.args.length > 0) return base
       const ruled = checked(inst.definition.id, base)
       const host = inst.definition.id === UUID_ID ? unwrapUuid(ruled.annotate({ [UUID]: true })) : ruled
-      return named(inst.definition.id, setId(host, inst.definition.id))
+      // Asked only for a codec's type: it goes through all that the type reaches.
+      return named(inst.definition.id, setId(byId.has(inst.definition.id) && holdsClosed(inst) ? listedOnly(host) : host, inst.definition.id))
     })
     building.delete(inst)
     built.set(inst, schema)

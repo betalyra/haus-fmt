@@ -37,7 +37,7 @@
  * `Haus.zonedDateTimeAsDateTime` for schema files (`Schema.BigDecimal`,
  * `Schema.DateTimeUtc` and `Schema.DateTimeZoned` work as well, with the same losses).
  */
-import { errorCode, HausSyntaxError, isContainer, parseAll, parseStream, quoteText, stringify, type ChunkSource, type FormatOptions, type Path, type Value } from "@haus-fmt/haus/internal"
+import { errorCode, HausSyntaxError, isContainer, parseAll, placeInJson, placeInText, parseStream, quoteText, stringify, type ChunkSource, type FormatOptions, type Path, type Value } from "@haus-fmt/haus/internal"
 import {
   checkStdTime, globalTemporal, isNormalizedNumber, plainDateToHaus, plainYearMonthToHaus, type PlainDate, type PlainYearMonth, type StdTimeType, type TemporalPlainDate,
   type TemporalPlainYearMonth,
@@ -51,7 +51,7 @@ type Limits = h.Limits
 import { BigDecimal, DateTime as EffectDateTime, Effect, Option, Schema, SchemaAST, SchemaIssue, SchemaTransformation, Stream } from "effect"
 import { codec, entries, isCodec, setId, type AnyCodec, type Checked, type CodecRejectedOf, type Decoded, type Named } from "./codec.js"
 import {
-  atIndex as errorAt, CODE, CODEC_REJECTED, conversionError, HausLimitsError, HausParseError, HausRuleRejected, HausSchemaError, inJson, invalidUtf8Error, isValueError, issueError, jsonError, limitsError, parseError,
+  atIndex as errorAt, CODE, CODEC_REJECTED, conversionError, HausLimitsError, HausParseError, HausRuleRejected, HausSchemaError, inJson, inText, invalidUtf8Error, isValueError, issueError, jsonError, limitsError, parseError,
   schemaErrorOf,
   type Encoding,
   type HausError,
@@ -143,6 +143,9 @@ const withLimits = <A, E, R>(limits: Limits, effect: Effect.Effect<A, E, R>): Ef
 
 /** Re-index a HausSchemaError of a stream element; other errors pass unchanged. */
 const atIndex = (index: number) => <E>(e: E): E => (isValueError(e) ? (errorAt(e, index) as E) : e)
+
+/** An error of a value with its position in the text it was read from (`inText`), looked for only then; other errors pass unchanged. */
+const inTextOf = (find: Parameters<typeof inText>[1]) => <E>(e: E): E => (isValueError(e) ? (inText(e, find) as E) : e)
 
 // ── Any ──────────────────────────────────────────────────────
 
@@ -506,9 +509,9 @@ export const decode = <S extends Schema.Top, const C extends ReadonlyArray<AnyCo
     yield* checkLimits(limits)
     const values = yield* fromSync(() => parseAll(text, limits), parseErrorOf)
     if (values.length !== 1) {
-      return yield* schemaErrorOf(`expected exactly one value, found ${values.length}`, "not-one-value")
+      return yield* schemaErrorOf(`expected exactly one value, found ${values.length}`, "not-one-value", placeInText(text, [], "not-one-value", limits))
     }
-    return yield* fromValue(values[0]!, limits)
+    return yield* fromValue(values[0]!, limits).pipe(Effect.mapError(inTextOf((path, code) => placeInText(text, path, code, limits))))
   })
 }
 
@@ -528,7 +531,7 @@ export const convert = <S extends Schema.Top, const C extends ReadonlyArray<AnyC
   const fromValue = valueDecoder<S, C>(schema, codecs)
   return (value: S["Type"]): Effect.Effect<Decoded<S, C>, HausSchemaError | HausRuleRejected | CodecRejectedOf<C>> =>
     // Bounded before Effect's encoder walks the value (see `checkEncodable`).
-    fromSync(() => checkEncodable(value, schema.ast, {}), conversionErrorOf(inHost(ast, value))).pipe(
+    fromSync(() => checkEncodable(value, schema.ast, {}, true), conversionErrorOf(inHost(ast, value))).pipe(
       Effect.flatMap(() => withinStack(encode(value), isObject(value))),
       Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode"))),
       // The haus value, secrets included (it is never written), its rules left to the decoding, which checks them (and reports rule-rejected).
@@ -621,7 +624,7 @@ export const encodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
       limits,
       // Effect's encoder has no budget: the value is checked first (see `checkEncodable`).
       // Errors are at their place in `value`, the host object (a conversion's, in the value Effect encoded from it).
-      fromSync(() => checkEncodable(value, s.ast, limits), conversionErrorOf(inHost(ast, value))).pipe(
+      fromSync(() => checkEncodable(value, s.ast, limits, revealSecrets === true), conversionErrorOf(inHost(ast, value))).pipe(
         Effect.flatMap(() => withinStack(encode(value, { errors: "first" }), isObject(value))),
         Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode", revealSecrets !== true))),
         Effect.flatMap((encoded) => fromSync(() => encoding(limits, () => toValue(encoded), revealSecrets === true), encodeErrorOf(inHost(ast, encoded)))),
@@ -821,7 +824,7 @@ export const fromJson = <S extends Schema.Top, const C extends ReadonlyArray<Any
   return Effect.fn("Haus.fromJson")(function* (text: string, limits: Limits = {}) {
     yield* checkLimits(limits)
     const json = yield* fromSync(() => parseJson(text, jsonLimits(limits)), parseErrorOf)
-    return yield* fromJsonOf(json, limits)
+    return yield* fromJsonOf(json, limits).pipe(Effect.mapError(inTextOf((path, code) => placeInJson(text, path, code, limits))))
   })
 }
 

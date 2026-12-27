@@ -9,7 +9,7 @@
  */
 import {
   causeMessage, ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausSyntaxError, messageKey, messagePath, parseAll, type ErrorCode, type ErrorJson,
-  type HausError as CoreHausError, type Path, type Value,
+  type HausError as CoreHausError, type Path, type Position, type Value,
 } from "@haus-fmt/haus/internal"
 import { Data, Option, Schema, SchemaAST } from "effect"
 import { ConversionError, holdsSecret, isRedacted, NOT_SHOWN, SECRET_REFUSED, secretMessage } from "./convert.js"
@@ -28,6 +28,15 @@ const details = {
   /** What is there instead. */
   found: Schema.optionalKey(Schema.String),
 }
+
+/** Where a value stands in the text it was read from (spec §8): set by the decoders that take a text whole. */
+const position = {
+  line: Schema.optionalKey(Schema.Int),
+  column: Schema.optionalKey(Schema.Int),
+}
+
+/** `line` and `column`, where set. */
+const positionOf = (e: { readonly line?: number; readonly column?: number }) => (e.line !== undefined && e.column !== undefined ? { line: e.line, column: e.column } : {})
 
 /** `expected` and `found`, where set. */
 const detailsJson = (e: { readonly expected?: string; readonly found?: string }) => ({
@@ -63,6 +72,9 @@ export class HausParseError extends Schema.TaggedError<HausParseError, { readonl
 
 /**
  * Valid haus, but it doesn't match the schema (or a value can't be encoded).
+ * `line` and `column` are where the value stands in the text it was read
+ * from (`Haus.decode`, `Haus.fromJson`); a value given as a value has none,
+ * nor has an element of a stream, whose text is gone.
  * `index` is set for stream elements, whose `place` then starts with it (`$[3].price`).
  * Encoding, `path` is where in the host object given to the encoder, and the
  * message ends with it as a place: `at $.order.items[3].price`, `at
@@ -79,6 +91,7 @@ export class HausSchemaError extends Schema.TaggedError<HausSchemaError, { reado
   path: Schema.optionalKey(Schema.Array(Schema.Union([Schema.String, Schema.Int]))),
   /** Where in the haus value the error is (read, or written), as spec §17 writes it: `$.items[2].price`, `$.point[1]` for an argument. */
   place: Schema.optionalKey(Schema.String),
+  ...position,
   ...details,
 }) {
   /** `https://haus-fmt.org/docs/errors#<code>` */
@@ -86,7 +99,7 @@ export class HausSchemaError extends Schema.TaggedError<HausSchemaError, { reado
     return errorDocs(this.code)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path?, expected?, found?, hint, docs }`, and the `index` of a stream element. */
+  /** The JSON form of spec §17: `{ code, message, line?, column?, path?, expected?, found?, hint, docs }`, and the `index` of a stream element. */
   override toJSON(): ErrorJson & { readonly index?: number } {
     // Without the path the message ends with: decoding, Effect's; encoding, the place in the host object.
     const at = this.path === undefined ? undefined : [`\n  at ${effectPath(this.path)}`, `\n  at ${hostPlace(this.path, this.index)}`].find((s) => this.message.endsWith(s))
@@ -94,6 +107,7 @@ export class HausSchemaError extends Schema.TaggedError<HausSchemaError, { reado
     return {
       code: this.code,
       message,
+      ...positionOf(this),
       ...(this.place !== undefined ? { path: this.place } : {}),
       ...detailsJson(this),
       hint: this.hint,
@@ -141,6 +155,8 @@ export class HausRuleRejected extends Schema.TaggedError<HausRuleRejected, { rea
   /** Where in the haus value, as spec §17 writes it: `$.total[1]`. */
   place: Schema.String,
   index: Schema.optionalKey(Schema.Int),
+  /** Where it stands in the text it was read from, as for a HausSchemaError. */
+  ...position,
   code: Schema.Literal("rule-rejected"),
   hint: Schema.String,
 }) {
@@ -149,11 +165,12 @@ export class HausRuleRejected extends Schema.TaggedError<HausRuleRejected, { rea
     return errorDocs(this.code)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path, type, hint, docs }`, and the `index` of a stream element. */
+  /** The JSON form of spec §17: `{ code, message, line?, column?, path, type, hint, docs }`, and the `index` of a stream element. */
   override toJSON(): ErrorJson & { readonly index?: number } {
     return {
       code: this.code,
       message: this.message,
+      ...positionOf(this),
       path: this.place,
       type: this.type,
       hint: this.hint,
@@ -173,6 +190,9 @@ interface CodecRejectedFields<E> {
   /** Where in the haus value, as spec §17 writes it. */
   readonly place: string
   readonly index?: number
+  /** Where it stands in the text it was read from, as for a HausSchemaError. */
+  readonly line?: number
+  readonly column?: number
   /** The application's own error the codec failed with, kept as it is. */
   readonly cause: E
   readonly code: "codec-rejected"
@@ -194,11 +214,12 @@ export class HausCodecRejected<E = unknown> extends Data.TaggedError("HausCodecR
     return errorDocs(this.code)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path, type, hint, docs }`. The cause is a host value: no member. */
+  /** The JSON form of spec §17: `{ code, message, line?, column?, path, type, hint, docs }`. The cause is a host value: no member. */
   override toJSON(): ErrorJson & { readonly index?: number } {
     return {
       code: this.code,
       message: this.message,
+      ...positionOf(this),
       path: this.place,
       type: this.type,
       hint: this.hint,
@@ -298,8 +319,8 @@ export const invalidUtf8Error = (): HausParseError => new HausParseError({ messa
 /** A HausLimitsError (spec §7). */
 export const limitsError = (message: string): HausLimitsError => new HausLimitsError({ message, ...withCode("unsupported-depth") })
 
-/** A HausSchemaError without a place in a value (`not-one-value`, …). */
-export const schemaErrorOf = (message: string, code: ErrorCode): HausSchemaError => new HausSchemaError({ message, ...withCode(code) })
+/** A HausSchemaError without a place in a value (`not-one-value`, …), at a position in the text if it has one. */
+export const schemaErrorOf = (message: string, code: ErrorCode, position: Partial<Position> = {}): HausSchemaError => new HausSchemaError({ message, ...positionOf(position), ...withCode(code) })
 
 /**
  * The same error for the stream element `index`: its place starts with the
@@ -319,9 +340,9 @@ const hostPlace = (path: ReadonlyArray<Key>, index: number | undefined): string 
   return index === undefined ? place : `$[${index}]${place.slice(1)}`
 }
 
-/** A rule's or a codec's rejection at another place (and the index of a stream element). */
-const rejectionAt = (e: HausRuleRejected | HausCodecRejected, place: string, index = e.index): HausRuleRejected | HausCodecRejected => {
-  const at = { message: e.message, type: e.type, path: e.path, place, ...(index !== undefined ? { index } : {}), hint: e.hint }
+/** A rule's or a codec's rejection at another place (and the index of a stream element, or its position in the text). */
+const rejectionAt = (e: HausRuleRejected | HausCodecRejected, place: string, index = e.index, position: Partial<Position> = {}): HausRuleRejected | HausCodecRejected => {
+  const at = { message: e.message, type: e.type, path: e.path, place, ...(index !== undefined ? { index } : {}), ...positionOf(position), hint: e.hint }
   return e instanceof HausRuleRejected ? new HausRuleRejected({ ...at, code: e.code }) : new HausCodecRejected({ ...at, cause: e.cause, code: e.code })
 }
 
@@ -363,6 +384,18 @@ export const inJson = <X extends ValueError>(e: X, locate: (path: Path) => Path)
   if (path === undefined) return e
   const place = formatPath(locate(path))
   return (e instanceof HausSchemaError ? new HausSchemaError({ ...fieldsOf(e), place }) : rejectionAt(e as HausRuleRejected | HausCodecRejected, place)) as X
+}
+
+/**
+ * The same error with its position in the text the value was read from, which
+ * `find` gives for the error's place there and its code (the core's
+ * `placeInText`, `placeInJson`); as it is where there is none.
+ */
+export const inText = <X extends ValueError>(e: X, find: (path: Path, code: ErrorCode) => Position | undefined): X => {
+  const path = e.place === undefined ? undefined : parsePlace(e.place)
+  const position = path === undefined ? undefined : find(path, e.code)
+  if (position === undefined) return e
+  return (e instanceof HausSchemaError ? new HausSchemaError({ ...fieldsOf(e), ...positionOf(position) }) : rejectionAt(e as HausRuleRejected | HausCodecRejected, (e as HausRuleRejected).place, undefined, position)) as X
 }
 
 const fieldsOf = (e: HausSchemaError) => ({
@@ -620,6 +653,7 @@ export const issueError = (e: { readonly message: string; readonly issue: unknow
       // As Effect wrote it, the keys whole.
       const at = path.length === 0 ? "" : `\n  at ${path.map((k) => `[${JSON.stringify(k)}]`).join("")}`
       const reason = at !== "" && message.endsWith(at) ? message.slice(0, -at.length) : message
-      return located(reason, mode === "encode" ? "cannot-encode" : code, path, source)
+      // Encoding, only what `listedOnly` finds has a code of its own (spec §15).
+      return located(reason, mode === "encode" && code !== "unknown-field" && code !== "invalid-secret" ? "cannot-encode" : code, path, source)
     },
   })

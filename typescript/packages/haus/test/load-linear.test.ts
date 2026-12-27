@@ -32,7 +32,7 @@ describe("the work of loading", () => {
     ["12,000 instances of a type with 12,000 spreads of no field", () => `type E = {}\ntype G a = { ${"...E, ".repeat(12_000)}x: a }\n` + list(12_000, (i) => `type A${i} = G B${i}\ntype B${i} = Int\n`)],
     ["12,000 instances of a type with 12,000 spreads of no case", () => `type E = < >\ntype G a = < ${"...E | ".repeat(12_000)}X a >\n` + list(12_000, (i) => `type A${i} = G B${i}\ntype B${i} = Int\n`)],
     ["40,000 parameters, each in a case of its own", () => `type G ${list(40_000, (i) => `p${i}`, " ")} = < ${list(40_000, (i) => `C${i} p${i}`, " | ")} >\n`],
-    ["20,000 instances of a type with a long name", () => `type ${"G".repeat(200_000)} a = Int\ntype H a = { x: ${"G".repeat(200_000)} a }\n` + list(20_000, (i) => `type A${i} = H B${i}\ntype B${i} = Int\n`)],
+    ["20,000 instances of a type with a long name", () => `type ${"G".repeat(90_000)} a = Int\ntype H a = { x: ${"G".repeat(90_000)} a }\n` + list(20_000, (i) => `type A${i} = H B${i}\ntype B${i} = Int\n`)],
     ["20,000 calls of a function with a long name, in an argument that isn't needed", () => `fn ${"g".repeat(200_000)}(x) = x\nfn h(x) = ${"g".repeat(200_000)}(x)\nfn f(x) = 1\n` + ruled("T", `f(${list(20_000, (i) => `h(${i})`, " + ")}) == 1, s == "1"`)],
     ["a set of 1000 runs in 14,000 patterns", () => `chars c = ${list(1000, (i) => `"${String.fromCodePoint(0x4e00 + 2 * i)}"`, " | ")}\n` + list(14_000, (i) => `pattern p${i} = c\n`)],
     ["90 clauses of 90 captures that may be empty, each before an optional character", () => `type T = closed < ${list(90, (i) => `C${i} String`, " | ")} > by "b"\n` + list(90, (i) => ` where C${i}(s): s is ${list(90, (j) => `{c${j}: "${String.fromCodePoint(0x4e00 + 2 * j)}"?} "${String.fromCodePoint(0x4e01 + 2 * j)}"?`, " ")}\n`) + ` ok C0("") bad C0("a")\n`],
@@ -53,7 +53,7 @@ describe("the work of loading", () => {
     expect(outcome(() => parseSchemaFile(`type T = < A > by "b" where tag is upper ok ${"A,".repeat(200_000)}A bad Ab\n`))).toBe("ok")
     expect(schemaOutline(`type T = { ${"...R,".repeat(200_000)} }\n`).uses.length).toBe(200_000)
     expect(outcome(() => compileSchemaFile(`type T = < T ${"Int ".repeat(200_000)}>\n`))).toBe("ok")
-    expect(outcome(() => compileSchemaFile(`type T = closed < ${list(200_000, (i) => `T${i}`, "|")} >\n`))).toBe("ok")
+    expect(outcome(() => compileSchemaFile(`type T = closed < ${list(130_000, (i) => `T${i}`, "|")} >\n`))).toBe("ok")
   }, 60_000)
 })
 
@@ -101,7 +101,7 @@ describe("the meter of loading (spec §14)", () => {
 
 describe("the work of checking", () => {
   it("the length of a default is not counted for each value (rules.md §7.2, literals of the schema)", () => {
-    const { schemas } = compileSchemaFile(`type T = closed < T String > by "b" where T(s): s is {x: "1"}? "2", len(x ?? "${"q".repeat(500_000)}") != 7, x ?? "${"q".repeat(500_000)}" != "${"q".repeat(499_999)}r" ok T("2") bad T("")\ntype R = Array T\n`)
+    const { schemas } = compileSchemaFile(`type T = closed < T String > by "b" where T(s): s is {x: "1"}? "2", len(x ?? "${"q".repeat(300_000)}") != 7, x ?? "${"q".repeat(300_000)}" != "${"q".repeat(299_999)}r" ok T("2") bad T("")\ntype R = Array T\n`)
     const values = parse(`[${"T(\"2\"),".repeat(20_000)}]`)
     expect(cpuSeconds(() => h.decode(schemas["R"]!, values))).toBeLessThan(3)
   }, 60_000)
@@ -182,7 +182,7 @@ describe("declarations", () => {
   })
 
   it("follows references in loops, and names a record that is a case of itself", () => {
-    const chain = parseSchemaFile(list(40_000, (i) => `type C${i} = { x?: C${i + 1} }\n`) + "type C40000 = Int\n")
+    const chain = parseSchemaFile(list(30_000, (i) => `type C${i} = { x?: C${i + 1} }\n`) + "type C30000 = Int\n")
     expect(typeOf(schemaDeclarations(chain), "C0")).toBe(`{ readonly x?: h$.Host<H$, "./schema#C1", C1<H$>> }`)
     expect(typeOf(schemaDeclarations(parseSchemaFile("type C = { s?: < S C > }")), "C")).toBe(`{ readonly s?: { readonly _tag: "S" } & C<H$> | h$.Unknown }`)
   })

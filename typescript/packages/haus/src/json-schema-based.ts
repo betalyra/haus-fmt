@@ -297,11 +297,12 @@ export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<
     }
   }
 
+  /** The fields of a record (or record payload): one the type doesn't list is left out (open) or an error (closed), as encoding does (spec §15). */
   const fields = (t: JsonRecordType, fs: ReadonlyMap<string, Value>, at: Place, depth: number): [string, Json][] =>
-    [...fs].map(([k, x]) => {
+    [...fs].flatMap(([k, x]): [string, Json][] => {
       const type = t.fields.get(k)
-      if (type === undefined) return fail(`field '${quoteText(k)}' is not in the record type`, at, "unknown-field")
-      return [k, write(type, x, at.child(k), depth + 1, 0)]
+      if (type !== undefined) return [[k, write(type, x, at.child(k), depth + 1, 0)]]
+      return t.closed ? fail(`unexpected field '${quoteText(k)}' (record is closed)`, at.child(k), "unknown-field") : []
     })
 
   const writeVariant = (t: JsonVariantType, v: HVariant, at: Place, depth: number): Json => {

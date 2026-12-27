@@ -14,6 +14,9 @@ export interface Origin {
   readonly column: number
 }
 
+/** A place in a text (spec §8): 1-based, the column in Unicode code points. */
+export type Position = Pick<Origin, "line" | "column">
+
 export const START: Origin = { offset: 0, line: 1, column: 1 }
 
 /** What an error can say beyond its message (spec §17): the fix, and what was expected and found. */
@@ -83,7 +86,7 @@ export const isErrorCode = (s: unknown): s is ErrorCode => typeof s === "string"
 
 /**
  * An error's JSON form (spec §17). `line`/`column` for errors in text, `path`
- * for errors in a value; `type` for `rule-rejected` and `codec-rejected`.
+ * for errors in a value (one read from text has both); `type` for `rule-rejected` and `codec-rejected`.
  */
 export interface ErrorJson {
   readonly code: ErrorCode
@@ -98,6 +101,9 @@ export interface ErrorJson {
   readonly hint?: string
   readonly docs: string
 }
+
+/** The members `line` and `column` of an error with a place in a text. */
+const positionJson = ({ line, column }: { readonly line?: number; readonly column?: number }) => (line === undefined || column === undefined ? {} : { line, column })
 
 const detailsJson = (code: ErrorCode, d: ErrorDetails) => ({
   ...(d.expected !== undefined ? { expected: d.expected } : {}),
@@ -232,12 +238,18 @@ export const messagePath = (path: Path): string =>
 /** A path as a tool shows it to a person, and an issue of a check has it (spec §14, "Showing issues"): the same. */
 export const formatShownPath = messagePath
 
-/** Valid input (haus or JSON) that doesn't fit what is expected: a schema, or a JSON mapping (spec §15, §16). */
+/**
+ * Valid input (haus or JSON) that doesn't fit what is expected: a schema, or
+ * a JSON mapping (spec §15, §16). `line` and `column` are set when it was
+ * read from text with a schema: where the value stands there (spec §8).
+ */
 export class HausDecodeError extends Error {
   override readonly name = "HausDecodeError"
   readonly hint: string
   readonly expected?: string
   readonly found?: string
+  readonly line?: number
+  readonly column?: number
 
   constructor(
     /** Message without the path. */
@@ -247,20 +259,27 @@ export class HausDecodeError extends Error {
     /** The error's code (spec §17). */
     readonly code: ErrorCode,
     details: ErrorDetails = {},
+    position?: Position,
   ) {
     super(`${reason} at ${messagePath(path)}`)
     this.hint = details.hint ?? errorHint(code)
     if (details.expected !== undefined) this.expected = details.expected
     if (details.found !== undefined) this.found = details.found
+    if (position !== undefined) ({ line: this.line, column: this.column } = position)
   }
 
   get docs(): string {
     return errorDocs(this.code)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path, expected?, found?, hint, docs }`. */
+  /** The same error at another place (a stream's item, a place in JSON), or with its position in the text. */
+  at(path: Path, position?: Position): HausDecodeError {
+    return new HausDecodeError(this.reason, path, this.code, this, position)
+  }
+
+  /** The JSON form of spec §17: `{ code, message, line?, column?, path, expected?, found?, hint, docs }`. */
   toJSON(): ErrorJson {
-    return { code: this.code, message: this.reason, path: formatPath(this.path), ...detailsJson(this.code, this) }
+    return { code: this.code, message: this.reason, ...positionJson(this), path: formatPath(this.path), ...detailsJson(this.code, this) }
   }
 }
 
@@ -274,6 +293,9 @@ export class HausRuleRejectedError extends Error {
   override readonly name = "HausRuleRejectedError"
   readonly code = "rule-rejected" as const
   readonly hint: string
+  /** Where the value stands in the text it was read from, as for a HausDecodeError. */
+  readonly line?: number
+  readonly column?: number
 
   constructor(
     /** The rule's message, without the path. */
@@ -282,23 +304,25 @@ export class HausRuleRejectedError extends Error {
     readonly path: Path,
     /** The id of the type whose rule it is: `@haus-fmt/geo@1#LatLng`. */
     readonly type: string,
+    position?: Position,
   ) {
     super(`${reason} at ${messagePath(path)}`)
     this.hint = errorHint("rule-rejected")
+    if (position !== undefined) ({ line: this.line, column: this.column } = position)
   }
 
   get docs(): string {
     return errorDocs(this.code)
   }
 
-  /** The same error at another place (a stream's item, a place in JSON). */
-  at(path: Path): HausRuleRejectedError {
-    return new HausRuleRejectedError(this.reason, path, this.type)
+  /** The same error at another place (a stream's item, a place in JSON), or with its position in the text. */
+  at(path: Path, position?: Position): HausRuleRejectedError {
+    return new HausRuleRejectedError(this.reason, path, this.type, position)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path, type, hint, docs }`. */
+  /** The JSON form of spec §17: `{ code, message, line?, column?, path, type, hint, docs }`. */
   toJSON(): ErrorJson {
-    return { code: this.code, message: this.reason, path: formatPath(this.path), type: this.type, hint: this.hint, docs: this.docs }
+    return { code: this.code, message: this.reason, ...positionJson(this), path: formatPath(this.path), type: this.type, hint: this.hint, docs: this.docs }
   }
 }
 
@@ -328,6 +352,9 @@ export class HausCodecRejectedError<E = unknown> extends Error {
   override readonly name = "HausCodecRejectedError"
   readonly code = "codec-rejected" as const
   readonly hint: string
+  /** Where the value stands in the text it was read from, as for a HausDecodeError. */
+  readonly line?: number
+  readonly column?: number
   /** The value the codec failed with: the application's own error. */
   override readonly cause: E
 
@@ -339,24 +366,26 @@ export class HausCodecRejectedError<E = unknown> extends Error {
     /** The id of the type the codec is set for. */
     readonly type: string,
     cause: E,
+    position?: Position,
   ) {
     super(`${reason} at ${messagePath(path)}`)
     this.cause = cause
     this.hint = errorHint("codec-rejected")
+    if (position !== undefined) ({ line: this.line, column: this.column } = position)
   }
 
   get docs(): string {
     return errorDocs(this.code)
   }
 
-  /** The same error at another place (a stream's item, a place in JSON). */
-  at(path: Path): HausCodecRejectedError<E> {
-    return new HausCodecRejectedError(this.reason, path, this.type, this.cause)
+  /** The same error at another place (a stream's item, a place in JSON), or with its position in the text. */
+  at(path: Path, position?: Position): HausCodecRejectedError<E> {
+    return new HausCodecRejectedError(this.reason, path, this.type, this.cause, position)
   }
 
-  /** The JSON form of spec §17: `{ code, message, path, type, hint, docs }`. The cause is a host value: no member. */
+  /** The JSON form of spec §17: `{ code, message, line?, column?, path, type, hint, docs }`. The cause is a host value: no member. */
   toJSON(): ErrorJson {
-    return { code: this.code, message: this.reason, path: formatPath(this.path), type: this.type, hint: this.hint, docs: this.docs }
+    return { code: this.code, message: this.reason, ...positionJson(this), path: formatPath(this.path), type: this.type, hint: this.hint, docs: this.docs }
   }
 }
 
@@ -367,9 +396,19 @@ export type ValueDecodeError<E = unknown> = HausDecodeError | HausRuleRejectedEr
 export const isValueDecodeError = (e: unknown): e is ValueDecodeError =>
   e instanceof HausDecodeError || e instanceof HausRuleRejectedError || e instanceof HausCodecRejectedError
 
-/** The same error of a value read at another place: a stream's item, a place in JSON. */
-export const decodeErrorAt = <E>(e: ValueDecodeError<E>, path: Path): ValueDecodeError<E> =>
-  e instanceof HausDecodeError ? new HausDecodeError(e.reason, path, e.code, { hint: e.hint, ...(e.expected !== undefined ? { expected: e.expected } : {}), ...(e.found !== undefined ? { found: e.found } : {}) }) : e.at(path)
+/**
+ * `decode()`, a value read from text: an error of the value (its path in it)
+ * gets the position in the text that `place` finds, only then looked for.
+ */
+export const placed = <A>(decode: () => A, place: (path: Path, code: ErrorCode) => Position | undefined): A => {
+  try {
+    return decode()
+  } catch (e) {
+    if (!isValueDecodeError(e)) throw e
+    const position = place(e.path, e.code)
+    throw position === undefined ? e : e.at(e.path, position)
+  }
+}
 
 /** A value that can't be written (e.g. an Int that isn't a bigint, or a value with no JSON form). */
 export class HausEncodeError extends Error {
@@ -515,8 +554,9 @@ export function errorCode(e: unknown): ErrorCode | undefined {
  *
  *   { code, message, line?, column?, path?, expected?, found?, type?, rule?, hint, docs }
  *
- * `line` and `column` for errors in text (syntax, schema files, JSON text),
- * `path` (`$.items[2].price`) for errors in a value, `type` and `rule` for
+ * `line` and `column` for errors in text (syntax, schema files, JSON text,
+ * a value read from text with a schema), `path` (`$.items[2].price`) for
+ * errors in a value, `type` and `rule` for
  * `rule-rejected`, `type` for `codec-rejected` (its cause, a host value, is
  * no member: the message comes from it). Works for every error
  * this package throws, and for the UTF-8 decoder's TypeError (code

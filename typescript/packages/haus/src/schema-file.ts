@@ -42,7 +42,7 @@
  *
  * Errors are HausSchemaFileError, with the position in the schema file.
  */
-import { quoteNames, quoteText, unpairedSurrogate } from "./chars.js"
+import { overBytes, quoteNames, quoteText, unpairedSurrogate } from "./chars.js"
 import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, locator, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
 import { LoadCost } from "./load-cost.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
@@ -305,6 +305,7 @@ class SchemaParser {
   private rules: ReturnType<typeof ruleReader> | undefined
 
   constructor(readonly text: string, readonly fail: Fail) {
+    if (overBytes(text, MAX_SCHEMA_BYTES)) fail("file-too-large", `the schema is larger than ${MAX_SCHEMA_BYTES / 1024 / 1024} MiB`, 0)
     this.lexer = new Lexer(text, fail)
     this.tok = this.lexer.next()
   }
@@ -782,6 +783,8 @@ export class ModuleError extends Error {
   }
 }
 
+/** The largest schema, in bytes of UTF-8, a file or a text given in code (spec §13.3). */
+export const MAX_SCHEMA_BYTES = 1024 * 1024
 /** The most bytes the schema files, manifests and package.json files of one build have together (spec §13.3). */
 export const MAX_BUILD_BYTES = 16 * 1024 * 1024
 /** The most entries of the directories one build lists, together, folders of packages left out (spec §13.3). */
@@ -1028,7 +1031,11 @@ const SHOWN_PATH = 256
 
 // ── the whole schema ─────────────────────────────────────────
 
-/** Parse and check a schema file and the files it imports. Throws HausSchemaFileError. */
+/**
+ * Parse and check a schema file and the files it imports. Throws
+ * HausSchemaFileError: a text larger than MAX_SCHEMA_BYTES is
+ * `file-too-large`, before anything of it is parsed.
+ */
 export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}): SchemaFile {
   const units = loadFiles(text, options)
   const root = units[units.length - 1]!

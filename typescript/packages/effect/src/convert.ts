@@ -539,6 +539,20 @@ const declarationEdges = (ast: SchemaAST.Declaration, o: object): ReadonlyArray<
   }
 }
 
+/** The fields of each closed record, by its node. */
+const listedFields = new WeakMap<SchemaAST.Objects, ReadonlySet<PropertyKey>>()
+
+/** A property of `o` with a value that a closed record (or record case, `_tag` its tag) doesn't list, or undefined. */
+const unlistedField = (guide: Exclude<Guide, typeof GENERIC>, o: object): string | undefined => {
+  if (guide._tag !== "Objects" || guide.annotations?.[CLOSED] !== true) return undefined
+  const obj = o as Record<string, unknown>
+  // Not of this case at all: Effect's encoder says so.
+  if (Option.exists(tagOf(guide), (tag) => obj["_tag"] !== tag)) return undefined
+  let names = listedFields.get(guide)
+  if (names === undefined) listedFields.set(guide, (names = new Set(guide.propertySignatures.map((p) => p.name))))
+  return Object.keys(obj).find((k) => !names.has(k) && obj[k] !== undefined)
+}
+
 /** A child still to walk by another guide (a union's other members). */
 interface Pending {
   readonly value: object
@@ -619,8 +633,13 @@ const doneBy = (list: Done | undefined, guide: Guide): Done | undefined => {
  * can't be checked here; the haus converter after Effect's encoder holds it
  * to the limits. Inside a Redacted, errors name the secret's place only
  * (spec §15).
+ *
+ * It also finds a field that a closed record of a schema file doesn't list
+ * (`unknown-field`, spec §15): Effect's encoder would drop it. A property
+ * that is `undefined` counts as missing. In a secret that is `invalid-secret`
+ * at the secret, and left to its refusal without `revealSecrets`.
  */
-export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits): void => {
+export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits, revealSecrets = false): void => {
   if (typeof js !== "object" || js === null || isOpaque(js)) return
   const maxSize = encodeStepsOf(limits)
   const maxDepth = depthOf(limits)
@@ -686,6 +705,12 @@ export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits): void =>
     if (pending !== undefined) ({ value, key, flat, guide } = pending)
     else {
       if (top.next === top.count) {
+        const other = typeof top.guide === "symbol" ? undefined : unlistedField(top.guide, top.node)
+        if (other !== undefined) {
+          const secret = stack.find((frame) => isSecret(frame.node))
+          if (secret === undefined) fail(`unexpected field "${quoteText(other)}" in a closed record`, "unknown-field", other)
+          if (revealSecrets) fail(secretMessage(secret!.guide as SchemaAST.Declaration), "invalid-secret")
+        }
         stack.pop()
         // An object of primitives is walked again where it is shared: that costs no more than counting it.
         if (top.holdsObjects) {

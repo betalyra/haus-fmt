@@ -44,6 +44,8 @@ describe("the errors' codes, hints, docs and JSON form", () => {
       expect(Haus.errorJson(e)).toEqual({
         code: "not-an-integer",
         message: "Expected an integer",
+        line: 1,
+        column: 30,
         path: "$.items[1].qty",
         hint: "Write the integer without a fraction or exponent.",
         docs: "https://haus-fmt.org/docs/errors#not-an-integer",

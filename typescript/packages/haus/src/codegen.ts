@@ -50,7 +50,7 @@
  */
 import { BARE_KEY } from "./chars.js"
 import {
-  argumentForm, checkChain, compiledReader, compiledWriter, fail, isEnumerable, MAX_COMPILED, NotCompilable, Out, ReadCompiler, unknownOf, WriteCompiler,
+  argumentForm, checkChain, compiledReader, compiledWriter, fail, hasUnlisted, isEnumerable, MAX_COMPILED, NotCompilable, Out, ReadCompiler, unknownOf, WriteCompiler,
   type Read, type RecordShape, type RecursiveShape, type Write,
 } from "./codec.js"
 import { keyText, quote } from "./format.js"
@@ -83,6 +83,7 @@ const runtime = () => ({
   quote,
   keyText,
   keysTellFields,
+  hasUnlisted,
 })
 
 /**
@@ -109,7 +110,7 @@ const keysTellFields = (index: ReadonlyMap<string, number>, a: object, own: read
 
 let rt: ReturnType<typeof runtime> | undefined
 
-const PRELUDE = `"use strict"\nconst { fail, HOLE, readValue, readVariantAfter, recursionOf, unknownOf, At, checkedValue, isMaybe, isEnumerable, hasOwn, define, Out, Secret, quote, keyText, keysTellFields } = rt\n`
+const PRELUDE = `"use strict"\nconst { fail, HOLE, readValue, readVariantAfter, recursionOf, unknownOf, At, checkedValue, isMaybe, isEnumerable, hasOwn, define, Out, Secret, quote, keyText, keysTellFields, hasUnlisted } = rt\n`
 
 /**
  * A function made from the generated source: `(rt, env) => { roots, made }`,
@@ -680,7 +681,7 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
   }
 
   /**
-   * As codec.ts's `writeFields`: each field after its separator and key as
+   * As codec.ts's `writeFields` (a closed record's other fields give up): each field after its separator and key as
    * one constant text in each layout, leaves (and Maybes of them) with them.
    */
   private fieldWriterBody(shape: RecordShape): string {
@@ -695,7 +696,7 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
     // At the first field that isn't the next of them, whether the rest tell which fields have a value
     // (`exact`, from `keysTellFields`): then a field that isn't the next of them has none.
     const keys = shape.entries.map(([k]) => k)
-    if (keys.length > 0) {
+    if (keys.length > 0 || shape.closed) {
       lines.push("  const ks = Object.keys(a)", '  let j = enumerable && ks[0] === "_tag" ? 1 : 0')
       // A field `_tag` of a variant's record case is read from its tag: always checked.
       lines.push(keys.includes("_tag") ? "  const exact = false" : "  let exact")
@@ -724,6 +725,7 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
         written = "yes"
       }
     }
+    if (shape.closed) lines.push(`  if (j < ks.length && hasUnlisted(${this.ref(new Set(keys), `the fields ${JSON.stringify(keys)}`)}, a, ks, j, enumerable)) fail()`)
     lines.push(written === "no" ? '  w.s += "{}"' : written === "yes" ? '  w.s += tight ? "}" : " }"' : '  w.s += first ? "{}" : tight ? "}" : " }"')
     return lines.join("\n")
   }

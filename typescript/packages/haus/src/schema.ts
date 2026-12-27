@@ -19,10 +19,11 @@
  * Types that contain themselves are declared with `h.Recursive`.
  */
 import { cutType, quoteKey, quoteNames, quoteText, TAG, unpairedSurrogate } from "./chars.js"
-import { argsOf, decodeTooDeep, encodeTooDeep, causeMessage, guardStack, HausCodecRejectedError, HausDecodeError, HausEncodeError, HausRuleRejectedError, isStackOverflow, isValueDecodeError, payloadHint, START, type CasePayload, type ErrorCode, type ErrorDetails, type Path } from "./errors.js"
+import { argsOf, decodeTooDeep, encodeTooDeep, causeMessage, guardStack, HausCodecRejectedError, HausDecodeError, HausEncodeError, HausRuleRejectedError, isStackOverflow, isValueDecodeError, payloadHint, placed, START, type CasePayload, type ErrorCode, type ErrorDetails, type Origin, type Path } from "./errors.js"
 import { format, stringify as stringifyValue, stringifyAt, type FormatOptions } from "./format.js"
 import { INTEGER, normalizeNumber, numberLimitIssue } from "./number.js"
 import { checkLimits, checkText, DEFAULT_LIMITS, Parser, withDefaults, type Limits as ValueLimits } from "./parser.js"
+import { placeInText } from "./places.js"
 import { readStream, type ChunkSource, type ItemReader } from "./stream.js"
 import { checkStdTime, type StdTimeType } from "./std-time.js"
 import type { Date as HausDate, Decimal as DecimalHost, Instant as InstantHost, StdTimeHost } from "./host.js"
@@ -32,7 +33,7 @@ import { issuesOf, type StandardSchemaV1 } from "./standard.js"
 import { decodeCompiled, decodeItem, encodeCompiled, unknownOf } from "./codec.js"
 import { defineOwn } from "./own.js"
 import { codecOf, optimize as markOptimized, readerFor, writerFor } from "./codegen.js"
-import { atJsonPlace, jsonTextLimits, parseJson, Place, readJson, readLines, stringifyJson, type Json, type JsonLinesOptions, type JsonPlaces } from "./json.js"
+import { atJsonPlace, jsonTextLimits, placeInJson, parseJson, Place, readJson, readLines, stringifyJson, type Json, type JsonLinesOptions, type JsonPlaces } from "./json.js"
 import { fromSchemaBasedJson, toSchemaBasedJson, type JsonCase, type JsonRecordType, type JsonType } from "./json-schema-based.js"
 import { reaching } from "./reach.js"
 import { Secret as SecretValue } from "./secret.js"
@@ -516,9 +517,11 @@ const refined = <A>(schema: Schema<A>, check: (value: A, meter: Meter) => string
       at.meter()
       return why === undefined ? a : reject(at, why)
     },
+    // As decoding: the schema first, then the check.
     encode: (a, at) => {
+      const v = schema.encode(a, at)
       const why = check(a, at.context)
-      return why === undefined ? schema.encode(a, at) : reject(at, why)
+      return why === undefined ? v : reject(at, why)
     },
   }), { kind: "refine", inner: schema, check: check as (a: never, meter: Meter) => string | undefined })
 
@@ -1066,8 +1069,10 @@ const FEW_FIELDS = 32
 
 /**
  * A record with these fields. Open by default: extra fields are ignored, so
- * a newer sender can add fields without breaking this reader.
- * `{ closed: true }` rejects unknown fields instead.
+ * a newer sender can add fields without breaking this reader; encoding leaves
+ * them out. `{ closed: true }` rejects unknown fields instead, decoding and
+ * encoding (an object's own enumerable properties; one that is `undefined`
+ * counts as missing).
  */
 const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}): RecordSchema<RecordOf<F>> => {
   const entries = Object.entries(fields)
@@ -1095,6 +1100,7 @@ const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}
     }
     return missing > 0 ? entries : found.sort((a, b) => a - b).map((i) => entries[i]!)
   }
+  const unknownField = (key: string, at: At): never => at.reject("unknown-field", `unexpected field '${quoteText(key)}' (record is closed)`, { key })
   const decodeRecord = (v: HRecord, at: At) => {
     const out: Record<string, unknown> = {}
     for (const [key, schema] of entries.length <= FEW_FIELDS ? entries : fieldsFor(v.fields.size, v.fields.keys())) {
@@ -1104,7 +1110,7 @@ const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}
     }
     if (options.closed) {
       for (const key of v.fields.keys()) {
-        if (!Object.hasOwn(fields, key)) at.reject("unknown-field", `unexpected field '${quoteText(key)}' (record is closed)`, { key })
+        if (!Object.hasOwn(fields, key)) unknownField(key, at)
       }
     }
     return out as RecordOf<F>
@@ -1120,6 +1126,11 @@ const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}
         // An optional field without a value is left out; nothing is written in its place.
         if (schema.optional && value === undefined) continue
         out.set(key, schema.encode(value, at.child(key)))
+      }
+      if (options.closed) {
+        for (const key of Object.keys(a)) {
+          if (!Object.hasOwn(fields, key) && (a as Record<string, unknown>)[key] !== undefined) unknownField(key, at)
+        }
       }
       return uncheckedRec(out)
     })
@@ -1686,9 +1697,9 @@ export const parse = <A>(schema: Schema<A>, text: string, options: Options = {})
 const parseGeneric = <A>(schema: Schema<A>, text: string, limits: Limits): A => {
   const parser = new Parser(text, START, withDefaults(limits))
   const values = parser.parseSequence()
-  if (values.length !== 1) throw new HausDecodeError(`expected exactly one value, found ${values.length}`, [], "not-one-value", { expected: "one value", found: `${values.length} values` })
+  if (values.length !== 1) throw new HausDecodeError(`expected exactly one value, found ${values.length}`, [], "not-one-value", { expected: "one value", found: `${values.length} values` }, placeInText(text, [], "not-one-value"))
   // Hot: the parser counted the values as it read them (a tree, within the same depth limit), so they needn't be counted again.
-  return decodeFrom(schema, values[0]!, At.root(decodeContext(limits, parser.valueCount, text.length)))
+  return placed(() => decodeFrom(schema, values[0]!, At.root(decodeContext(limits, parser.valueCount, text.length))), (path, code) => placeInText(text, path, code, limits))
 }
 
 /**
@@ -1699,18 +1710,20 @@ const parseGeneric = <A>(schema: Schema<A>, text: string, limits: Limits): A => 
  * generic path when it is its turn, so errors come as they always did.
  */
 export async function* decodeStream<A>(schema: Schema<A>, source: ChunkSource, options: Options = {}): AsyncGenerator<A, void, undefined> {
-  type Item = { readonly decoded: true; readonly value: A } | { readonly decoded: false; readonly value: Value }
+  /** An item, or its value and where it is, to decode in its turn. */
+  type Item = { readonly decoded: true; readonly value: A } | { readonly decoded: false; readonly value: Value; readonly text: string; readonly origin: Origin }
   const read = readerFor(schema, codecOf(options))
   const items: ItemReader<Item> = {
     text: (text, origin, limits) => {
       const done = read === undefined ? undefined : decodeItem(read, text, origin, options)
-      return done !== undefined ? { decoded: true, value: done.value as A } : { decoded: false, value: new Parser(text, origin, limits).parseSingle() }
+      return done !== undefined ? { decoded: true, value: done.value as A } : { decoded: false, value: new Parser(text, origin, limits).parseSingle(), text, origin }
     },
-    value: (value) => ({ decoded: false, value }),
+    value: (value, text, origin) => ({ decoded: false, value, text, origin }),
   }
   let i = 0
   for await (const item of readStream(source, { limits: options }, items)) {
-    yield item.decoded ? item.value : decodeFrom(schema, item.value, decodeAt(item.value, options, i))
+    yield item.decoded ? item.value
+      : placed(() => decodeFrom(schema, item.value, decodeAt(item.value, options, i)), (path, code) => placeInText(item.text, path.slice(1), code, options, item.origin))
     i++
   }
 }
@@ -1815,7 +1828,7 @@ export const fromJsonValue = <A>(schema: Schema<A>, json: Json, limits: Limits =
  * HausDecodeError for JSON that doesn't fit the schema.
  */
 export const fromJson = <A>(schema: Schema<A>, text: string, limits: Limits = {}): A =>
-  fromJsonValue(schema, parseJson(text, jsonTextLimits(withDefaults(limits))), limits)
+  placed(() => fromJsonValue(schema, parseJson(text, jsonTextLimits(withDefaults(limits))), limits), (path, code) => placeInJson(text, path, code, limits))
 
 /**
  * Read a JSON Lines stream (one schema-based JSON text per line, spec §16) and
@@ -1829,11 +1842,13 @@ export async function* decodeJsonLines<A>(
 ): AsyncGenerator<A, void, undefined> {
   const type = jsonType(schema)
   const limits = withDefaults(options)
-  yield* readLines(source, options, (text, origin, i) => {
+  yield* readLines(source, { ...options, limits: options }, (text, origin, i) => {
     const json = readJson(text, jsonTextLimits(limits), origin)
     const read = (places?: JsonPlaces) => fromSchemaBasedJson(type, json, options, Place.root(i), places)
-    const value = read()
-    return decodeRead(() => decodeFrom(schema, value, decodeAt(value, options, i)), read, 1)
+    return placed(() => {
+      const value = read()
+      return decodeRead(() => decodeFrom(schema, value, decodeAt(value, options, i)), read, 1)
+    }, (path, code) => placeInJson(text, path.slice(1), code, options, origin))
   })
 }
 

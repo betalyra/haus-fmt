@@ -186,6 +186,12 @@ export interface DeclarationOptions {
   readonly haus?: string
 }
 
+/** As `Schema.declarations` and @haus-fmt/import write a module. */
+export interface ModuleOptions extends DeclarationOptions {
+  /** Whether the handles are made in the module (a `.ts` file, which a program runs) or only declared (for a module made another way). Default: declared. */
+  readonly handles?: "made" | "declared"
+}
+
 /**
  * A TypeScript module declaring the file's types and their handles:
  *
@@ -199,9 +205,11 @@ export interface DeclarationOptions {
  * (not exported), so the module needs no other schema module. Generic types
  * are generic type aliases, `H$` first. A stream type has a `StreamType`. A
  * large record or variant that spreads bring to several places is a type of its
- * own (`Shared$1`, not exported).
+ * own (`Shared$1`, not exported). With `handles: "made"` the module makes the
+ * handles: `export const Order: h$.Type<…> = h$.Type.make("./app/order#Order")`.
  */
-export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions = {}): string => {
+export const schemaDeclarations = (file: SchemaFile, options: ModuleOptions = {}): string => {
+  const made = options.handles === "made"
   const { definitions: defs, shared } = writtenTypes(file.definitions)
   const counted = nameCounter()
 
@@ -291,7 +299,7 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
   const record = (fs: readonly Field[]) => (fs.length === 0 ? "{}" : `{ ${fieldList(fs).join("; ")} }`)
 
   const own = new Set(file.definitions)
-  const out: string[] = [`import type * as h$ from ${JSON.stringify(options.haus ?? "@haus-fmt/haus")};\n`]
+  const out: string[] = [`import ${made ? "" : "type "}* as h$ from ${JSON.stringify(options.haus ?? "@haus-fmt/haus")};\n`]
   for (const d of defs) {
     const name = names.get(d)!
     const exported = own.has(d) ? "export " : ""
@@ -304,7 +312,8 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
       const id = JSON.stringify(d.id)
       const lambda = d.template.stream ? `${name}<this["hosts"]>` : `h$.Host<this["hosts"], ${id}, ${name}<this["hosts"]>>`
       out.push(`/** The type function of ${d.name}: its type with the codecs' host types. */\nexport interface ${name}$ extends h$.TypeLambda { readonly type: ${lambda} }\n`)
-      out.push(`${definitionDoc(d, `The handle of ${d.name}${d.template.stream ? ", a stream" : ""}.\n\n`)}export declare const ${name}: h$.${d.template.stream ? "StreamType" : "Type"}<${name}$, ${id}>;\n`)
+      const handle = `${name}: h$.${d.template.stream ? "StreamType" : "Type"}<${name}$, ${id}>`
+      out.push(`${definitionDoc(d, `The handle of ${d.name}${d.template.stream ? ", a stream" : ""}.\n\n`)}export ${made ? `const ${handle} = /* @__PURE__ */ h$.Type.${d.template.stream ? "stream" : "make"}(${id})` : `declare const ${handle}`};\n`)
     }
   }
   for (const [t, name] of sharedNames) out.push(`type ${name}<H$ = {}> = ${written(t)};\n`)

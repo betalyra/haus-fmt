@@ -26,11 +26,11 @@ export interface StreamOptions {
  * What a stream reader makes of each item (`ItemStreamReader`; its `Value`
  * for `StreamReader`). `text` gets an item's text (with the comma that ends
  * it) and where it starts; `value`, the last item when it has no comma,
- * parsed already.
+ * parsed already, with the same.
  */
 export interface ItemReader<T> {
   readonly text: (text: string, origin: Origin, limits: Limits) => T
-  readonly value: (value: Value) => T
+  readonly value: (value: Value, text: string, origin: Origin) => T
 }
 
 const VALUES: ItemReader<Value> = {
@@ -120,7 +120,7 @@ export class ItemStreamReader<T> {
       const p = locate(text, text.length, this.origin)
       throw new HausSyntaxError("stream ended without ',' after the last value (truncated?)", p.offset, p.line, p.column, "stream-truncated", { expected: "','" })
     }
-    out.push(...rest.map(this.items.value))
+    out.push(...rest.map((v) => this.items.value(v, text, this.origin)))
     this.buf = ""
     this.done = []
     this.doneLength = this.bufChars = this.counted = 0

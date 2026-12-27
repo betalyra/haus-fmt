@@ -101,7 +101,7 @@ describe("rules, always checked (spec/rules.md, packages.md §6)", () => {
     expect(e.type).toBe("@haus-fmt/money@1#Currency")
     expect(e.reason).toBe("a currency is three capital letters A-Z, without payload")
     // Its JSON form has the member type (spec §17), and no other.
-    expect(errorJson(e)).toEqual({ code: "rule-rejected", message: e.reason, path: "$.total[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
+    expect(errorJson(e)).toEqual({ code: "rule-rejected", message: e.reason, line: expect.any(Number), column: expect.any(Number), path: "$.total[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
     const order = ok(Schema.decode(schema, Order)(text))
     const bad = { ...order, total: { _tag: "Money" as const, values: [ok(Decimal.make("1")), "Eur"] as const } }
     expect(failure(Schema.encode(schema, Order)(bad)).code).toBe("cannot-encode")
@@ -244,7 +244,7 @@ describe("codecs: typed pairs (spec §13.4, packages.md §7)", () => {
     expect(e.cause.currency).toBe("CHF")
     // The message comes from the cause; the JSON form has no cause (spec §17).
     expect(e.reason).toBe("CHF is not sold here")
-    expect(e.toJSON()).toEqual({ code: "codec-rejected", message: "CHF is not sold here", path: "$[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
+    expect(e.toJSON()).toEqual({ code: "codec-rejected", message: "CHF is not sold here", line: 1, column: 10, path: "$[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
     // A currency the rule rejects is the rule's, never the codec's.
     expect(failure(Schema.decode(s, Money)(`Money(1, Chf)`)).code).toBe("rule-rejected")
     // Without codecs, no codec can reject: the cause is never.

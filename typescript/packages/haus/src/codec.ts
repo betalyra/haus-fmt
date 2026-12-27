@@ -773,6 +773,7 @@ interface FieldWriters {
    * record case reads from its tag (`writeFields`).
    */
   readonly byOwnKeys: boolean
+  readonly closed: boolean
 }
 
 /** For each index `i` up to `optional.length`: the first `i` or later that isn't optional (`optional.length` if none). */
@@ -785,8 +786,8 @@ const nextRequiredOf = (optional: readonly boolean[]): number[] => {
 export const isEnumerable = Object.prototype.propertyIsEnumerable
 
 /**
- * `a`'s fields in the schema's order, as `encodeRecord` encodes them, at
- * `depth` (the record's). `enumerable`: a variant's record case, whose fields
+ * `a`'s fields in the schema's order, as `encodeRecord` encodes them (a closed
+ * record's other fields give up), at `depth` (the record's). `enumerable`: a variant's record case, whose fields
  * are the object's own enumerable properties but `_tag` (`{ _tag, ...fields }`);
  * else its own properties. An optional field without a value is left out. Hot.
  */
@@ -815,7 +816,7 @@ const writeFields = (f: FieldWriters, w: Out, a: unknown, cx: Context, depth: nu
       value = obj[key]
     } else {
       if (!unordered) {
-        if (fewKeysLeft(keys.length - i, own.length - j) && restInOrder(index, obj, own, j, enumerable)) return writeRest(f, w, prefix, obj, own, i, j, cx, depth, first)
+        if (fewKeysLeft(keys.length - i, own.length - j) && restInOrder(index, obj, own, j, enumerable)) return writeRest(f, w, prefix, obj, own, i, j, cx, depth, enumerable, first)
         unordered = true
       }
       value = (enumerable ? isEnumerable.call(obj, key) : Object.hasOwn(obj, key)) ? obj[key] : undefined
@@ -828,7 +829,22 @@ const writeFields = (f: FieldWriters, w: Out, a: unknown, cx: Context, depth: nu
     w.s += prefix[i]!
     writers[i]!(w, value, cx, depth + 1)
   }
+  // Every key taken in order was a field.
+  if (f.closed && j < own.length && hasUnlisted(index, obj, own, j, enumerable)) fail()
   w.s += first ? "{}" : w.close
+}
+
+/**
+ * Whether a key of `own` (`obj`'s own enumerable keys) from `from` on is no
+ * field (`index`: the fields) and has a value: an error in a closed record.
+ * `enumerable`: a variant's record case, whose `_tag` is its tag.
+ */
+export const hasUnlisted = (index: { has(key: string): boolean }, obj: Record<string, unknown>, own: readonly string[], from: number, enumerable: boolean): boolean => {
+  for (let j = from; j < own.length; j++) {
+    const key = own[j]!
+    if (!index.has(key) && !(enumerable && key === "_tag") && obj[key] !== undefined) return true
+  }
+  return false
 }
 
 /**
@@ -838,12 +854,15 @@ const writeFields = (f: FieldWriters, w: Out, a: unknown, cx: Context, depth: nu
  * own property (or no own enumerable one, for a variant's record case),
  * which has no value.
  */
-const writeRest = (f: FieldWriters, w: Out, prefix: readonly string[], obj: Record<string, unknown>, own: readonly string[], i: number, j: number, cx: Context, depth: number, first: boolean): void => {
+const writeRest = (f: FieldWriters, w: Out, prefix: readonly string[], obj: Record<string, unknown>, own: readonly string[], i: number, j: number, cx: Context, depth: number, enumerable: boolean, first: boolean): void => {
   const { keys, writers, optional, index, nextRequired } = f
   for (; j < own.length; j++) {
     const key = own[j]!
     const k = index.get(key)
-    if (k === undefined) continue // not a field: left out
+    if (k === undefined) {
+      if (f.closed && obj[key] !== undefined && !(enumerable && key === "_tag")) fail()
+      continue // not a field: left out
+    }
     // A required field before it has no value: written as `writeFields` writes it (its writer fails).
     for (let r = nextRequired[i]!; r < k; r = nextRequired[r + 1]!) first = writeMissing(f, w, prefix, r, cx, depth, first)
     i = k + 1
@@ -1211,6 +1230,7 @@ export class WriteCompiler {
       index: new Map(keys.map((k, i) => [k, i])),
       nextRequired: nextRequiredOf(optional),
       byOwnKeys: !keys.includes("_tag"),
+      closed: shape.closed,
     }
     for (const [, schema] of shape.entries) f.writers.push(this.write(schema))
     return (w, a, cx, depth, enumerable) => writeFields(f, w, a, cx, depth, enumerable)

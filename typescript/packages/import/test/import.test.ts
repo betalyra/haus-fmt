@@ -216,6 +216,29 @@ console.log(JSON.stringify({ issue: read("Issue", data), case: read("Case", "A "
 `)).toEqual({ issue: ["built ahead", true, true], case: ["built ahead", true, true], injected: "nothing ran" })
   })
 
+  it("a closed record's other fields are refused by the code built ahead (spec §15)", async () => {
+    const schema = "type Root = closed { n: Int32 }"
+    const { root, path } = schemaFile(schema)
+    const b = await backend("plain", none(root), optimizeOf({ optimize: { "src/github.schema.haus": ["Root"] } }, root))
+    const { code } = moduleFor(schema, path, b, builtRuntime)
+    expect(code).toContain("hasUnlisted(")
+    expect(run(code, `const write = (v) => { try { return h.stringify(engine.Root, v, { style: "compact" }) } catch (e) { return [e.code, e.path] } }
+console.log(JSON.stringify([write({ n: 1 }), write({ n: 1, x: 2 }), write({ n: 1, x: undefined }), origin(engine.Root)]))`)).toEqual(["{ n: 1 }", ["unknown-field", ["x"]], "{ n: 1 }", "built ahead"])
+  })
+
+  it("a schema file of more than 1 MiB is file-too-large, at build time (spec §13.3)", async () => {
+    const schema = (bytes: number) => "type Root = Int\n// ".padEnd(bytes, "x")
+    for (const target of ["plain", "effect"] as const) {
+      const fits = schemaFile(schema(2 ** 20))
+      const b = await backend(target, none(fits.root))
+      expect(typesFor("", fits.path, b).text).toContain("Root")
+      expect(moduleFor("", fits.path, b, builtRuntime).code).toContain("Root")
+      const { path } = schemaFile(schema(2 ** 20 + 1))
+      expect(() => typesFor("", path, b)).toThrow(/larger than 1 MiB/)
+      expect(() => moduleFor("", path, b, builtRuntime)).toThrow(/larger than 1 MiB/)
+    }
+  })
+
   it("without the option, a module has no generated code", async () => {
     const { root, path } = schemaFile(GITHUB)
     const { code } = moduleFor(GITHUB, path, await backend("plain", none(root)), builtRuntime)

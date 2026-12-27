@@ -32,8 +32,9 @@ Result.isSuccess(r), Result.isFailure(r)
 
 The shape and the names are Effect 4's, and stay as they are. The failure of
 every fallible function is a `HausError`: `HausSyntaxError` (with
-`HausSchemaFileError` for schema files: `line`, `column`), `HausDecodeError`
-and `HausEncodeError` (a `path`, `$.items[2].price`), `HausPackageError` (the
+``HausSchemaFileError` for schema files: `line`, `column`), `HausDecodeError`
+(a `path`, `$.items[2].price`, and the `line` and `column` of the value when
+it was read from text) and `HausEncodeError` (a `path`), `HausPackageError` (the
 package layer, no place) and `HausConfigError` (a mistake of your
 configuration, without a code).
 
@@ -136,7 +137,8 @@ const fetched = await Sources.read("order.schema.haus", remote)
 The read (spec §13.3) is written once, whatever the file access: relative imports
 stay inside the build's root, each name is spelled as its directory lists it, a
 package's files are `package.haus` and `schema.haus`, sizes are checked, and
-messages show relative paths. One read takes at most 256 schema files, 16 MiB of
+messages show relative paths. A schema has at most 1 MiB, in a file or given as text
+(`file-too-large`). One read takes at most 256 schema files, 16 MiB of
 all its files together, 4096 entries of a folder of packages and 1,048,576 of the
 other directories it lists; it stops there (`too-many-files`). `nodeFiles` adds what only a real file system
 needs: no link followed at the last name, regular files only, the file opened
@@ -148,6 +150,31 @@ A schema's types have handles, which carry their TypeScript types.
 packages export theirs (`@haus-fmt/haus/money`); `Prelude` and `StdTime` have
 the built-in ones; `Type.make<Const<A>>("./app#Order")` makes one by hand.
 
+Without `@haus-fmt/import`, write the types to a file: `Schema.declarations`
+gives a TypeScript module with each type of the schema and its handle.
+
+```ts
+// scripts/order-types.ts: run it when the schema changes
+import { Result, Schema, Sources } from "@haus-fmt/haus"
+import { nodeFiles } from "@haus-fmt/haus/node"
+import { writeFileSync } from "node:fs"
+
+const schema = Result.flatMap(await Sources.read("order.schema.haus", nodeFiles), Schema.compile)
+Result.match(Result.flatMap(schema, (s) => Schema.declarations(s)), {
+  onSuccess: (text) => writeFileSync("order.types.ts", text),
+  onFailure: (e) => { throw e },
+})
+```
+
+```ts
+import { Order } from "./order.types.ts"
+Schema.decode(schema, Order)(text)          // Result<Order, HausError>, no cast
+```
+
+Use `@haus-fmt/import` where its loader fits (Node, tsx, Vite, `tsc` 7.1):
+there is no file to keep in step with the schema. Use the script for any
+other build, an older TypeScript, or types you want to see in the repository.
+
 ```ts
 Schema.decode(schema, Order)(text)          // Result<Order, HausError>; also Schema.decode(schema, Order, text)
 Schema.decodeValue(schema, Order)(value)    // from a parsed Value
@@ -157,6 +184,10 @@ Schema.toJson(schema, Order)(order)         // schema-based JSON (spec §16.3); 
 Schema.decodeStream(schema, Log, response.body!)   // a Result per value as it arrives
 Schema.standard(schema, Order)              // a Standard Schema of the type
 ```
+
+Writing a `closed` record with a field its type doesn't list is
+`unknown-field` at the field, as decoding one is (a property that is
+`undefined` counts as missing); an open record leaves such a field out.
 
 A stream type (`type Log = Stream Entry`) has a `StreamType` handle:
 `Schema.decode(schema, Log)` gives its items, `Schema.stringify(schema, Log)`
@@ -318,6 +349,13 @@ Result.match(parse("Heartbeat\n{ at: 1 }"), {
   //   line: 2, column: 1, expected: "','", found: "'{'", hint: "…", docs: "…#payload-newline" }
 })
 ```
+
+An error of a value has its `path`. Read from text (`Schema.decode`,
+`decodeStream`, `fromJson`), it also has the `line` and `column` where the
+value stands in the whole text (a missing field: its record; a field that a
+closed record doesn't list: its key). They are looked for only after a
+failure, and are not in the message. A value given as a value
+(`Schema.decodeValue`) has none.
 
 ## Modules
 
