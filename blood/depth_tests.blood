@@ -96,7 +96,7 @@ priv fn depth_schema_costs(v: Value, schema_text: str) -> Vec<(str, u64)> fails 
     let text = canonical(v)
     let costs: Vec<(str, u64)> = []
     costs.push(("decode", depth_heap_use { => let _ = decode_value_with(schema, schema.rules, root, v, lim, true)? }?))
-    costs.push(("encode_decoded", depth_heap_use { => let _ = encode_decoded(dec, false, lim)? }?))
+    costs.push(("encode_decoded", depth_heap_use { => let _ = encode_decoded(schema, root, dec, false, lim)? }?))
     costs.push(("check", depth_heap_use { => let _ = check_data_text(schema, root, text, CheckOptions {}, lim) }))
     costs.push(("to_schema_json", depth_heap_use { => let _ = to_schema_json(schema, root, dec, false, lim)? }?))
     costs.push(("stringify_json", depth_heap_use { => let _ = stringify_json(json) }))

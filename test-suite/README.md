@@ -346,7 +346,7 @@ NOT read `node_modules`, which the cases check.
   No case has it yet: Cargo passes packages through build-script metadata,
   which a file tree can't express, and `haus-build` runs the core cases.
 
-There are 107 cases, all `"core"`; 5 of them have `os: "unix"`, and 2
+There are 111 cases, all `"core"`; 7 of them have `os: "unix"`, and 2
 `unmodelled` (below).
 
 **The 1.0 core and the package layer.** The specification freezes its core
@@ -356,7 +356,7 @@ their `mode`, without a field of their own: the 49 cases with
 `mode: Explicit {}` (all `"core"`) give the build no package, so they test
 only what the core defines (relative imports, the root, the files a build
 reads, the import rules, ids, a package's `schema.haus` as the entry file);
-the other 58 give it packages and test the package
+the other 62 give it packages and test the package
 layer as well. A binding that implements the core but finds no packages runs
 the 49 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
 others too. (The `ecosystem` `"core"` is another thing: every implementation

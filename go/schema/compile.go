@@ -218,8 +218,12 @@ func Compile(sources Sources, opts ...Option) (*Schema, error) {
 // with the code import-unavailable, as it has no place among files; the
 // packages it imports are the official ones and those the options give.
 // Its types have the ids of a file schema.schema.haus at the root
-// ([TextSchemaID]: ./schema#Order).
+// ([TextSchemaID]: ./schema#Order). The text is at most 1 MiB, as a file's
+// is (file-too-large).
 func Parse(src []byte, opts ...Option) (*Schema, error) {
+	if len(src) > MaxFile {
+		return nil, newError(haus.CodeFileTooLarge, "the schema has %d bytes, more than 1 MiB", len(src))
+	}
 	return compile(string(src), "", "", newFileCache(""), opts)
 }
 

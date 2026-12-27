@@ -41,7 +41,7 @@ let rule_line (ty : string) (text : string) : string =
       | [ v ] -> (
           let d = Option.get (Packages.find c ("T" ^ ty)) in
           match Decode.decode_value ~cfg:c.config d v with
-          | Ok x -> "ok " ^ Canonical.canonical (Decode.encode x)
+          | Ok x -> "ok " ^ Canonical.canonical (Decode.encode ~cfg:c.config d x)
           | Error e -> Printf.sprintf "err %s %s %s" e.path e.code (one_line e.message))
       | _ -> "err $ - not a single value")
 
@@ -89,7 +89,7 @@ let schema_line suite ty text =
           | exception Error.Haus_error e -> "err $ - " ^ one_line (Error.to_string e)
           | [ v ] -> (
               match Decode.decode_value ~cfg:c.config d v with
-              | Ok x -> "ok " ^ Canonical.canonical (Decode.encode ~reveal_secrets:true x)
+              | Ok x -> "ok " ^ Canonical.canonical (Decode.encode ~cfg:c.config ~reveal_secrets:true d x)
               | Error e -> Printf.sprintf "err %s %s %s" e.path e.code (one_line e.message))
           | _ -> "err $ - not a single value"))
 

@@ -17,7 +17,7 @@
 //! a schema imports explicitly, or take them from Cargo.
 
 use crate::files::{self, FileCache, Kind};
-use crate::packages::{MANIFEST, Manifest};
+use crate::packages::{MANIFEST, Manifest, is_semver};
 use crate::sources::{Folder, Package, PackageText};
 use crate::{Error, Result, quote, shown};
 use haus::ErrorCode;
@@ -176,14 +176,18 @@ impl Explicit {
     }
 
     /// With the package in `dir`. Its manifest is read and checked now: a
-    /// directory without one is `import-not-found`. Two packages with one
+    /// directory without one is `import-not-found`, and one whose
+    /// `package.json` gives another version `package-version`, whether a
+    /// schema imports the package or not. Two packages with one
     /// name are `duplicate-package`, unless they are copies (the same
     /// `package.haus` and `schema.haus`).
     pub fn package(self, dir: impl AsRef<Path>) -> Result<Explicit> {
         let dir = dir.as_ref();
         let real = dir.canonicalize().map_err(|e| Error::at(&files::given(dir), ErrorCode::ImportNotFound, e))?;
+        let mut files = FileCache::new();
         let manifest = Manifest::read(&real)?;
-        self.add(manifest, real, false, &mut FileCache::new())
+        check_version(&manifest, &real, &mut files)?;
+        self.add(manifest, real, false, &mut files)
     }
 
     /// With the packages in `folder`: its subdirectories (or links to
@@ -227,7 +231,7 @@ impl Explicit {
                 Ok((manifest, real)) => match explicit_version(&real, &mut cache).map_err(named)? {
                     // Skipped as one with an invalid manifest is (spec §13.3).
                     Some(version) if version != manifest.version => {
-                        let (says, theirs) = (quote(&manifest.version), quote(&version));
+                        let (says, theirs) = (quote(&manifest.version), shown_version(&version));
                         let reason = format!("its package.haus says version {says}, its package.json {theirs}");
                         self.unreadable.push((place, Error::new(ErrorCode::PackageVersion, reason)));
                     }
@@ -383,6 +387,29 @@ pub(crate) fn explicit_version(dir: &Path, files: &mut FileCache) -> Result<Opti
         Some(Json::String(v)) => Some(v.clone()),
         _ => None,
     })
+}
+
+/// `package-version` if the `package.json` beside the manifest of the package
+/// in `dir` gives another version ([`explicit_version`]).
+pub(crate) fn check_version(manifest: &Manifest, dir: &Path, files: &mut FileCache) -> Result<()> {
+    match explicit_version(dir, files)? {
+        Some(version) if version != manifest.version => {
+            let (name, says) = (quote(&manifest.name), quote(&manifest.version));
+            let (theirs, dir) = (shown_version(&version), files::shown_given(dir));
+            let reason = format!("the package.haus of {name} says version {says}, its package.json {theirs} ({dir})");
+            Err(Error::new(ErrorCode::PackageVersion, reason))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A version of a `package.json`, for a message: text that is no semantic
+/// version is not repeated (spec §9.2).
+fn shown_version(version: &str) -> String {
+    match is_semver(version) {
+        true => quote(version),
+        false => "one that isn't a semantic version".to_owned(),
+    }
 }
 
 /// The member `key` of a JSON object: the last one, as `JSON.parse` keeps.

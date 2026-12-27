@@ -17,7 +17,9 @@ let order = Option.get (Schema.find schema "Order")
 
 let () =
   match Decode.decode_value order value with
-  | Ok decoded -> print_endline (Decoded.to_string decoded)
+  | Ok decoded ->
+      print_endline (Decoded.to_string decoded);
+      print_endline (Layout.write Layout.Compact (Decode.encode order decoded))
   | Error e -> Printf.printf "%s at %s: %s\n" e.code e.path e.message
 ```
 
@@ -88,10 +90,13 @@ canonical form, hashing, `equals` and `compare` take any depth.
   hints and counts the others; a `Decode.Stopped` issue says so. Long keys are
   cut in the paths of issues; the error of `decode_value` has them whole
   (`~cut:false` gives that for texts too).
-- **Encoding.** `Decode.encode` writes a decoded tree back as a value. It
-  checks what it writes as the constructors of `Value` do, but doesn't know the
-  type, so it checks no rules, and can't tell that a plain value in a tree built
-  in code stands where the type has a `Secret`: hold it in one (`Secret`).
+- **Encoding.** `Decode.encode order decoded` writes a decoded tree back as a
+  value of its type. It checks what it writes as the constructors of `Value`
+  do, and then as decoding does, the rules too: a value the type doesn't
+  accept is `cannot-encode` at its place, a field that a closed record doesn't
+  list `unknown-field`, and anything wrong inside a `Secret` `invalid-secret`.
+  A field that an open record doesn't list is left out. A plain value in a tree
+  built in code that stands where the type has a `Secret` is refused as one.
 - **Secrets.** A `Secret` is held in a closure. `Decoded.to_string` and
   `Decoded.pp` show `<redacted>`, at any depth, `encode` refuses it without
   `~reveal_secrets:true`, and comparing, hashing or marshalling a tree with one
@@ -123,7 +128,8 @@ spellings and the file checks of §13.3.
   name found in a folder; a package value replaces none (two of one name with
   other files are `duplicate-package`).
 - Reading stops at the limits of §13.3, `too-many-files`, which `~limits`
-  (`Packages.limits`) can raise: 256 schema files, 16 MiB of all files
+  (`Packages.limits`) can raise, but for the 1 MiB of a schema text, given in
+  code too (`file-too-large`): 256 schema files, 16 MiB of all files
   together (those given as values too), 4096 entries in a folder of packages,
   and 1,048,576 in the other directories a build lists. Directories are read
   one entry at a time.

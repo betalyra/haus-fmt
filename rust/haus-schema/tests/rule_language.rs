@@ -224,7 +224,7 @@ fn deep_text_loads_on_half_a_stack() {
         (rule(&deep("(", "len(s) > 0", ")", 50_000)), Some(Code::RuleTooLarge)),
         (rule(&deep("not ", "len(s) > 0", "", 50_000)), Some(Code::RuleTooLarge)),
         (rule(&format!("s is {}", deep("(", "\"a\"", ")", 50_000))), Some(Code::RuleTooLarge)),
-        (rule(&deep("if len(s) > 0 then ", "len(s) > 0", " else len(s) > 1", 50_000)), Some(Code::RuleTooLarge)),
+        (rule(&deep("if len(s) > 0 then ", "len(s) > 0", " else len(s) > 1", 25_000)), Some(Code::RuleTooLarge)),
         // Chains: too many operations, or none that differs.
         (rule(&chain(20_000)), Some(Code::RuleTooLarge)),
         (rule(&format!("len(s) > 0{}", " and len(s) > 0".repeat(20_000))), Some(Code::RuleTooLarge)),
@@ -248,7 +248,7 @@ fn deep_text_loads_on_half_a_stack() {
 /// a value's case is looked up.
 #[test]
 fn a_check_takes_its_operations() {
-    let conditions = vec!["len(s) > 0 otherwise \"empty\""; 50_000].join(", ");
+    let conditions = vec!["len(s) > 0 otherwise \"empty\""; 25_000].join(", ");
     let cases: Vec<String> = (0..5000).map(|i| format!("C{i} Int32")).collect();
     let clauses: String = (0..5000).rev().map(|i| format!("where C{i}(n): n == {i} otherwise \"C{i}\"\n")).collect();
     let src = format!(

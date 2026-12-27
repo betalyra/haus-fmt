@@ -51,7 +51,7 @@ priv fn run_schema_cases_file(stem: str) -> Vec<str> needs { std.sys.Fs } fails 
                     .Err(e) => failures.push("${stem}[${idx}] Ok(${tname}): decode err ${e.code} at ${e.path}: ${e.message}")
                     .Ok(dec) => {
                         if !secrets_want.is_empty() {
-                            match try encode_decoded(dec, false, lim) {
+                            match try encode_decoded(schema, di, dec, false, lim) {
                                 .Ok(_) => failures.push("${stem}[${idx}] Ok(${tname}): expected cannot-encode without reveal_secrets")
                                 .Err(e) => {
                                     if e.code != "cannot-encode" {
@@ -77,7 +77,7 @@ priv fn run_schema_cases_file(stem: str) -> Vec<str> needs { std.sys.Fs } fails 
                                 failures.push("${stem}[${idx}] Ok(${tname}): secret_paths mismatch")
                             }
                         }
-                        match try encode_decoded(dec, !secrets_want.is_empty(), lim) {
+                        match try encode_decoded(schema, di, dec, !secrets_want.is_empty(), lim) {
                             .Err(e) => failures.push("${stem}[${idx}] Ok(${tname}): encode err ${e.code} at ${e.path}: ${e.message}")
                             .Ok(enc) => {
                                 if !equals(enc, expected) {
@@ -297,7 +297,7 @@ test "conformance: stream/typed.cases.haus" {
                         }
                         let vals: Vec<Value> = []
                         for d in decs {
-                            match try encode_decoded(d, false, lim) {
+                            match try encode_decoded(schema, di, d, false, lim) {
                                 .Ok(v) => vals.push(move v)
                                 .Err(e) => failures.push("typed[${idx}] Ok(${tname}): encode err ${e.code}")
                             }
@@ -314,7 +314,7 @@ test "conformance: stream/typed.cases.haus" {
                         match try decode_value_with(schema, schema.rules, di, vals[0], lim, true) {
                             .Err(e) => failures.push("typed[${idx}] Ok(${tname}): decode err ${e.code}")
                             .Ok(d) => {
-                                match try encode_decoded(d, false, lim) {
+                                match try encode_decoded(schema, di, d, false, lim) {
                                     .Err(e) => failures.push("typed[${idx}] Ok(${tname}): encode err ${e.code}")
                                     .Ok(v) => {
                                         if !equals(v, expected) {
@@ -365,4 +365,117 @@ test "conformance: stream/typed.cases.haus" {
         let summary = std.text.join(failures, "\n")
         assert summary == ""
     }
+}
+
+priv fn sd_encode_types() -> CompiledSchema fails { Error } {
+    check_schema_text(r#"type Base = { id: Int }
+type C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }
+type V = < K closed { a: Int } | O { a: Int } >
+type O = { id: Int }
+type Log = Stream C
+type F = { x: Float64, y?: Float32 }
+type P = closed < P Int >
+  by "test"
+  where P(n): n >= 1 otherwise "not positive"
+  ok P(1)
+  bad P(0)
+type S = { k: Maybe (Secret String), p?: Secret P }
+type M = Map (Secret Int)
+type G a = { x: a }"#)?
+}
+
+priv fn sd_encode_failures(cases: Vec<(str, Decoded, bool, str, str)>) -> str fails { Error } {
+    let schema = sd_encode_types()?
+    let failures: Vec<str> = []
+    for (tname, x, reveal, want, at) in cases {
+        let di = schema.entry_defs.lookup(tname) ?? 0
+        // Schema-based JSON makes the same checks first.
+        let json = match try to_schema_json(schema, di, x, reveal, Limits.default()) {
+            .Ok(_) => "ok"
+            .Err(e) => "${e.code} at ${e.path}"
+        }
+        match try encode_decoded(schema, di, x, reveal, Limits.default()) {
+            .Ok(v) => {
+                if want != "ok" || canonical(v) != at || json != "ok" {
+                    failures.push("${tname}: wrote ${canonical(v)}, JSON ${json}; want ${want} ${at}")
+                }
+            }
+            .Err(e) => {
+                if e.code != want || e.path != at || json != "${want} at ${at}" || std.text.contains(e.message, "hunter2") {
+                    failures.push("${tname}: ${e.code} at ${e.path} (${e.message}), JSON ${json}; want ${want} at ${at}")
+                }
+            }
+        }
+    }
+    std.text.join(failures, "\n")
+}
+
+priv fn sd_rec(key: str, value: Decoded) -> Decoded {
+    .Rec([DecodedField { key: key.clone(), value: value.clone() }])
+}
+
+priv fn sd_case(tag: str, arg: Decoded) -> Decoded {
+    .Case { tag: tag.clone(), args: [arg.clone()], record_case: false }
+}
+
+test "encoding: a field that a closed record doesn't list is refused, of an open one left out" {
+    assert sd_encode_failures([
+        ("C", .Any(parse("{ id: 1, extra: 2 }")?), true, "unknown-field", "$.extra"),
+        ("C", .Any(parse("{ id: 1, inner: { a: 1, extra: 2 } }")?), true, "unknown-field", "$.inner.extra"),
+        ("V", .Any(parse("K { a: 1, extra: 2 }")?), true, "unknown-field", "$.extra"),
+        ("C", .Any(parse("{ id: 1, k: { a: 1, hunter2: 2 } }")?), true, "invalid-secret", "$.k"),
+        ("Log", .Any(parse("{ id: 1, extra: 2 }")?), true, "unknown-field", "$.extra"),
+        ("V", .Any(parse("O { a: 1, extra: 2 }")?), true, "ok", "O{a:1}"),
+        ("O", .Any(parse("{ id: 1, extra: 2 }")?), false, "ok", "{id:1}"),
+    ])? == ""
+}
+
+test "encoding: a value the type or its rule doesn't accept is cannot-encode" {
+    assert sd_encode_failures([
+        ("O", sd_rec("id", .Str("1")), true, "cannot-encode", "$.id"),
+        ("O", .Arr([]), true, "cannot-encode", "$"),
+        ("O", .Rec([]), true, "cannot-encode", "$"),
+        ("V", .Case { tag: "K", args: [], record_case: false }, true, "cannot-encode", "$"),
+        ("P", sd_case("P", .Int("0")), true, "cannot-encode", "$"),
+        ("G", sd_rec("x", .Int("1")), true, "wrong-arity", "$"),
+        ("P", sd_case("P", .Int("1")), true, "ok", "P(1)"),
+        ("F", .Rec([
+            DecodedField { key: "x", value: .Dec("0.10") },
+            DecodedField { key: "y", value: .Dec("2097152.25") },
+        ]), true, "ok", "{x:0.1,y:2097152.2}"),
+        ("O", sd_rec("id", .Int("-0")), true, "ok", "{id:0}"),
+    ])? == ""
+}
+
+test "encoding: a secret, held in a Secret or not, is refused or written, never shown" {
+    let plain = Decoded.Str("hunter2")
+    let hidden = Decoded.Secret(Box.new(Decoded.Str("hunter2")))
+    let bad = Decoded.Dec("hunter2")
+    assert sd_encode_failures([
+        ("S", sd_rec("k", sd_case("Some", hidden)), true, "ok", "{k:Some(\"hunter2\")}"),
+        ("S", sd_rec("k", sd_case("Some", plain)), true, "ok", "{k:Some(\"hunter2\")}"),
+        ("S", sd_rec("k", sd_case("Some", hidden)), false, "cannot-encode", "$.k[0]"),
+        ("S", sd_rec("k", sd_case("Some", plain)), false, "cannot-encode", "$.k[0]"),
+        ("O", sd_rec("id", hidden), false, "cannot-encode", "$.id"),
+        ("M", .Map([DecodedField { key: "a", value: bad.clone() }]), false, "cannot-encode", "$.a"),
+        ("M", .Map([DecodedField { key: "a", value: bad.clone() }]), true, "invalid-secret", "$.a"),
+        ("M", .Map([DecodedField { key: "a", value: sd_rec("hunter2", bad) }]), true, "invalid-secret", "$.a"),
+        ("S", sd_rec("k", plain), true, "cannot-encode", "$.k"),
+        ("S", sd_rec("k", bad), true, "invalid-number", "$.k"),
+        ("S", sd_rec("k", sd_rec("hunter2", bad)), true, "invalid-number", "$.k"),
+        ("S", .Rec([
+            DecodedField { key: "k", value: .Case { tag: "None", args: [], record_case: false } },
+            DecodedField { key: "p", value: sd_case("P", .Int("0")) },
+        ]), true, "invalid-secret", "$.p"),
+    ])? == ""
+}
+
+test "encoding: the text limit is that of the value written" {
+    let schema = check_schema_text("type T = Array String")?
+    let x = Decoded.Arr([.Str("\u{1}\u{1}"), .Str("ab")])
+    let size = canonical(encode_decoded(schema, 0, x, false, Limits.default())?).len()
+    let exact = try encode_decoded(schema, 0, x, false, Limits { max_text_length: size + 2 })
+    assert exact is .Ok(_)
+    let less = try encode_decoded(schema, 0, x, false, Limits { max_text_length: size + 1 })
+    assert less is .Err(DecodeError { code: "text-too-long", path: "$", .. })
 }

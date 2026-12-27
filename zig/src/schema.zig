@@ -659,8 +659,8 @@ pub const Build = struct {
 
     /// Reads a file: its syntax, with nothing checked that goes beyond it.
     pub fn read(b: *Build, text: []const u8, options: LoadOptions) Error!*Schema {
-        // Places in a schema, and the numbers of its parts, are of 32 bits.
-        if (text.len > max_text) return noPlace(options.diagnostic, .@"file-too-large", "a schema of more than 4 GiB, the largest this binding reads");
+        // So places in a schema, and the numbers of its parts, fit 32 bits.
+        if (text.len > max_text) return noPlace(options.diagnostic, .@"file-too-large", "a schema of more than 1 MiB");
         if (!std.unicode.utf8ValidateSlice(text)) return noPlace(options.diagnostic, .@"invalid-utf8", "invalid UTF-8");
         const a = b.arena();
         const s = try a.create(Schema);
@@ -1070,7 +1070,7 @@ pub const Reader = struct {
                 }
                 r.p.pos = open;
                 r.p.depth = 0;
-                args = try r.p.payload();
+                args = try r.p.arguments();
             } else {
                 const save = r.p.pos;
                 try r.ws();
@@ -1495,8 +1495,9 @@ pub const Reader = struct {
     }
 };
 
-/// The bytes of the largest schema text `load` reads.
-pub const max_text = std.math.maxInt(u32);
+/// The bytes of the largest schema text, given in code or in a file (spec
+/// §13.3): a longer one is `file-too-large`.
+pub const max_text = 1024 * 1024;
 
 /// Reads and checks a schema of one file, which can import the standard
 /// modules only (`packages.build` finds files and packages). Fails with
@@ -1532,12 +1533,21 @@ test "the standard modules: std/time's types built in, std/uuid's a definition w
     try std.testing.expectEqual(Code.@"invalid-spread", d.code);
 }
 
-test "a schema text of 4 GiB is refused before it is read" {
-    if (@bitSizeOf(usize) < 64) return error.SkipZigTest;
-    // Only its first byte is there.
-    const start: [*]const u8 = "x";
+test "a schema text of 1 MiB loads, and a longer one is refused before it is read" {
+    const gpa = std.testing.allocator;
+    const text = try gpa.alloc(u8, max_text + 1);
+    defer gpa.free(text);
+    @memset(text, 'x');
+    const def = "type A = Int //";
+    @memcpy(text[0..def.len], def);
+    const s = try load(gpa, text[0..max_text], .{});
+    s.deinit();
     var d: Diagnostic = .{};
-    try std.testing.expectError(error.Haus, load(std.testing.allocator, start[0 .. max_text + 1], .{ .diagnostic = &d }));
+    try std.testing.expectError(error.Haus, load(gpa, text, .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"file-too-large", d.code);
+    // Only its first byte is there: nothing of it is read.
+    const start: [*]const u8 = "x";
+    try std.testing.expectError(error.Haus, load(gpa, start[0 .. 1 << 31], .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"file-too-large", d.code);
 }
 

@@ -524,10 +524,7 @@ struct SchemaFileTests {
         try root.file("last.schema.haus", Self.padded("type L = Int", SchemaFileLimits.maxFile + 1))
         #expect(thrown(HausError.self) { try Self.compile(root.path + "/a.schema.haus") }?.code == .fileTooLarge)
 
-        // A text, and packages given as values.
-        let whole = Self.padded("type A = Int", SchemaFileLimits.maxTexts)
-        #expect(throws: Never.self) { try HausSchema(parsing: whole) }
-        #expect(thrown(HausError.self) { try HausSchema(parsing: whole + "x") }?.code == .tooManyFiles)
+        // Packages given as values.
         let packages = try (0...n).map {
             try HausPackage(manifest: Self.manifest($0), schema: Self.padded("type T = Int", SchemaFileLimits.maxFile))
         }

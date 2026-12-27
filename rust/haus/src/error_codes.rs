@@ -176,7 +176,7 @@ pub enum ErrorCode {
     PackageWrapper,
     /// `codec-unreachable`: A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4). Reported at (informative): The place of the codec's type in the schema, or in the value (§15).
     CodecUnreachable,
-    /// `file-too-large`: A schema file is larger than the tool allows (1 MiB by default). It is not read. Reported at (informative): The import that reaches the file.
+    /// `file-too-large`: A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read. Reported at (informative): The import that reaches the file; none for a text given in code.
     FileTooLarge,
     /// `too-many-files`: A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together. Reported at (informative): The import that reaches one file or byte too many, or the folder.
     TooManyFiles,
@@ -188,7 +188,7 @@ pub enum ErrorCode {
     OutOfRange,
     /// `missing-field`: A record lacks a field the type requires. Only fields with `?` may be missing; `None` is not missing. Reported at: The record, not the field.
     MissingField,
-    /// `unknown-field`: A field a closed record doesn't list. Open records ignore such fields (see `unlisted-field`). Reported at: The field: `$.extra`.
+    /// `unknown-field`: A field a closed record doesn't list, in data or in a value to write. Open records ignore such fields (see `unlisted-field`). Reported at: The field: `$.extra`.
     UnknownField,
     /// `unknown-tag`: A tag a closed variant doesn't list. Open variants read it as an unknown value (see `unlisted-tag`). Reported at: The variant.
     UnknownTag,

@@ -1175,6 +1175,9 @@ error in this order:
    - a number of the rule language over 1000 characters: `number-too-long`
      (§3.2);
    - nesting beyond 128 levels: `rule-too-large` (§7.6);
+   - the arguments of an attribute (core §14), which are values read as data:
+     a mistake in them has the code of data, such as `null-literal`,
+     `duplicate-key`, `invalid-number` or `nesting-too-deep`;
    - what is wrong with the file or its types as text, with the codes of core
      §14: `invalid-utf8` (before anything else), `version-directive`,
      `type-too-deep`.

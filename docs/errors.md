@@ -1027,9 +1027,9 @@ For example: a codec for ./app#Rec, the payload of the record case Box (TypeScri
 
 ## file-too-large
 
-*Imports.* A schema file is larger than the tool allows (1 MiB by default). It is not read.
+*Imports.* A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read.
 
-**Reported at:** The import that reaches the file. *(Informative, §8.)*
+**Reported at:** The import that reaches the file; none for a text given in code. *(Informative, §8.)*
 
 For example: an imported common.schema.haus of 3 MiB.
 
@@ -1111,7 +1111,7 @@ type Root = { id: Int, name: String }
 
 ## unknown-field
 
-*Decoding and encoding.* A field a closed record doesn't list. Open records ignore such fields (see `unlisted-field`).
+*Decoding and encoding.* A field a closed record doesn't list, in data or in a value to write. Open records ignore such fields (see `unlisted-field`).
 
 **Reported at:** The field: `$.extra`.
 

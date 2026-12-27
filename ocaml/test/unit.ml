@@ -251,8 +251,9 @@ let () =
   let rec endless = Decode.Int "1" :: endless in
   ok "printing ends for a tree that holds itself"
     (String.ends_with ~suffix:"…" (Decoded.to_string forever) && String.ends_with ~suffix:"…" (Decoded.to_string (Decode.Arr endless)));
-  let encode_error ?(reveal_secrets = true) x =
-    match Decode.encode ~reveal_secrets x with _ -> ("ok", "", "") | exception Decode.Failed e -> (e.code, e.path, e.message)
+  let any = Option.get (Schema.find (Schema.check_text "type T = Any") "T") in
+  let encode_error ?(reveal_secrets = true) ?(d = any) x =
+    match Decode.encode ~reveal_secrets d x with _ -> ("ok", "", "") | exception Decode.Failed e -> (e.code, e.path, e.message)
   in
   let code_and_path (c, p, _) = (c, p) in
   ok "encoding ends for a tree that holds itself"
@@ -274,6 +275,78 @@ let () =
     && code_and_path (encode_error (Decode.Int "1.5")) = ("cannot-encode", "$"));
   ok "a secret isn't written without reveal_secrets"
     (code_and_path (encode_error ~reveal_secrets:false (Decode.Arr [ secret (Decode.Int "1") ])) = ("cannot-encode", "$[0]"));
+
+  (* encoding checks a tree against the type (spec §15, "Encoding") *)
+  let sc =
+    Schema.check_text
+      {|type Base = { id: Int }
+type C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }
+type V = < K closed { a: Int } | O { a: Int } >
+type O = { id: Int }
+type Log = Stream C
+type F = { x: Float64, y?: Float32 }
+type P = closed < P Int >
+  by "test"
+  where P(n): n >= 1 otherwise "not positive"
+  ok P(1)
+  bad P(0)
+type S = { k: Maybe (Secret String), n?: Int, p?: Secret P }
+type M = Map (Secret Int)
+type G a = { x: a }|}
+  in
+  let encoded ?reveal_secrets ?path name x =
+    match Decode.encode ?reveal_secrets ?path (Option.get (Schema.find sc name)) x with
+    | v -> ("ok", Canonical.canonical v, "")
+    | exception Decode.Failed e -> (e.code, e.path, e.message)
+  in
+  let text s = Decode.Any (Parser.parse s) in
+  let hides (_, _, m) =
+    let rec at i = i + 7 > String.length m || (String.sub m i 7 <> "hunter2" && at (i + 1)) in
+    at 0
+  in
+  let wrong ?(reveal_secrets = true) name x code path =
+    let e = encoded ~reveal_secrets name x in
+    let c, p, m = e in
+    ok (Printf.sprintf "encode %s: %s at %s, got %s at %s: %s" name code path c p m) ((c, p) = (code, path) && hides e)
+  in
+  let written name x want =
+    let c, v, _ = encoded ~reveal_secrets:true name x in
+    ok (Printf.sprintf "encode %s: %s, got %s %s" name want c v) (c = "ok" && v = want)
+  in
+  wrong "C" (text "{ id: 1, extra: 2 }") "unknown-field" "$.extra";
+  wrong "C" (Decode.Rec [ ("id", n_tree); ("extra", n_tree) ]) "unknown-field" "$.extra";
+  wrong "C" (text "{ id: 1, inner: { a: 1, extra: 2 } }") "unknown-field" "$.inner.extra";
+  wrong "V" (text "K { a: 1, extra: 2 }") "unknown-field" "$.extra";
+  wrong "C" (text "{ id: 1, k: { a: 1, hunter2: 2 } }") "invalid-secret" "$.k";
+  written "V" (text "O { a: 1, extra: 2 }") "O{a:1}";
+  written "O" (Decode.Rec [ ("id", n_tree); ("extra", n_tree) ]) "{id:1}";
+  ok "encode: an item of a stream, at its index"
+    (match encoded ~path:[ Decode.I 3 ] "Log" (text "{ id: 1, extra: 2 }") with "unknown-field", "$[3].extra", _ -> true | _ -> false);
+  wrong "O" (Decode.Rec [ ("id", Decode.Str "1") ]) "cannot-encode" "$.id";
+  wrong "O" (Decode.Arr []) "cannot-encode" "$";
+  wrong "O" (Decode.Rec []) "cannot-encode" "$";
+  wrong "V" (Decode.Case ("K", [], false)) "cannot-encode" "$";
+  wrong "P" (Decode.Case ("P", [ Decode.Int "0" ], false)) "cannot-encode" "$";
+  wrong "G" (Decode.Rec [ ("x", n_tree) ]) "wrong-arity" "$";
+  written "P" (Decode.Case ("P", [ n_tree ], false)) "P(1)";
+  written "F" (Decode.Rec [ ("x", Decode.Dec "0.10"); ("y", Decode.Dec "2097152.25") ]) "{x:0.1,y:2097152.2}";
+  written "O" (Decode.Rec [ ("id", Decode.Int "-0") ]) "{id:0}";
+  (* a secret, held in a Secret or not, and what may be one *)
+  let hunter2 = Decode.Str "hunter2" in
+  let some x = Decode.Case ("Some", [ x ], false) in
+  let k x = Decode.Rec [ ("k", x) ] in
+  written "S" (k (some (secret hunter2))) {|{k:Some("hunter2")}|};
+  written "S" (k (some hunter2)) {|{k:Some("hunter2")}|};
+  wrong ~reveal_secrets:false "S" (k (some (secret hunter2))) "cannot-encode" "$.k[0]";
+  wrong ~reveal_secrets:false "S" (k (some hunter2)) "cannot-encode" "$.k[0]";
+  wrong ~reveal_secrets:false "M" (Decode.Map [ ("a", Decode.Dec "hunter2") ]) "cannot-encode" "$.a";
+  wrong ~reveal_secrets:false "O" (Decode.Rec [ ("id", secret n_tree) ]) "cannot-encode" "$.id";
+  wrong "M" (Decode.Map [ ("a", Decode.Dec "hunter2") ]) "invalid-secret" "$.a";
+  wrong "M" (Decode.Map [ ("a", Decode.Rec [ ("hunter2", Decode.Dec "x") ]) ]) "invalid-secret" "$.a";
+  wrong "S" (k hunter2) "cannot-encode" "$.k";
+  wrong "S" (k (Decode.Dec "hunter2")) "invalid-number" "$.k";
+  wrong "S" (k (Decode.Rec [ ("hunter2", Decode.Dec "x") ])) "invalid-number" "$.k";
+  wrong "S" (Decode.Rec [ ("k", Decode.Case ("None", [], false)); ("p", Decode.Case ("P", [ Decode.Int "0" ], false)) ]) "invalid-secret" "$.p";
 
   (* canonical, hash, equals and compare at any depth *)
   let rec unsafe_nest k v = if k = 0 then v else unsafe_nest (k - 1) (Value.Unsafe.array [ v ]) in
@@ -441,14 +514,14 @@ let () =
   | Ok _ -> ok "decode: a tag in a message is quoted" false);
   let rec ddag k v = if k = 0 then v else ddag (k - 1) (Decode.Arr [ v; v ]) in
   ok "encode: a decoded tree that shares parts is measured as it is written"
-    (match Decode.encode ~limits:(Limits.make ~max_text_length:1000 ()) (ddag 60 (Decode.Int "1")) with
+    (match Decode.encode ~limits:(Limits.make ~max_text_length:1000 ()) any (ddag 60 (Decode.Int "1")) with
     | _ -> false
     | exception Decode.Failed e -> e.code = "text-too-long" && e.path = "$");
-  let length_limit n x = match Decode.encode ~limits:(Limits.make ~max_text_length:n ()) x with _ -> true | exception Decode.Failed _ -> false in
+  let length_limit n x = match Decode.encode ~limits:(Limits.make ~max_text_length:n ()) any x with _ -> true | exception Decode.Failed _ -> false in
   ok "encode: exactly the text limit is written"
     (List.for_all
        (fun x ->
-         let exact = Value.length (Decode.encode x) + 2 in
+         let exact = Value.length (Decode.encode any x) + 2 in
          length_limit exact x && not (length_limit (exact - 1) x))
        [
          Decode.Arr [ n_tree; n_tree ]; Decode.Rec [ ("a b", n_tree); ("c", n_tree) ]; Decode.Rec []; Decode.Arr [];
@@ -618,12 +691,21 @@ let () =
     && code (build ~limits:{ default_limits with texts = 17 * mib } "sum/b.schema.haus") = "import-not-found");
   write "sum/last.schema.haus" (String.make (mib + 1) ' ');
   ok "a file over its own limit too is file-too-large" (code (build "sum/a.schema.haus") = "file-too-large");
+  let text bytes = "type A = Int //" ^ String.make (bytes - 15) 'x' in
+  let built text = code (fun () -> Packages.compile (Text text)) in
+  ok "a text given in code of 1 MiB loads" (built (text mib) = "ok" && code (fun () -> Schema.check_text (text mib)) = "ok");
+  ok "a byte more is file-too-large, whatever the limits"
+    (built (text (mib + 1)) = "file-too-large"
+    && built (text ((16 * mib) + 1)) = "file-too-large"
+    && code (fun () -> Schema.check_text (text (mib + 1))) = "file-too-large"
+    && code (fun () -> Packages.make ~manifest:"{ name: \"@a/b\", version: \"1.0.0\" }" ~schema:(text (mib + 1)) ()) = "file-too-large"
+    && code (fun () -> Packages.compile ~limits:{ default_limits with schema_file = 2 * mib } (Text (text (mib + 1)))) = "file-too-large");
   (* the temporary directory stays: not its 16 MiB *)
   for i = 0 to 14 do write (Printf.sprintf "sum/f%d.schema.haus" i) "" done;
-  let whole = padded "type Root = Int" (16 * mib) in
-  ok "a schema text counts"
-    (code (fun () -> Packages.compile (Text whole)) = "ok" && code (fun () -> Packages.compile (Text (whole ^ "x"))) = "too-many-files");
   let values = List.init 16 (fun i -> Packages.make ~manifest:(manifest i) ~schema:(padded "type T = Int" mib) ()) in
+  let room = List.fold_left (fun n (p : Packages.pkg) -> n - String.length p.manifest) mib (List.tl values) in
+  let beside size = code (fun () -> Packages.compile ~given:{ no_packages with direct = List.tl values } (Text (padded "type Root = Int" size))) in
+  ok "a schema text counts" (beside room = "ok" && beside (room + 1) = "too-many-files");
   let given direct = code (fun () -> Packages.compile ~given:{ no_packages with direct } (Text "type Root = Int")) in
   ok "package values count, each once"
     (given (List.tl values @ List.tl values) = "ok" && given values = "too-many-files");

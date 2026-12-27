@@ -159,7 +159,7 @@ struct LoadCostTests {
     /// Many records that spread the last name of a long chain of aliases: the
     /// chain is followed once, not for each spread.
     @Test(.timeLimit(.minutes(1))) func manySpreadsOfALongAliasChain() {
-        let n = 20_000
+        let n = 15_000
         let aliases = "type A0 = { a: Int }\n" + (1...n).map { "type A\($0) = A\($0 - 1)\n" }.joined()
         let spreads = (0..<n).map { "type R\($0) = { ...A\(n), b: Int }\n" }.joined()
         #expect(Self.code(aliases + spreads) == nil)

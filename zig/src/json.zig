@@ -921,9 +921,8 @@ pub fn toJson(gpa: Allocator, def: *const Def, d: Decoded, options: WriteJsonOpt
     // A value a type's rule rejects is not written (packages.md §6:
     // `cannot-encode`, at the type's place); nor a secret, unless told to
     // reveal it, nor a value built in code at a secret's place.
-    _ = try decode_mod.encode(arena_state.allocator(), def, d, .{ .diagnostic = options.diagnostic, .reveal_secrets = options.reveal_secrets });
     // Host values of codecs (§13.4) are written as their codec encodes them.
-    const plain = try decode_mod.lower(arena_state.allocator(), d, options.diagnostic);
+    const plain = try decode_mod.encodeDecoded(arena_state.allocator(), def, d, .{ .diagnostic = options.diagnostic, .reveal_secrets = options.reveal_secrets });
     try w.write(if (def.stream) def.body else &def.node, plain, &Path.root);
     return out.toOwnedSlice(gpa);
 }

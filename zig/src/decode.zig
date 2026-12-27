@@ -810,6 +810,8 @@ fn CtxOf(comptime all_mode: bool) type {
         /// The places in their types of the fields of the records being
         /// decoded, an outer record's before an inner one's.
         slots: std.ArrayList(u32) = .empty,
+        /// Whether an open record had a field its type doesn't list.
+        dropped: bool = false,
 
         fn collecting(c: *const Self) bool {
             return all_mode and c.secret_depth == 0;
@@ -1185,6 +1187,7 @@ fn CtxOf(comptime all_mode: bool) type {
                     try c.goOn(e);
                     failed = true;
                 } else {
+                    c.dropped = true;
                     try c.hint(.@"unlisted-field", &p);
                 }
             }
@@ -1357,11 +1360,10 @@ pub fn decode(arena: Allocator, def: *const Def, val: Value, options: DecodeOpti
 }
 
 /// `decode` of a value already known to be within the depth limit, which
-/// is at most the supported depth. Without `keep`, the value is only checked:
-/// the result's parts may be missing.
-fn decodeWithin(arena: Allocator, def: *const Def, val: Value, options: DecodeOptions, keep: bool) Error!Decoded {
+/// is at most the supported depth.
+fn decodeWithin(arena: Allocator, def: *const Def, val: Value, options: DecodeOptions) Error!Decoded {
     std.debug.assert(options.limits.max_depth <= v.Limits.supported_depth);
-    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .refuse_secrets = options.refuse_secrets, .keep = keep or options.codecs != null };
+    var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .refuse_secrets = options.refuse_secrets };
     const base = options.base orelse &Path.root;
     return c.decode(whole(def), val, base);
 }
@@ -1714,7 +1716,8 @@ pub const EncodeOptions = struct {
 /// Encodes a decoded result with the definition `def` (spec §15): the
 /// value it is written as, checked to be one the type accepts and within
 /// the limits (§9 item 8). A result the type doesn't accept (one built in
-/// code) is `cannot-encode` at its place; inside a `Secret`,
+/// code) is `cannot-encode` at its place, but for a field that a closed
+/// record doesn't list, `unknown-field` as in decoding; inside a `Secret`,
 /// `invalid-secret`. A `Secret` is refused (`cannot-encode` at the
 /// secret) unless `options.reveal_secrets` is set.
 pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOptions) Error!Value {
@@ -1723,24 +1726,48 @@ pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOpti
     var inner: Diagnostic = .{};
     // A value at a `Secret`'s place that isn't held in one (built in code)
     // is refused there too.
-    const decode_options: DecodeOptions = .{ .diagnostic = &inner, .limits = options.limits, .codecs = options.codecs, .refuse_secrets = !options.reveal_secrets };
-    // `checkWritable` has checked the depth limit as `decode` does: it
-    // needn't walk the value for it again.
-    _ = decodeWithin(arena, def, val, decode_options, false) catch |e| switch (e) {
-        error.Haus => {
-            if (options.diagnostic) |dg| {
-                if (inner.code == .@"invalid-secret") {
-                    dg.set(.@"invalid-secret", "the value of this Secret can't be written for its type (the value is not shown)", .{});
-                } else {
-                    dg.set(.@"cannot-encode", "the value can't be written with this type: {s}", .{inner.message()});
-                }
-                if (inner.long_path) |p| dg.keepPath(p) else dg.setPath(inner.path());
-            }
-            return error.Haus;
-        },
-        else => return e,
-    };
-    return val;
+    return accepted(arena, whole(def), val, options, &inner, &Path.root) catch |e| refused(e, options.diagnostic, &inner);
+}
+
+/// What `encode` writes, as decoding it gives it: every part as its type has
+/// it, and no host values. For a writer that goes by the type (schema-based JSON).
+pub fn encodeDecoded(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOptions) Error!Decoded {
+    const val = try valueToWrite(arena, whole(def), d, options, &Path.root, null);
+    var inner: Diagnostic = .{};
+    var c: Ctx = .{ .arena = arena, .diag = &inner, .hints = null, .refuse_secrets = !options.reveal_secrets };
+    return c.decode(whole(def), val, &Path.root) catch |e| refused(e, options.diagnostic, &inner);
+}
+
+/// The error of encoding a value that decoding refuses with `inner`.
+fn refused(e: Error, diagnostic: ?*Diagnostic, inner: *Diagnostic) Error {
+    if (e != error.Haus) return e;
+    if (diagnostic) |dg| {
+        if (inner.code == .@"invalid-secret") {
+            dg.set(.@"invalid-secret", "the value of this Secret can't be written for its type (the value is not shown)", .{});
+        } else {
+            dg.set(encodeCode(inner.code), "the value can't be written with this type: {s}", .{inner.message()});
+        }
+        if (inner.long_path) |p| dg.keepPath(p) else dg.setPath(inner.path());
+    }
+    return e;
+}
+
+/// `val`, a value to write, as the type `t` accepts it: without the fields
+/// that an open record doesn't list (spec §15, "Encoding"), which only a value
+/// built in code has. `valueToWrite` has checked the depth limit as `decode`
+/// does: it needn't walk the value for it again.
+fn accepted(arena: Allocator, t: *const Type, val: Value, options: EncodeOptions, diagnostic: ?*Diagnostic, path: *const Path) Error!Value {
+    var c: Ctx = .{ .arena = arena, .diag = diagnostic, .hints = null, .codecs = options.codecs, .refuse_secrets = !options.reveal_secrets, .keep = options.codecs != null };
+    _ = try c.decode(t, val, path);
+    if (!c.dropped) return val;
+    var listed: Ctx = .{ .arena = arena, .diag = diagnostic, .hints = null };
+    return valueToWrite(arena, t, try listed.decode(t, val, path), .{ .diagnostic = diagnostic, .limits = options.limits, .reveal_secrets = true }, path, null);
+}
+
+/// The code of encoding a value that decoding refuses with `code`, outside a
+/// `Secret` (spec §15, "Encoding").
+pub fn encodeCode(code: Code) Code {
+    return if (code == .@"unknown-field") code else .@"cannot-encode";
 }
 
 /// Whether decoding a value of `def` can run a type's rule: `def` or
@@ -1889,7 +1916,7 @@ pub fn decodeText(gpa: Allocator, arena: Allocator, def: *const Def, text: []con
     }
     // The parser has checked the depth limit (at most the supported depth,
     // or it would have failed), counting levels as `decode` does.
-    return decodeWithin(arena, def, values[0], .{ .diagnostic = options.diagnostic, .hints = options.hints, .limits = options.limits, .codecs = options.codecs }, true);
+    return decodeWithin(arena, def, values[0], .{ .diagnostic = options.diagnostic, .hints = options.hints, .limits = options.limits, .codecs = options.codecs });
 }
 
 /// Encodes what `decodeText` gave: an array of the items' values for a
@@ -1900,11 +1927,11 @@ pub fn encodeText(arena: Allocator, def: *const Def, d: Decoded, options: Encode
     const out = try arena.alloc(Value, d.array.len);
     for (d.array, 0..) |x, i| {
         const p = Path.root.index(i);
-        out[i] = try valueToWrite(arena, item, x, options, &p, i);
-        _ = decodeType(arena, item, out[i], .{ .diagnostic = options.diagnostic, .limits = options.limits, .codecs = options.codecs, .base = &p, .refuse_secrets = !options.reveal_secrets }) catch |e| switch (e) {
+        const val = try valueToWrite(arena, item, x, options, &p, i);
+        out[i] = accepted(arena, item, val, options, options.diagnostic, &p) catch |e| switch (e) {
             error.Haus => {
                 if (options.diagnostic) |dg| if (dg.code != .@"invalid-secret") {
-                    dg.code = .@"cannot-encode";
+                    dg.code = encodeCode(dg.code);
                 };
                 return e;
             },
@@ -2389,4 +2416,54 @@ test "float spelling" {
     try t.expectEqualStrings("2097152.2", formatFloat(f32, 2097152.25, &buf));
     try t.expectEqualStrings("0.1", formatFloat(f32, 0.1, &buf));
     try t.expectEqualStrings("3.4028235e38", formatFloat(f32, 3.4028235e38, &buf));
+}
+
+test "a field that a closed record doesn't list is not written, as it is not read" {
+    const t = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s = try schema_mod.load(a,
+        \\type Base = { id: Int }
+        \\type C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }
+        \\type V = < K closed { a: Int } | O { a: Int } >
+        \\type O = { id: Int }
+        \\type Log = Stream C
+    , .{});
+    const root = @import("root.zig");
+    for ([_]struct { []const u8, []const u8, ?Code, []const u8 }{
+        .{ "C", "{ id: 1, extra: 2 }", .@"unknown-field", "$.extra" },
+        .{ "C", "{ id: 1, inner: { a: 1, extra: 2 } }", .@"unknown-field", "$.inner.extra" },
+        .{ "V", "K { a: 1, extra: 2 }", .@"unknown-field", "$.extra" },
+        .{ "C", "{ id: 1, k: { a: 1, hunter2: 2 } }", .@"invalid-secret", "$.k" },
+        .{ "V", "O { a: 1, extra: 2 }", null, "" },
+        .{ "O", "{ id: 1, extra: 2 }", null, "" },
+    }) |c| {
+        const def = s.get(c[0]).?;
+        const value: Decoded = .{ .any = (try root.parseInto(a, t.allocator, c[1], .{}))[0] };
+        var diag: Diagnostic = .{};
+        if (c[2]) |code| {
+            try t.expectError(error.Haus, encode(a, def, value, .{ .diagnostic = &diag, .reveal_secrets = true }));
+            try t.expectEqual(code, diag.code);
+            try t.expectEqualStrings(c[3], diag.path());
+            try t.expect(std.mem.indexOf(u8, diag.message(), "hunter2") == null);
+            try t.expectError(error.Haus, @import("json.zig").toJson(t.allocator, def, value, .{ .diagnostic = &diag, .reveal_secrets = true }));
+            try t.expectEqual(code, diag.code);
+            try t.expectEqualStrings(c[3], diag.path());
+        } else {
+            // An open record leaves it out.
+            const written = try @import("canonical.zig").canonical(a, try encode(a, def, value, .{ .diagnostic = &diag }), .{});
+            try t.expectEqualStrings(if (c[0][0] == 'V') "O{a:1}" else "{id:1}", written);
+            const j = try @import("json.zig").toJson(a, def, value, .{ .diagnostic = &diag });
+            try t.expect(std.mem.indexOf(u8, j, "extra") == null);
+        }
+    }
+    const open: Decoded = .{ .any = (try root.parseInto(a, t.allocator, "{ id: 1, extra: 2 }", .{}))[0] };
+    const items = try encodeText(a, (try schema_mod.load(a, "type O = { id: Int }\ntype L = Stream O", .{})).get("L").?, .{ .array = &.{open} }, .{});
+    try t.expectEqual(1, items.array[0].record.len);
+    const extra: Decoded = .{ .any = (try root.parseInto(a, t.allocator, "{ id: 1, extra: 2 }", .{}))[0] };
+    var diag: Diagnostic = .{};
+    try t.expectError(error.Haus, encodeText(a, s.get("Log").?, .{ .array = &.{extra} }, .{ .diagnostic = &diag }));
+    try t.expectEqual(Code.@"unknown-field", diag.code);
+    try t.expectEqualStrings("$[0].extra", diag.path());
 }

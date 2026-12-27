@@ -85,7 +85,7 @@ let attribute st : attr =
     let _ = P.ws st in
     if at st ')' then fail_pos ap "attribute-arguments" "empty parentheses after an attribute";
     if P.eof st then Error.raise_at "unclosed-bracket" l c "a bracket that is never closed";
-    let items = P.Values.entries st 1 ')' l c in
+    let items = P.Values.entries st 0 ')' l c in
     { aname = name; apos = ap; args = Some items }
   end
   else { aname = name; apos = ap; args = None }
@@ -422,7 +422,17 @@ let check_names (defs : def list) (tops : Rule_ast.top list) =
       items
   end
 
+(* The bytes of the largest schema text, given in code or in a file (§13.3). *)
+let max_text = 1024 * 1024
+
+let check_size text =
+  if String.length text > max_text then
+    raise
+      (Error.Haus_error
+         { code = "file-too-large"; message = Printf.sprintf "the schema has %d bytes, more than 1 MiB" (String.length text); place = Error.Nowhere })
+
 let parse (text : string) : file =
+  check_size text;
   P.check_utf8 text;
   let st = P.make Limits.default text in
   P.start st;

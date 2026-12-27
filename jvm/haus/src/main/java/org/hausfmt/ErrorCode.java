@@ -173,7 +173,7 @@ public enum ErrorCode {
   PACKAGE_WRAPPER("package-wrapper", ErrorCategory.IMPORTS, "Fix the file so that its package manager can read it."),
   /** {@code codec-unreachable}: A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4). Reported at (informative): The place of the codec's type in the schema, or in the value (§15). */
   CODEC_UNREACHABLE("codec-unreachable", ErrorCategory.IMPORTS, "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs."),
-  /** {@code file-too-large}: A schema file is larger than the tool allows (1 MiB by default). It is not read. Reported at (informative): The import that reaches the file. */
+  /** {@code file-too-large}: A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read. Reported at (informative): The import that reaches the file; none for a text given in code. */
   FILE_TOO_LARGE("file-too-large", ErrorCategory.IMPORTS, "Split the schema into several files, or raise the limit if you trust the file."),
   /** {@code too-many-files}: A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together. Reported at (informative): The import that reaches one file or byte too many, or the folder. */
   TOO_MANY_FILES("too-many-files", ErrorCategory.IMPORTS, "Import fewer or smaller files, or raise the limit if you trust them."),
@@ -185,7 +185,7 @@ public enum ErrorCode {
   OUT_OF_RANGE("out-of-range", ErrorCategory.DECODING, "Write a value within the range, or use a larger type (`Int`, `Float64`, `Decimal`)."),
   /** {@code missing-field}: A record lacks a field the type requires. Only fields with `?` may be missing; `None` is not missing. Reported at: The record, not the field. */
   MISSING_FIELD("missing-field", ErrorCategory.DECODING, "Add the field, or mark it optional in the schema with `?` after its name."),
-  /** {@code unknown-field}: A field a closed record doesn't list. Open records ignore such fields (see `unlisted-field`). Reported at: The field: `$.extra`. */
+  /** {@code unknown-field}: A field a closed record doesn't list, in data or in a value to write. Open records ignore such fields (see `unlisted-field`). Reported at: The field: `$.extra`. */
   UNKNOWN_FIELD("unknown-field", ErrorCategory.DECODING, "Remove the field, fix its spelling, or add it to the schema."),
   /** {@code unknown-tag}: A tag a closed variant doesn't list. Open variants read it as an unknown value (see `unlisted-tag`). Reported at: The variant. */
   UNKNOWN_TAG("unknown-tag", ErrorCategory.DECODING, "Use one of the variant's tags, fix the spelling, or add the tag to the schema."),

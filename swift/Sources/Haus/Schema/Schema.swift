@@ -137,6 +137,10 @@ public struct HausSchema: Sendable {
 
     /// Loads the files of `sources`, their types and their rules.
     private static func load(_ sources: HausSources, _ options: Options) throws(HausError) -> SchemaLoader {
+        // The size of a file's text is checked when it is read; text given in code has the same limit (spec §13.3).
+        guard sources.text.count <= SchemaFileLimits.maxFile else {
+            throw HausError(.fileTooLarge, "the schema has \(sources.text.count) bytes, more than 1 MiB")
+        }
         // A package's schema.haus as the entry file is that package, one of the
         // compile's (spec §13.3, packages.identity.entry-package): a package
         // given with its name and other files is a second one, `duplicate-package`.

@@ -1089,9 +1089,14 @@ priv fn to_schema_json_rec(
     let rtid = schema.resolve(tid)
     match schema.types[rtid].shape {
         .Secret(inner) => {
+            let at = path.len()
             match try to_schema_json_rec(schema, inner, v, mut path) {
                 .Ok(j) => move j
-                .Err(_) => fail err_at_path("invalid-secret", path.view_of(), "invalid secret value")
+                .Err(_) => {
+                    // The steps inside the secret say nothing of it.
+                    path.truncate(at)
+                    fail err_at_path("invalid-secret", path.view_of(), "invalid secret value")
+                }
             }
         }
         .Builtin(bk) => {
@@ -1168,8 +1173,9 @@ priv fn to_schema_json_rec(
                     let jv = to_schema_json_rec(schema, ftid, f.value, mut path)?
                     path.truncate(path.len() - 1)
                     ms.push(JsonMember { key: f.key.clone(), value: move jv })
-                } else {
-                    fail err_at_path("unknown-field", path.view_of(), "field ${quote_text(f.key)} is not in record")
+                } else if rec.closed {
+                    path.push(.Key(f.key.clone()))
+                    fail err_at_path("unknown-field", path.view_of(), "a field the closed record doesn't list: ${quote_text(f.key)}")
                 }
             }
             .Obj(move ms)
@@ -1253,9 +1259,6 @@ priv fn to_schema_json_rec(
                     let next: u64 = 0
                     let ms: Vec<JsonMember> = [JsonMember { key: "_tag", value: .Str(tag.clone()) }]
                     for f in fs {
-                        if f.key == "_tag" || f.key == "_args" {
-                            fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${f.key}")
-                        }
                         if find_record_field(rec, f.key, next) is .Some(fi) {
                             next = fi + 1
                             let ftid = rec.fields[fi].ty
@@ -1263,8 +1266,9 @@ priv fn to_schema_json_rec(
                             let jv = to_schema_json_rec(schema, ftid, f.value, mut path)?
                             path.truncate(path.len() - 1)
                             ms.push(JsonMember { key: f.key.clone(), value: move jv })
-                        } else {
-                            fail err_at_path("unknown-field", path.view_of(), "field ${quote_text(f.key)} is not in record")
+                        } else if rec.closed {
+                            path.push(.Key(f.key.clone()))
+                            fail err_at_path("unknown-field", path.view_of(), "a field the closed record doesn't list: ${quote_text(f.key)}")
                         }
                     }
                     .Obj(move ms)
@@ -1316,7 +1320,7 @@ pub fn to_schema_json(
         .Ok(t) => t
         .Err(e) => fail move e
     }
-    let v = encode_decoded(dec, reveal_secrets, lim)?
+    let v = encode_decoded(schema, def_idx, dec, reveal_secrets, lim)?
     let path: Vec<PathStep> = []
     to_schema_json_rec(schema, tid, v, mut path)?
 }

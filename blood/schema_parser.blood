@@ -175,7 +175,7 @@ priv fn sp_attribute(mut c: Cursor, data: [u8]) -> SchemaAttr fails { Error } {
         if cursor_eof(c) {
             fail Error.at("unclosed-bracket", ol, oc, "a bracket that is never closed")
         }
-        let items = parse_entries(mut c, data, 1, ')', ol, oc, .None)?
+        let items = parse_entries(mut c, data, 0, ')', ol, oc, .None)?
         SchemaAttr { name: move name, pos: ap, args: .Some(move items) }
     } else {
         SchemaAttr { name: move name, pos: ap, args: .None }
@@ -694,8 +694,20 @@ priv fn check_rule_names(defs: [SchemaDef], tops: [RuleTop]) fails { Error } {
     }
 }
 
-/// Parse a `.schema.haus` file from raw UTF-8 bytes (spec §14, grammar.ebnf).
+/// The bytes of the largest schema text, given in code or in a file (spec §13.3).
+pub const MAX_SCHEMA_TEXT: u64 = 1048576
+
+/// `file-too-large` for a schema text of more than 1 MiB.
+pub fn check_schema_size(bytes: u64) fails { Error } {
+    if bytes > MAX_SCHEMA_TEXT {
+        fail Error.nowhere("file-too-large", "the schema has ${bytes} bytes, more than 1 MiB")
+    }
+}
+
+/// Parse a `.schema.haus` file from raw UTF-8 bytes (spec §14, grammar.ebnf),
+/// at most 1 MiB of them (`file-too-large`).
 pub fn parse_schema_bytes(data: [u8]) -> SchemaFile fails { Error } {
+    check_schema_size(data.len())?
     if utf8_first_invalid(data) is .Some(i) {
         let (l, col) = utf8_position(data, i)
         fail Error.at("invalid-utf8", l, col, "the input is not valid UTF-8")

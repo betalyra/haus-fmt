@@ -346,9 +346,9 @@ extension HausError {
         ///
         /// Reported at (informative): The place of the codec's type in the schema, or in the value (§15).
         case codecUnreachable = "codec-unreachable"
-        /// `file-too-large`: A schema file is larger than the tool allows (1 MiB by default). It is not read.
+        /// `file-too-large`: A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read.
         ///
-        /// Reported at (informative): The import that reaches the file.
+        /// Reported at (informative): The import that reaches the file; none for a text given in code.
         case fileTooLarge = "file-too-large"
         /// `too-many-files`: A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together.
         ///
@@ -370,7 +370,7 @@ extension HausError {
         ///
         /// Reported at: The record, not the field.
         case missingField = "missing-field"
-        /// `unknown-field`: A field a closed record doesn't list. Open records ignore such fields (see `unlisted-field`).
+        /// `unknown-field`: A field a closed record doesn't list, in data or in a value to write. Open records ignore such fields (see `unlisted-field`).
         ///
         /// Reported at: The field: `$.extra`.
         case unknownField = "unknown-field"

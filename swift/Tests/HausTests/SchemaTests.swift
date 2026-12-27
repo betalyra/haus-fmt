@@ -504,4 +504,49 @@ struct SchemaTests {
         let error = thrown(HausError.self) { try type.fromJSONLines("{\"id\":\"1\"}\n{\"id\":2}\n") }
         #expect(error?.path == "$[1].id")
     }
+
+    /// Writing a field that a closed record doesn't list is an error, as reading it is (spec §15, "Encoding").
+    @Test func anUnlistedFieldIsNotWritten() throws {
+        let schema = try HausSchema(
+            parsing: """
+                type Base = { id: Int }
+                type C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }
+                type V = < K closed { a: Int } | O { a: Int } >
+                type O = { id: Int }
+                """)
+        let cases: [(String, String, HausError.Code, String)] = [
+            ("C", "{ id: 1, extra: 2 }", .unknownField, "$.extra"),
+            ("C", "{ id: 1, inner: { a: 1, extra: 2 } }", .unknownField, "$.inner.extra"),
+            ("V", "K { a: 1, extra: 2 }", .unknownField, "$.extra"),
+            ("C", "{ id: 1, k: { a: 1, hunter2: 2 } }", .invalidSecret, "$.k"),
+        ]
+        for (name, text, code, path) in cases {
+            let type = try schema.type(name)
+            let value = try parse(text)
+            let encoded = thrown(HausError.self) { try type.encode(value, revealSecrets: true) }
+            let written = thrown(HausError.self) { try type.toJSON(value, revealSecrets: true) }
+            for error in [encoded, written] {
+                #expect(error?.code == code && error?.path == path, "\(text): \(String(describing: error))")
+                #expect(error?.message.contains("hunter2") == false)
+            }
+        }
+        #expect(try schema.type("O").encode(parse("{ id: 1, extra: 2 }")) == parse("{ id: 1 }"))
+        #expect(try schema.type("V").encode(parse("O { a: 1, extra: 2 }")) == parse("O { a: 1 }"))
+
+        struct Extra: Encodable { var id = 1, extra = 2 }
+        let error = thrown(HausError.self) { try schema.type("C").encode(Extra()) }
+        #expect(error?.code == .unknownField && error?.path == "$.extra", "\(String(describing: error))")
+    }
+
+    /// A schema's text given in code has the limit of a file (spec §13.3).
+    @Test func aTextHasAtMost1MiB() throws {
+        let text = "type A = Int //"
+        let fits = text + String(repeating: "x", count: SchemaFileLimits.maxFile - text.utf8.count)
+        _ = try HausSchema(parsing: fits)
+        _ = try HausSchema(bytes: Array(fits.utf8))
+        let over = fits + "x"
+        let ofText = thrown(HausError.self) { try HausSchema(parsing: over) }
+        let ofBytes = thrown(HausError.self) { try HausSchema(bytes: Array(over.utf8)) }
+        #expect(ofText?.code == .fileTooLarge && ofBytes?.code == .fileTooLarge)
+    }
 }

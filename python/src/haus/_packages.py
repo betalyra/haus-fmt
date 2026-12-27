@@ -19,7 +19,6 @@ from ._resolve import (
     EXTENSION,
     MANIFEST,
     MAX_MANIFEST_SIZE,
-    MAX_SCHEMA_SIZE,
     MAX_TOTAL_SIZE,
     PACKAGE_SCHEMA,
     FileResolver,
@@ -33,7 +32,16 @@ from ._resolve import (
     too_many_files,
     total_too_large,
 )
-from ._schema_file import MAX_FILES, HausSchemaFileError, ModuleError, ResolvedModule, declarations, escape, quote
+from ._schema_file import (
+    MAX_FILES,
+    HausSchemaFileError,
+    ModuleError,
+    ResolvedModule,
+    check_size,
+    declarations,
+    escape,
+    quote,
+)
 
 Origin = Literal["value", "directory", "folder", "official"]
 """Where a package value came from: plain data, a directory or file tree given, a folder, or built in."""
@@ -84,8 +92,7 @@ class Package:
         with the field `rules` of packages.md 0.2 (§4)."""
         if len(manifest.encode("utf-8", "surrogatepass")) > MAX_MANIFEST_SIZE:
             raise _error("package-manifest", f"the manifest is larger than {MAX_MANIFEST_SIZE // 1024} KiB")
-        if len(schema.encode("utf-8", "surrogatepass")) > MAX_SCHEMA_SIZE:
-            raise _error("file-too-large", f"the schema is larger than {MAX_SCHEMA_SIZE // 1024} KiB")
+        check_size(schema)
         try:
             m = parse_manifest(manifest.encode("utf-8", "surrogatepass"), "the manifest given")
             where = f"the package value {quote(m.name)}"
@@ -175,8 +182,12 @@ class Sources:
         (`"common.schema.haus"`, `"lib/address.schema.haus"`), from the entry file's directory, which is the
         build's root: an import above it is `import-outside-root`. Without `files`, the schema imports no files:
         a relative import is `import-unavailable`. The entry's id is `./schema` (its types are `./schema#Order`,
-        spec §13.3); a file's is `./` and its path without `.schema.haus` (`./lib/address`)."""
+        spec §13.3); a file's is `./` and its path without `.schema.haus` (`./lib/address`). Each text is at most
+        1 MiB (`file-too-large`)."""
         texts = dict(files or {})
+        check_size(schema)
+        for name, text in texts.items():
+            check_size(text, escape(name))
         read_already: dict[str, ResolvedModule] = {}
 
         def read(module: str, from_key: str | None) -> ResolvedModule:

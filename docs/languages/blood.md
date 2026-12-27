@@ -36,7 +36,7 @@ let digest = haus.hash(point) // 64-char lowercase SHA-256 hex
 ## Schemas, rules, JSON and packages
 
 - **Schemas & rules:** `haus.check_schema_bytes` compiles `.schema.haus` files (including `std/time`, `std/uuid`, spec §14 `LoadCost` accounting, and the full rule language with ambiguity/degeneracy and per-character step proofs).
-- **Decoding & checking:** `haus.decode_value_with` decodes into `Decoded` trees; `haus.encode_decoded` encodes back (enforcing `Secret` redaction unless `reveal_secrets: true`); `haus.check_data_text` reports all errors and hints at once (or stops at the first with `CheckOptions { first: true, .. }`).
+- **Decoding & checking:** `haus.decode_value_with` decodes into `Decoded` trees; `haus.encode_decoded(schema, type, decoded, reveal_secrets, limits)` encodes back with the type, and refuses what decoding would: a value or a rule that doesn't fit is `cannot-encode`, a field a closed record doesn't list `unknown-field`, and a `Secret` is written only with `reveal_secrets`; `haus.check_data_text` reports all errors and hints at once (or stops at the first with `CheckOptions { first: true, .. }`).
 - **JSON (§16):** `haus.import_json_bytes` (§16.1), `haus.to_haus_json` / `haus.from_haus_json_bytes` / `haus.from_haus_json_lines` (§16.2 + JSON Lines), and `haus.to_schema_json` / `haus.from_schema_json_bytes` (§16.3).
 - **Packages:** `haus.compile_from_mem` and `haus.compile_text_with_packages` resolve multi-file imports, explicit packages, folders, and the built-in official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`).
 

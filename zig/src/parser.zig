@@ -635,9 +635,18 @@ pub const Parser = struct {
         return .{ .tag = tag };
     }
 
-    pub fn payload(p: *Parser) Error![]const Value {
+    fn payload(p: *Parser) Error![]const Value {
+        try p.enter(p.pos);
+        const args = try p.arguments();
+        p.depth -= 1;
+        return args;
+    }
+
+    /// Values in parentheses, which are no level of nesting themselves: a
+    /// payload counts its own, and an attribute's arguments are values of
+    /// their own (spec §14).
+    pub fn arguments(p: *Parser) Error![]const Value {
         const open = p.pos;
-        try p.enter(open);
         p.pos += 1;
         const base = p.values.items.len;
         defer p.values.shrinkRetainingCapacity(base);
@@ -659,7 +668,6 @@ pub const Parser = struct {
             } else return p.afterValue(')', open);
         }
         p.pos += 1;
-        p.depth -= 1;
         return p.arena.dupe(Value, p.values.items[base..]);
     }
 

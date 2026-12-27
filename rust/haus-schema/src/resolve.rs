@@ -209,7 +209,12 @@ impl Schema {
 
     /// A schema, with `options`: the packages it imports found by
     /// `options.packages`, its files next to `options.path`.
+    ///
+    /// A text of more than 1 MiB is `file-too-large`, as a file is (spec §13.3).
     pub fn parse_with(text: &str, options: &Options) -> Result<Schema> {
+        if let Some(reason) = syntax::too_large(text) {
+            return Err(Error::new(Code::FileTooLarge, reason));
+        }
         let mut files = FileCache::new();
         files.count_given(Path::new(TEXT_SCHEMA_ID), text.len())?;
         Loader::new(options, files).run(text)

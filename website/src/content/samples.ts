@@ -283,7 +283,7 @@ let thread = haus.decode_value_with(schema, schema.rules, root, raw, haus.Limits
 // likes   → Decoded.Int(str)        exact digits, no size limit
 // replies → Decoded.Arr(Vec<Decoded>)
 
-let out = haus.encode_decoded(thread, false, haus.Limits.default())?
+let out = haus.encode_decoded(schema, root, thread, false, haus.Limits.default())?
 std.sys.Stdio.println(haus.stringify(out, .Compact)?)?
 `;
 

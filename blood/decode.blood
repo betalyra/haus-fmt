@@ -76,6 +76,8 @@ pub enum CheckIssue {
 priv const MAX_CHECK_ERRORS: u64 = 200
 priv const MAX_CHECK_HINTS: u64 = 200
 
+priv const SECRET_REFUSED: str = "a Secret is written only with reveal_secrets (the value isn't shown)"
+
 priv const STEPS_PER_VALUE: u64 = 101
 priv const STEPS_PER_CHAR: u64 = 65
 priv const STEPS_ONCE: u64 = 1024
@@ -188,6 +190,11 @@ priv struct DecodeCtx {
     hiding: bool
     hidden_failed: bool
     stopped: bool
+    /// Whether the value is to be written, not one that was read.
+    encoding: bool
+    refuse_secrets: bool
+    /// When encoding: what was decoded is written as another value.
+    differs: bool
     /// Steps taken for the value being decoded, and the most it may take.
     steps: u64
     most: u64
@@ -205,6 +212,9 @@ priv fn DecodeCtx.new(first: bool, hints_on: bool, check_rules: bool, cut: bool)
         hiding: false
         hidden_failed: false
         stopped: false
+        encoding: false
+        refuse_secrets: false
+        differs: false
         steps: 0
         most: 0
     }
@@ -308,6 +318,10 @@ priv fn decode_ty(
     match ty.shape {
         .Named(iid) => decode_named(mut ctx, schema, rules, iid, v, mut path)
         .Secret(inner_tid) => {
+            if ctx.refuse_secrets {
+                ctx.report_error("cannot-encode", path.view_of(), SECRET_REFUSED, .None)
+                return .None
+            }
             ctx.count_steps(path.view_of(), 1)
             let outer_hiding = ctx.hiding
             let outer_failed = ctx.hidden_failed
@@ -406,6 +420,7 @@ priv fn decode_ty(
                             ctx.report_error("unknown-field", path.view_of(), "a field the closed record doesn't list: ${quote_text(f.key)}", .None)
                             ok = false
                         } else {
+                            ctx.differs = true
                             ctx.report_hint("unlisted-field", path.view_of())
                         }
                         path.truncate(path.len() - 1)
@@ -562,7 +577,12 @@ priv fn decode_builtin(
                 ctx.report_error("not-an-integer", path.view_of(), "expected a whole number for ${ik.name}, found ${quote_text(n)}", .None)
                 return .None
             }
-            let norm = if n == "-0" { "0" } else { n.clone() }
+            let norm = if n == "-0" {
+                ctx.differs = true
+                "0"
+            } else {
+                n.clone()
+            }
             let below = match ik.lo {
                 .Some(lo) => compare_int_str(norm, lo) == Ordering.Less
                 .None => false
@@ -592,6 +612,9 @@ priv fn decode_builtin(
                             ctx.report_error("out-of-range", path.view_of(), "${quote_text(n)} is too large for float", .None)
                             return .None
                         }
+                        if ctx.encoding && format_float(fv, true) != n {
+                            ctx.differs = true
+                        }
                         .Some(.Float { value: fv, is32: true })
                     } else {
                         let parsed: Option<f64> = try std.num.parse_f64(n)
@@ -602,6 +625,9 @@ priv fn decode_builtin(
                         if !is_finite_f64(fv) {
                             ctx.report_error("out-of-range", path.view_of(), "${quote_text(n)} is too large for float", .None)
                             return .None
+                        }
+                        if ctx.encoding && format_float(fv, false) != n {
+                            ctx.differs = true
                         }
                         .Some(.Float { value: fv, is32: false })
                     }
@@ -681,15 +707,17 @@ pub fn decode_value_with(
     }
     match decoded {
         .Some(d) => move d
-        .None => {
-            for iss in ctx.issues {
-                if iss is .Err(e) {
-                    fail e.clone()
-                }
-            }
-            fail DecodeError { code: "type-mismatch", path: "$", message: "not decoded", detail: .None }
+        .None => fail first_decode_error(ctx)
+    }
+}
+
+priv fn first_decode_error(ctx: DecodeCtx) -> DecodeError {
+    for iss in ctx.issues {
+        if iss is .Err(e) {
+            return e.clone()
         }
     }
+    DecodeError { code: "type-mismatch", path: "$", message: "not decoded", detail: .None }
 }
 
 // ── Float formatting (spec §15) ──
@@ -823,6 +851,17 @@ priv fn is_plain_number(s: str, lim: Limits) -> bool {
     lim.max_depth <= MAX_SUPPORTED_DEPTH && n > 0 && n <= lim.max_number_length && n <= lim.max_text_length && plain_number_end(data, 0, n) == n
 }
 
+/// The normalized literal of a number built in code.
+priv fn encode_number(s: str, lim: Limits, path: [PathStep]) -> str fails { DecodeError } {
+    if is_plain_number(s, lim) {
+        return s.clone()
+    }
+    match try normalize_number(s, lim) {
+        .Ok(n) => move n
+        .Err(e) => fail DecodeError { code: e.code.clone(), path: format_path(path, false), message: e.message.clone(), detail: .None }
+    }
+}
+
 priv fn encode_rec(
     x: Decoded,
     reveal_secrets: bool,
@@ -837,38 +876,29 @@ priv fn encode_rec(
         .Hosted { inner, .. } => encode_rec(inner.view(), reveal_secrets, lim, depth + 1, mut path)?
         .Secret(inner) => {
             if !reveal_secrets {
-                fail DecodeError { code: "cannot-encode", path: format_path(path.view_of(), false), message: "a Secret is written only with reveal_secrets (the value isn't shown)", detail: .None }
+                fail DecodeError { code: "cannot-encode", path: format_path(path.view_of(), false), message: SECRET_REFUSED, detail: .None }
             }
+            let at = path.len()
             match try encode_rec(inner.view(), reveal_secrets, lim, depth + 1, mut path) {
                 .Ok(v) => move v
                 .Err(e) => {
                     if e.code == "text-too-long" || e.code == "nesting-too-deep" {
                         fail move e
                     }
+                    // The steps inside the secret say nothing of it.
+                    path.truncate(at)
                     fail DecodeError { code: "invalid-secret", path: format_path(path.view_of(), false), message: "the value of a Secret can't be written (it isn't shown)", detail: .None }
                 }
             }
         }
         .Int(s) => {
-            if is_plain_number(s, lim) && is_whole_number(s) {
-                return .Number(s.clone())
+            let n = encode_number(s, lim, path.view_of())?
+            if !is_whole_number(n) {
+                fail DecodeError { code: "cannot-encode", path: format_path(path.view_of(), false), message: "not a whole number: ${quote_text(s)}", detail: .None }
             }
-            match try parse_bytes_with(s, lim) {
-                .Ok(.Number(n)) if is_whole_number(n) => .Number(move n)
-                .Err(e) => fail DecodeError { code: e.code.clone(), path: format_path(path.view_of(), false), message: e.message.clone(), detail: .None }
-                _ => fail DecodeError { code: "cannot-encode", path: format_path(path.view_of(), false), message: "not a whole number: ${quote_text(s)}", detail: .None }
-            }
+            .Number(move n)
         }
-        .Dec(s) => {
-            if is_plain_number(s, lim) {
-                return .Number(s.clone())
-            }
-            match try parse_bytes_with(s, lim) {
-                .Ok(.Number(n)) => .Number(move n)
-                .Err(e) => fail DecodeError { code: e.code.clone(), path: format_path(path.view_of(), false), message: e.message.clone(), detail: .None }
-                _ => fail DecodeError { code: "cannot-encode", path: format_path(path.view_of(), false), message: "not a number: ${quote_text(s)}", detail: .None }
-            }
-        }
+        .Dec(s) => .Number(encode_number(s, lim, path.view_of())?)
         .Float { value, is32 } => {
             let text = format_float(value, is32)
             if is_finite_f64(value) {
@@ -942,14 +972,143 @@ priv fn encode_rec(
     }
 }
 
-/// Encode a `Decoded` value back to a `Value` (spec §15).
-pub fn encode_decoded(x: Decoded, reveal_secrets: bool, lim: Limits) -> Value fails { DecodeError } {
+/// What the error of a tree that can't be written may say of the part at its
+/// place. The value of a `Secret` may stand there without being held in one,
+/// or a wrong value where the type holds a secret: then the error is at the
+/// place after that many steps, and shows nothing of the value (spec §15,
+/// "Secrets").
+@derive(Copy, Eq)
+priv enum Shown {
+    All
+    Kind(u64)
+    Nothing(u64)
+}
+
+/// Follow `path` from its step `n` on, where `x` stands for a value of `tid`.
+priv fn shown_at(schema: CompiledSchema, tid: u64, x: Decoded, path: [PathStep], n: u64) -> Shown {
+    if x is .Hosted { inner, .. } {
+        return shown_at(schema, tid, inner.view(), path, n)
+    }
+    let ty = schema.types[schema.resolve(tid)]
+    if ty.shape is .Secret(_) {
+        return .Nothing(n)
+    }
+    if n < path.len() {
+        match (ty.shape, x, path[n]) {
+            (.Array(elem), .Arr(xs), .Idx(i)) => return shown_at(schema, elem, xs[i], path, n + 1)
+            (.Map(val), .Map(fs) | .Rec(fs), .Key(k)) => {
+                if decoded_field(fs.view_of(), k) is .Some(i) {
+                    return shown_at(schema, val, fs[i].value, path, n + 1)
+                }
+            }
+            (.Record(rec), .Map(fs) | .Rec(fs), .Key(k)) => {
+                if find_record_field(rec, k, 0) is .Some(fi) && decoded_field(fs.view_of(), k) is .Some(i) {
+                    return shown_at(schema, rec.fields[fi].ty, fs[i].value, path, n + 1)
+                }
+            }
+            (.Variant(var), .Case { tag, args, .. }, step) => {
+                if find_variant_case(var, tag) is .Some(ci) {
+                    match (var.cases[ci].payload, step) {
+                        (.Fields(rec_tid), .Key(_)) if args.len() == 1 => return shown_at(schema, rec_tid, args[0], path, n)
+                        (.Args(tids), .Idx(i)) if i < tids.len() => return shown_at(schema, tids[i], args[i], path, n + 1)
+                        _ => ()
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    if ty.secret_inside { .Kind(n) } else { .All }
+}
+
+priv fn decoded_field(fs: [DecodedField], key: str) -> Option<u64> {
+    for i in 0..fs.len() {
+        if fs[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The value a tree of the type `tid` is written as, not yet checked against it.
+priv fn written_value(schema: CompiledSchema, tid: u64, x: Decoded, reveal_secrets: bool, lim: Limits) -> Value fails { DecodeError } {
     let path: Vec<PathStep> = []
-    let v = encode_rec(x, reveal_secrets, lim, 0, mut path)?
-    if v.depth() > lim.max_depth {
+    match try encode_rec(x, reveal_secrets, lim, 0, mut path) {
+        .Ok(v) => move v
+        .Err(e) => {
+            if e.code == "text-too-long" || e.code == "nesting-too-deep" {
+                fail move e
+            }
+            let (n, code, message) = match shown_at(schema, tid, x, path.view_of(), 0) {
+                .All => fail move e
+                .Kind(n) => (n, e.code.clone(), "the value can't be written (it isn't shown)")
+                .Nothing(n) if reveal_secrets => (n, "invalid-secret", "the value of a Secret can't be written (it isn't shown)")
+                .Nothing(n) => (n, "cannot-encode", SECRET_REFUSED)
+            }
+            path.truncate(n)
+            fail DecodeError { code: move code, path: format_path(path.view_of(), false), message: move message, detail: .None }
+        }
+    }
+}
+
+/// The error of a value that decoding refuses, as an encoder gives it.
+priv fn as_encoded(move e: DecodeError) -> DecodeError {
+    if e.code == "cannot-encode" {
+        return move e
+    }
+    if e.code == "invalid-secret" {
+        e.message = "the value of a Secret can't be written with its type (it isn't shown)"
+        return move e
+    }
+    if e.code != "unknown-field" {
+        e.code = "cannot-encode"
+    }
+    e.message = "the value can't be written with this type: ${e.message}"
+    move e
+}
+
+/// Encode a decoded tree with the type `def_idx` (an item's type, for a
+/// stream): the value it is written as, which the type and its rules accept
+/// (spec §15, "Encoding"). A `Secret` is refused unless `reveal_secrets`.
+///
+/// The tree is written, and the value decoded, so that encoding checks what
+/// decoding does, in its order. What decoding drops or spells in another way
+/// (a field an open record doesn't list, a float) is only in a tree built in
+/// code: then the value is what the decoded one is written as.
+pub fn encode_decoded(
+    schema: CompiledSchema,
+    def_idx: u64,
+    x: Decoded,
+    reveal_secrets: bool,
+    lim: Limits,
+) -> Value fails { DecodeError } {
+    let tid = match item_tid_of_def(schema, def_idx) {
+        .Ok(t) => t
+        .Err(e) => fail move e
+    }
+    let v = written_value(schema, tid, x, reveal_secrets, lim)?
+    let ctx = DecodeCtx.new(true, false, true, false)
+    ctx.encoding = true
+    ctx.refuse_secrets = !reveal_secrets
+    let depth = ctx.begin(v)
+    // A character allows 65 steps and is written as 8 at most, a value 101 and
+    // has at most 6 around it: only a value near the limit is measured.
+    if ctx.most / 8 > lim.max_text_length && v.canonical_len() + 2 > lim.max_text_length {
+        fail DecodeError { code: "text-too-long", path: "$", message: "written out, the value would be longer than ${lim.max_text_length} characters", detail: .None }
+    }
+    if depth > lim.max_depth {
         fail DecodeError { code: "nesting-too-deep", path: "$", message: "the value would be nested deeper than ${lim.max_depth} levels", detail: .None }
     }
-    move v
+    let path: Vec<PathStep> = []
+    let def = schema.defs[def_idx]
+    let decoded = match def.own_inst {
+        .Some(iid) if !def.is_stream => decode_named(mut ctx, schema, schema.rules, iid, v, mut path)
+        _ => decode_ty(mut ctx, schema, schema.rules, tid, v, mut path)
+    }
+    match decoded {
+        .Some(d) => if ctx.differs { written_value(schema, tid, d, true, lim)? } else { move v }
+        .None => fail as_encoded(first_decode_error(ctx))
+    }
 }
 
 // ── Secret path discovery (spec §15) ──

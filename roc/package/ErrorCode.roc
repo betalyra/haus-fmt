@@ -357,7 +357,7 @@ ErrorCode := [].{
 	codec_unreachable : Str
 	codec_unreachable = "codec-unreachable"
 
-	## `file-too-large` (imports): A schema file is larger than the tool allows (1 MiB by default). It is not read. Reported at (informative): The import that reaches the file.
+	## `file-too-large` (imports): A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read. Reported at (informative): The import that reaches the file; none for a text given in code.
 	file_too_large : Str
 	file_too_large = "file-too-large"
 
@@ -381,7 +381,7 @@ ErrorCode := [].{
 	missing_field : Str
 	missing_field = "missing-field"
 
-	## `unknown-field` (decoding): A field a closed record doesn't list. Open records ignore such fields (see `unlisted-field`). Reported at: The field: `$.extra`.
+	## `unknown-field` (decoding): A field a closed record doesn't list, in data or in a value to write. Open records ignore such fields (see `unlisted-field`). Reported at: The field: `$.extra`.
 	unknown_field : Str
 	unknown_field = "unknown-field"
 

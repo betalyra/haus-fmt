@@ -1718,7 +1718,9 @@ class _Record(_Node):
         if self.closed and len(out) < len(given):
             for k in given:
                 if k not in self.numbers:
-                    at.fail("unexpected field (the record is closed)", k)
+                    # A key that is no string is no field.
+                    code: ErrorCode = "unknown-field" if isinstance(k, str) else "cannot-encode"
+                    at.fail(f"unexpected field '{_short(str(k))}' (the record is closed)", k, code=code)
         at.leave(x)
         return out
 

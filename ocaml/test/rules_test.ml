@@ -164,6 +164,12 @@ let decode_paths () =
     | Ok _ -> false);
   ok "a codec runs after the rule: an accepted value does"
     (Result.is_ok (Decode.decode_value ~cfg (def "Box") (Parser.parse {|{ at: Pos(3), code: Code("ABC"), hidden: None }|})) && List.length !seen = 1);
+  ok "encoding: the codecs of the config see the value, and may refuse it"
+    (let no = { codec with cdecode = (fun _ -> Error "no") } in
+     let cfg = Decode.config (fun id -> if id = "./schema#Pos" then Some no else None) in
+     match Decode.encode ~cfg (def "Pos") (Decode.Case ("Pos", [ Decode.Int "3" ], false)) with
+     | _ -> false
+     | exception Decode.Failed e -> e.code = "cannot-encode" && e.path = "$");
   (* a package's rules, through the package layer (packages.md §6) *)
   let pkg =
     Packages.make ~manifest:{|{ name: "@acme/codes", version: "1.2.0" }|}

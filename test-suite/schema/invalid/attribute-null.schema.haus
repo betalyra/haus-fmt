@@ -1,0 +1,2 @@
+// An attribute's arguments are data, and their mistakes have the codes of data (spec §14, rules.md §8.1): null.
+type A = { @foo(null) x: Int }

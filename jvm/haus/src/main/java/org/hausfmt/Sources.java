@@ -160,12 +160,15 @@ public final class Sources {
    * §13.3, packages.identity.text-schema).
    */
   public static Sources of(String text) {
-    Source.checkSurrogates(Objects.requireNonNull(text, "text")); // no UTF-8 form: invalid-utf8, as in a file
-    return new Sources(text, null, null, null, Map.of(), null, null, List.of(), false, Source.utf8(text).length);
+    int size = Source.utf8(Objects.requireNonNull(text, "text")).length;
+    checkSize(size, "the schema");
+    Source.checkSurrogates(text); // no UTF-8 form: invalid-utf8, as in a file
+    return new Sources(text, null, null, null, Map.of(), null, null, List.of(), false, size);
   }
 
   /** {@link #of(String)} of UTF-8 bytes; invalid UTF-8 is {@code invalid-utf8}. */
   public static Sources of(byte[] text) {
+    checkSize(text.length, "the schema");
     org.hausfmt.Source src = new org.hausfmt.Source(text);
     try {
       src.checkUtf8();
@@ -197,10 +200,7 @@ public final class Sources {
             + " is not the path of a schema file relative to the root (a/b" + SchemaFiles.EXTENSION + ")");
       }
       int size = Source.utf8(e.getValue()).length;
-      if (size > SchemaFiles.MAX_FILE) {
-        throw HausException.of(ErrorCode.FILE_TOO_LARGE, SchemaFiles.shown(name) + " has " + size
-            + " bytes, more than 1 MiB");
-      }
+      checkSize(size, SchemaFiles.shown(name));
       bytes += size;
       Source.checkSurrogates(e.getValue());
       virtual.put(name, e.getValue());
@@ -210,6 +210,13 @@ public final class Sources {
       throw new IllegalArgumentException("the entry file " + Quoting.forMessage(entry) + " is not among the files");
     }
     return new Sources(text, entry, null, entry, Map.of(), null, Map.copyOf(virtual), List.of(), false, bytes);
+  }
+
+  /** {@code file-too-large} for a schema's text of more than 1 MiB, given in code as in a file (spec §13.3). */
+  private static void checkSize(int size, String what) {
+    if (size > SchemaFiles.MAX_FILE) {
+      throw HausException.of(ErrorCode.FILE_TOO_LARGE, what + " has " + size + " bytes, more than 1 MiB");
+    }
   }
 
   // ── what goes with them ──

@@ -286,8 +286,17 @@ pub struct Case {
     pub attrs: Vec<Attribute>,
 }
 
-/// Parse and check a schema file.
+/// Why a schema's text is `file-too-large`, if it has more than 1 MiB (spec §13.3).
+pub(crate) fn too_large(text: &str) -> Option<String> {
+    let bytes = text.len();
+    (bytes as u64 > crate::MAX_FILE).then(|| format!("the schema has {bytes} bytes, more than 1 MiB"))
+}
+
+/// Parse and check a schema file, of at most 1 MiB (`file-too-large`).
 pub fn parse(text: &str) -> Result<File, Error> {
+    if let Some(reason) = too_large(text) {
+        return Err(error(text, 0, Code::FileTooLarge, reason));
+    }
     let at = |(pos, code, reason): Fail| error(text, pos, code, reason);
     let file = read(text)?;
     let (warnings, warnings_left_out) = check(&file).map_err(at)?;

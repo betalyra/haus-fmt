@@ -99,6 +99,7 @@ SchemaTest := [].{
 		"Client" => Decoded(encoded(Attributes.decode_client(v), Attributes.encode_client))
 		"Shape" => Decoded(encoded(Attributes.decode_shape(v), Attributes.encode_shape))
 		"Later" => Decoded(encoded(Attributes.decode_later(v), Attributes.encode_later))
+		"Deep" => Decoded(encoded(Attributes.decode_deep(v), Attributes.encode_deep))
 		"Uses" => Decoded(encoded(Attributes.decode_uses(v), Attributes.encode_uses))
 		_ => NoType
 	}
@@ -109,6 +110,7 @@ SchemaTest := [].{
 		"Client" => Decoded(encoded(AttributesBare.decode_client(v), AttributesBare.encode_client))
 		"Shape" => Decoded(encoded(AttributesBare.decode_shape(v), AttributesBare.encode_shape))
 		"Later" => Decoded(encoded(AttributesBare.decode_later(v), AttributesBare.encode_later))
+		"Deep" => Decoded(encoded(AttributesBare.decode_deep(v), AttributesBare.encode_deep))
 		"Uses" => Decoded(encoded(AttributesBare.decode_uses(v), AttributesBare.encode_uses))
 		_ => NoType
 	}
