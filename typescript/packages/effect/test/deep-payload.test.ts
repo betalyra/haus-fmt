@@ -14,8 +14,11 @@ import { compileText } from "./support.js"
 const RATIO = 8
 /** How many times the two are timed; the best of each counts. */
 const TRIES = 8
-/** The least time that counts for the shallow value, in milliseconds: an operation that shares its parts takes a few microseconds. */
-const FLOOR = 0.1
+/**
+ * The least time that counts for the shallow value, in milliseconds: an operation that shares its parts takes a few
+ * microseconds, and 200 levels alone, without a payload, more than a millisecond on a slow machine.
+ */
+const FLOOR = 0.5
 
 const { schemas } = compileText(`type Nested = < L (Array Nested) | R { a: Nested } | Ones (Array Int) | Lines (Array String) >\ntype Raw = Any\n`)
 
