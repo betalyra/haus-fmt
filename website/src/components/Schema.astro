@@ -1,5 +1,5 @@
 ---
-/** "Add a schema when you want one.": the data file and its optional schema, side by side, and what the schema adds. */
+/** "Your haus. Your rules.": the data file and its optional schema, side by side, and what the schema adds. */
 import SectionHeading from "./SectionHeading.astro";
 import Code from "./Code.astro";
 import Wash from "./Wash.astro";
@@ -17,10 +17,10 @@ const notes: { term: string; rest: string; color: Pigment }[] = [
 
 <section class="relative mx-auto w-full max-w-6xl px-6 py-20 lg:py-32" aria-labelledby="schema">
   <div class="max-w-[42rem]">
-    <SectionHeading id="schema">Add a schema when you want one.</SectionHeading>
+    <SectionHeading id="schema">Your haus. Your rules.</SectionHeading>
     <p class="mt-5 text-[1.12rem] text-ink-2">
-      Everything so far works in a plain <code class="inline-code">.haus</code> file. When others rely on your data,
-      describe it in <strong>a second file</strong>, <code class="inline-code">.schema.haus</code>.
+      Add a schema to say what belongs in your data. It's <strong>optional</strong>, and a file of its own:
+      everything so far works without one.
     </p>
   </div>
 
