@@ -13,9 +13,11 @@ export const kb = (b) => `${(b / 1000).toFixed(1)} KB`;
 
 haus aims to be as fast as JSON in every language, and we keep optimizing until it is.
 
-- **Compiled languages and the JVM: on par.** Rust, Go, Zig and Java / Kotlin read and write haus about as fast as JSON. Go and Zig even read it faster than their built-in JSON libraries.
-- **TypeScript: a little slower.** `JSON.parse` is C++ inside the JavaScript engine; haus is plain JavaScript. About 8 microseconds more to read an API response, fast enough for almost anything.
-- **Python: close.** haus for Python has a core written in Rust. It reads in about twice the time of the built-in `json` and writes faster than it.
+- **Faster than JSON: Go, Zig and OCaml.** They read and write haus faster than JSON with the library in each chart. In Go, that is `encoding/json`; the fastest JSON library there still reads faster than haus on two of our three datasets.
+- **About as fast: Rust, Java / Kotlin and Swift.** Most results are within 20% of JSON, and Java / Kotlin writes haus faster. For Swift, we compare reading and writing your own `Codable` types.
+- **Blood: fast, but its JSON is faster.** haus for Blood is among the fastest of all our bindings. Blood's own JSON library reads about twice as fast still.
+- **TypeScript: a little slower.** `JSON.parse` is C++ inside the JavaScript engine; haus is plain JavaScript. About 8 microseconds more to read an API response, fast enough for almost anything. With a schema, haus is about as fast as `JSON.parse` with Zod.
+- **Python: close.** haus for Python has a core written in Rust. It reads in about twice the time of the built-in `json` and writes faster than it. Writing with a schema is still slow, and it's what we work on next.
 
 For scale: one API response takes microseconds; one request across the internet takes 20 to 100 milliseconds.
 
@@ -24,6 +26,8 @@ For scale: one API response takes microseconds; one request across the internet 
 One API response{read && <> ({kb(read.docBytes)} on average, from GitHub's API)</>}, from text to values. Hover over or tap a bar for the library and its throughput.
 
 {read && <TimeChart rows={read.rows} label="Microseconds to read one API response, haus beside the standard JSON library, per language" />}
+
+Compare haus with JSON within a language, not one language with another: Swift reads into your own types here, the others into general values.
 
 While it reads, haus also rejects duplicate keys and invalid Unicode, keeps numbers exact and enforces size limits.
 
@@ -35,6 +39,6 @@ The same response, from values to compact text.
 
 ## How this was measured
 
-Every language reads and writes the same openly licensed documents on one cloud server with dedicated CPUs{s && <> ({s.machine}, the median of {s.rounds} rounds)</>}. The [benchmark details](/docs/benchmarks/) have every number, the fastest JSON libraries of each language (orjson, msgspec, goccy/go-json, Ajv) and how to run it yourself.
+Every language reads and writes the same openly licensed documents on one cloud server with dedicated CPUs{s && <> ({s.machine}, the median of {s.rounds} rounds)</>}. The [benchmark details](/docs/benchmarks/) have every number, the fastest JSON libraries of each language (orjson, msgspec, goccy/go-json, Ajv), the numbers for Roc, which has no JSON library to compare with, and how to run it yourself.
 
 How big haus files are, and how many tokens they take: [Size and tokens](/docs/size/).
