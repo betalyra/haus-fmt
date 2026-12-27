@@ -349,7 +349,7 @@ structure Fn where
 /-- What the rules of one file share: its functions, strings and sets. -/
 structure FileSt where
   fns : Array Fn := #[]
-  /-- The nodes of all their bodies, and one more for each. -/
+  /-- The steps of going through all their bodies (`RNode.steps`), and one more for each. -/
   fnNodes : Nat := 0
   strs : Array (String × Nat) := #[]
   strIds : Std.HashMap String Nat := {}
@@ -664,8 +664,8 @@ def kindLoop (unit off : Nat) : Nat → List KFrame → RM (Kind × Array Bool)
 
 /-- The kind of an expression, and which of its literals are compared with a compared-only number. -/
 def kindOf (body : Array RNode) (slots : Array Slot) (unit off : Nat) : RM (Kind × Array Bool) := do
-  -- Every round is a node of the expression or of a body checked for the first time, a call taken twice.
-  let bound := 2 * ((← get).data.fnNodes + body.size + 1)
+  -- Every round is a step, of the expression or of a body checked for the first time: `kindOf_ends`.
+  let bound := 2 * ((← get).data.fnNodes + bodySteps body + 1)
   kindLoop unit off bound [{ fn := none, body, slots, free := Array.replicate body.size false }]
 
 /-! ## The program (rules.md §7.2) -/
@@ -852,8 +852,8 @@ a named pattern used again, whose entries the use has paid for already).
 -/
 def valueOf (P : Prog) (calls : Calls) (body : Array RNode) (free : Array Bool) (slots : Array Nat) (unit off : Nat)
     (counted : Bool := true) : RM (Nat × Prog × Calls) :=
-  -- Every round is a node of the expression or of a call's body, a call taken twice, and every body was charged.
-  valueLoop unit off counted (2 * body.size + 4 * loadBudget) [{ call := none, body, free, slots }] P calls
+  -- Every round is a step, of the expression or of a call's body, and every body was charged: `valueOf_ends`.
+  valueLoop unit off counted (bodySteps body + 2 + 1000 * loadBudget) [{ call := none, body, free, slots }] P calls
 
 /-- A constant integer expression, an end of a capture's range (rules.md §5.4): its value, its entries charged. -/
 def constant (body : Array RNode) (free : Array Bool) (weight unit off : Nat) : RM (Option Int × Option String) := do
@@ -879,8 +879,8 @@ The operations the value `root` needs that aren't in `seen` yet, in an order
 in which each comes after its operands; and `seen` with them.
 -/
 def segment {σ : Type} (P : Prog) (seen : Array Bool) (root : Nat) : M σ (Array Nat × Array Bool) := do
-  -- Every round takes a value, and each operation found adds at most three.
-  let (found, seen) ← segmentLoop P (3 * P.vals.size + 1) [root] #[] seen
+  -- Every round takes a value, and each operation found adds at most three: `segment_ends`.
+  let (found, seen) ← segmentLoop P (4 * P.vals.size + 2) [root] #[] seen
   -- Sorting takes a logarithm more than the operations found.
   tick (found.size * lookupSteps found.size)
   -- A value's operands were made before it, so the order of the numbers will do.

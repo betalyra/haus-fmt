@@ -388,4 +388,23 @@ theorem compileTypes_once {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Pa
   have e : t = t3 := by cases h; rfl
   rw [e]; omega
 
+/--
+**The pieces of the compiled types** (core §7.1, §14): at most a constant for
+each definition, node, member, argument and name written (`allWeight`) and
+for each entry of the load cost.
+-/
+theorem compileTypes_pieces {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Parsed) {lenient : Bool} {s t : LoadSt TSt} {T : Types} (h0 : s.data = {}) (hc : s.cost ≤ loadBudget) (h : compileTypes units lenient s = .ok T t) :
+    T.pieces ≤ 3160 * allWeight units + 1050 * t.entries + 4 := by
+  unfold compileTypes at h
+  obtain ⟨⟨T', S⟩, t1, h1, h⟩ := bind_ok h
+  obtain ⟨⟨⟨R, F, defs, st, st', closed, shapes, he, hl, _, _⟩, _, hq⟩, _⟩ := (buildTypes_runs hp lenient h0 hc).ok h1
+  dsimp only at he hq h
+  subst he
+  obtain ⟨_, t2, h2, h⟩ := bind_ok h
+  obtain ⟨_, t3, h3, h⟩ := bind_ok h
+  obtain ⟨rfl, rfl⟩ := pure_ok h
+  have e2 := ((hl.uninhabited_takes t1).ok h2).2.entries
+  have e3 := ((tellUnits_takes units.toList 0 t2).ok h3).2.entries
+  rw [e3, e2]; exact hq
+
 end Haus.Compiled

@@ -88,7 +88,7 @@ theorem loadFn_means {env : Env} {ds : List Def} {n : String} {off : Nat} {param
     rw [getElem?_of_lt hlt, Array.getElem?_eq_none (Nat.le_refl _)] at this; cases this
   have S2 := hM.sem.grow hM.file a2 hsz
   let F : Fn := { name := n, off, arity := params.size, body := b, weight := w }
-  let D' : FileSt := { t2.data with fnNodes := t2.data.fnNodes + b.size + 1, fns := t2.data.fns.push F }
+  let D' : FileSt := { t2.data with fnNodes := t2.data.fnNodes + bodySteps b + 1, fns := t2.data.fns.push F }
   have hle : FileLe t2.data D' := ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, by simp [D'], fun f G hG => ⟨G, getElem?_push_some hG, rfl, rfl, fun _ h => ⟨h, rfl⟩⟩⟩
   have htab : TabsOk D' := a1.congr rfl rfl rfl rfl
   have hwf : BodyWF t2.data t2.data.fns.size params.size b := .of_reads a4 a5 a6

@@ -461,7 +461,7 @@ theorem compileTypes_defs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Pa
   cases hb : buildTypes units lenient s with
   | error e t1 => rw [hb] at h; cases h
   | ok r t1 =>
-    have h1 := ((buildTypes_runs hp lenient h0 hc).ok hb).1.2
+    have h1 := ((buildTypes_runs hp lenient h0 hc).ok hb).1.2.1
     rw [hb] at h
     dsimp only at h
     split at h

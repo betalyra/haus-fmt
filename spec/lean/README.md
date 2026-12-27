@@ -173,7 +173,7 @@ imports. A schema that doesn't load is `error CODE`.
 | `Sorted.has_iff` (Lookup), `set_plain` (Proofs/Programs) | A value is looked up in a set by halving a sorted array, in at most the 1 + ⌈log₂ k⌉ rounds that are counted, and these find it exactly when it is equal to one of the literals written |
 | `RuleParts.cost`, `ClauseMeans.cost` (Proofs/Cost), `takes_nests` (Proofs/Binding), `decode_safe` (Budget), `stdOk`, `loadUnits_ok` (Checking), `decode_meets` (Met) | The parts: a rule on any arguments takes at most the operations of its longest clause, which are at most 96 (`RuleParts.ops_le`), reaching the value of each nested binder among them (`takes_nests`: the steps of `fill` are the nested binders that loading counted), also a value without payload that has a tag clause and a case clause (`items_quiet`: the latter was worked out at load); 64 steps for each character of the tag, and for each character of an argument the steps that loading has added up; all rules that read one text take at most 64 together, through nested binders; at most 4 `Secret`s stand directly around a value; the rules of std/time and std/uuid keep to the same; the meter counts no value or character that the input doesn't have |
 | `follow_ok` (Proofs/Follow) | Where names end (core §9.9, §14): for types whose names lead to nodes that are there, `follow` gives every node the answer of `Followed`, never ends by its fuel, and takes at most 3 steps for each node, whether it ends or finds an unguarded recursion |
-| `buildTypes_runs` (Proofs/Building) | **The types of every schema are as decoding relies on, and are built in linear time** (core §14, "The work of loading"). For all files that the parser gives (`parse_parsed`, Proofs/Reading), whether loading ends or fails: no loop ends by its fuel; the steps are at most `6400 · allWeight + 270 · entries + 1`, `allWeight` being the definitions, parameters, nodes, members, arguments and imported names written; and the types satisfy `Types.sound`: every place leads to places that are there, with at most 128 `Secret`s around it. Without the warnings (`uninhabited`) and the rules |
+| `buildTypes_runs` (Proofs/Building) | **The types of every schema are as decoding relies on, and are built in linear time** (core §14, "The work of loading"). For all files that the parser gives (`parse_parsed`, Proofs/Reading), whether loading ends or fails: no loop ends by its fuel; the steps are at most `6400 · allWeight + 270 · entries + 1`, `allWeight` being the definitions, parameters, nodes, members, arguments and imported names written; and the types satisfy `Types.sound`: every place leads to places that are there, with at most 4 `Secret`s around it. Without the warnings (`uninhabited`) and the rules |
 | `chain_ends` (Proofs/Heads), `instances_runs` (Instances) | Every chain of names, through instances and their arguments, ends; every instance is made, each new one charged for before it is there |
 | `loadRules_decides` (Proofs/Value) | `loadRules_means` on the arguments of a value: each case clause, run as decoding runs it, decides what is written, each name of its binder being the part of the value at its place. A name that no condition reads takes no work, and that changes nothing (`run_unread`) |
 | `valueOf_ok` (Proofs/Compile), `kindOf_ok` (Kinds), `resolveExp_ok` (Resolved) | The parts: a condition's value in the program is the condition with its calls written out, in value, interval and kind; the kinds of a function, found at its first call, are those of its body |
@@ -200,13 +200,65 @@ imports. A schema that doesn't load is `error CODE`.
 | `resolveExp_count`, `ENode.count_pos` (Proofs/Once) | **Conditions: everything written counts.** An expression is charged one for each of its nodes, but parentheses (of `has(x)`, the name), and one for each literal of a set |
 | `compileTypes_once` (Proofs/OnceTypes) | **Types: everything written counts.** When the types of a schema compile, its load cost has an entry at least for each type expression, field and case written in any of its files, also in definitions nothing uses and in generic ones never applied. (A spread is none itself: the members it copies are.) |
 
+**Reading a schema file** (core §14): `work` starts after the parser, whose
+own steps are counted apart, in a copy of it that gives the same result:
+
+| Theorem | Says |
+|---|---|
+| `parseC_eq` (Proofs/ParseAgrees), `parseC_work` (Proofs/ParseWorkRules) | `parseC` ([`Compiled/ParseCount.lean`](Haus/Compiled/ParseCount.lean)) is `parse` line by line in a monad that counts, and gives the same file or the same error, for every text; it takes at most `620 · n + 506` steps for `n` characters. Counted are every `do` line that runs, and beside that what reads more than one character: blanks, words, numbers, strings and values (those as `Haus/Linear` counts them, with its trie of keys), an error's message, and the last check of names |
+| `valueLen_ok` (Proofs/ValueLength) | The characters that the parser counts for a value of an example or attribute are those that the data parser read, so the places after it are right |
+
+**Memory** (core §7.1, §14). A *piece* is what an implementation has to hold
+something for: a value, an entry of a list or table, a node, a character or
+byte of a value. The counts are of the structures that `parse`, `decode` and
+`load` return ([`Compiled/Pieces.lean`](Haus/Compiled/Pieces.lean),
+Proofs/DataPieces):
+
+| Theorem | Says |
+|---|---|
+| `parse_pieces` (Proofs/DataPieces) | The values of a text of `n` characters, with their characters, bytes, keys and list entries, are at most `3 · n + 1` pieces. The densest texts have 1.5 for a character (`1,1,1,…`) |
+| `decode_pieces`, `decode_text_pieces` (Proofs/DataPieces) | A decoded value has at most the pieces of the value and 6 for each value in it, so at most 7 times its pieces, and `21 · n + 7` against the text, whatever the schema is: a field that is missing adds nothing |
+| `compileTypes_pieces` (Proofs/OnceTypes), `loadUnits_typePieces`, `loadText_typePieces` (Proofs/SchemaLoading) | What a loaded schema holds of its **types** (definitions, nodes, members and their tables, instances with their arguments and names, terms, keys): at most `3160 · allWeight + 1050 · entries + 4` pieces; `25280 · (characters + files) + 1050 · entries + 4` against the text. Measured: at most 9 for a character, 0.2 for a point of load cost |
+| `make_pieces`, `use_matcher` (Proofs/MatcherPieces) | The **matcher** of a pattern with `P` positions, `R` runs and `T` tags (captures, uses of named patterns with conditions), every tree of every state made: at most `(1 + 2T) · (P + 1) · (R + 2)` pieces, and for a use `2 · (1 + 2T) · (P · (P + R) + 1)`, `P · (P + R)` being what it was charged. Each tag is an operation, so a clause has at most 96. The densest pattern found is 95 optional captures of different characters in a row: 10 pieces for a point of load cost, almost all of them numbers of tags |
+
+What is shared counts once: a text (a key, a message, a literal) is one piece
+where it is referred to, and the arguments of a case that a spread copies are
+those of the case. An implementation that copies them with each entry holds
+more than this, and more than the load cost pays for. The one text that is
+made new is a type's id, the file's id with the type's name: with a long file
+id, one for each type.
+
+**The loops over a condition end by themselves** (Proofs/Rounds):
+`kindOf_ends`, `valueOf_ends`, `segment_ends`. Each round takes a step, and
+the bounds on the steps are lower than the rounds given. They are about one
+call, in a state as loading has it: functions that call only those before
+them (`FnsFit`), a cost within the budget, and `KindsCounted`, which defining
+a function and finding a kind keep (`loadFn_counts`, `kindOf_counts`). For
+checking a value there is nothing left: `decode_within` says that it never
+ends with `step-budget`, and `decode` has no other limit of its own.
+
 `lake env lean Axioms.lean`, after `lake build`, fails if a main theorem is
 gone or rests on more than `propext`, `Classical.choice` and `Quot.sound`.
 
-**What isn't yet**, for `Haus.Compiled` (`PLAN.md`, "C"): the steps
-the parser itself takes, which `work` doesn't count, and that no loop over
-rules ends by its fuel; that the cost doesn't depend on the order; what the ends of a
-capture's range come to (`constant`).
+**What isn't yet**, for `Haus.Compiled` (`PLAN.md`, "C"):
+
+- the pieces of all rules of a schema added up (`TRule.pieces`: programs,
+  binders, checks, and the matchers of all uses together), and of what is
+  held only while loading, against the characters and the load cost;
+- that the checks that say `out-of-fuel` while rules load can't fail: that the
+  parser writes expressions and patterns as trees (`bodyOk`, `patOk`) with at
+  most 128 parentheses around a node (`bodySteps`), that a pattern that is
+  built is well formed (`patAuto`), and that the operations of a match are
+  those counted; and that the conditions of a named pattern, compiled again
+  for a use, stay within their rounds. Their steps are bounded whether they
+  can fail or not. Nor is it proven that the schema parser's own fuel is enough;
+- that `work` counts what the model does for an ambiguity check: it counts a
+  pattern's `(P + 1)²`, as `rules.md` §9.6 has it, but the model also compares
+  the tags of edges, so a named pattern of 1,600 optional captures takes it 16
+  seconds (0.5 without captures). A clause has at most 96;
+- that the cost doesn't depend on the order; what the ends of a capture's
+  range come to (`constant`).
+
 The theorems of "The rule language" below about `load`, kinds, sized
 evaluation, captures and length first, and those of `Haus/SchemaFile` about
 finitely many instances and decoding, are about the earlier definitions
