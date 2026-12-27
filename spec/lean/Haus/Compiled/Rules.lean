@@ -726,7 +726,7 @@ def bindParams (unit off : Nat) : List String → Std.HashMap String Nat → Nat
 def loadFn (env : Env) (name : String) (off : Nat) (params : Array String) (body : Exp) : RM Nat := do
   let slots ← bindParams env.unit off params.toList {} 0
   let (body, weight) ← resolveExp { slots, fns := env.fns, inFn := true } body env.unit off
-  modifyGet fun s => (s.data.fns.size, { s with data := { s.data with fnNodes := s.data.fnNodes + body.size + 1, fns := s.data.fns.push { name, off, arity := params.size, body, weight } } })
+  modifyGet fun s => (s.data.fns.size, { s with data := { s.data with fnNodes := s.data.fnNodes + bodySteps body + 1, fns := s.data.fns.push { name, off, arity := params.size, body, weight } } })
 
 def condTexts (cs : Array Cond) : Array String := cs.filterMap (·.msg)
 

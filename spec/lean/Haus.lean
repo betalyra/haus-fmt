@@ -132,5 +132,9 @@ import Haus.Compiled.Proofs.Loading
 import Haus.Compiled.Proofs.DefWork
 import Haus.Compiled.Proofs.OnceTypes
 import Haus.Compiled.Proofs.SchemaLoading
+import Haus.Compiled.Proofs.DataPieces
+import Haus.Compiled.Proofs.ParseWorkRules
+import Haus.Compiled.Proofs.MatcherPieces
+import Haus.Compiled.Proofs.Rounds
 import Haus.Packages.Checking
 import Haus.Compiled.Proofs.Follow

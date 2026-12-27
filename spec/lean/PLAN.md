@@ -537,12 +537,34 @@ about the function that runs:
    are one tree (`patOk`), as `resolveExp` does for expressions. The parser
    writes nothing else, but that isn't proven.
 
+   **The parser's steps** ✅ (`parseC_work`, 2026-12-27): `620 · n + 506`,
+   by a copy that counts (`ParseCount.lean`). It was written by script from
+   `Parse.lean`; when that changes, `ParseAgrees.lean` fails until the copy
+   follows.
+
+   **Memory** 🟡 (2026-12-27): `Pieces.lean` counts what is held. Done: values
+   parsed and decoded (`DataPieces.lean`), the types (`loadUnits_typePieces`),
+   the matcher of a use (`use_matcher`). The way (`Makes.lean`): whatever a
+   part of loading makes, a step stands for, so the bounds on the steps are
+   bounds on the pieces.
+
+   **The loops over conditions end** ✅ (`Rounds.lean`): a loop that ran out
+   took as many steps as it had rounds, and the bounds on the steps are lower.
+   For that the rounds of `kindOf`, `valueOf` and `segment` were raised; no
+   verdict changes.
+
    **To do**:
-   - that `outOfFuel` is unreachable for the rules: the checks of `patOk`,
-     `bodyOk`, `bodySteps` (at most 128 parentheses around a node) and of the
-     operations of a match, all facts of the parser, and the fuel of the
-     loops. The bounds above hold whether it is or not.
-   - the steps the parser itself takes: `work` starts after it.
+   - the pieces of the rules, added up: `Makes` for `sizeClause` (the
+     operations found, the captures and conditions of each use), `finish`
+     (`Placed` makes at most four places for an operation) and the loops of
+     `loadRule` and `loadDefs`; `use_matcher` for each matcher.
+   - that `outOfFuel` is unreachable for the rules' checks: `patOk`, `bodyOk`
+     and `bodySteps` (at most 128 parentheses around a node), facts of the
+     parser like `typeDef_body`; `patAuto`'s well-formedness; the operations
+     of a match; `valueOf` with `counted := false`. The bounds above hold
+     whether it is or not. The schema parser's fuel (`16 · (n + 2)`), too.
+   - the tags in `groupFollow`: `kept.contains` compares lists, `P² · T` steps
+     that `work` doesn't count, for named patterns with many captures.
    - a constant near what is measured: the proven one is 34,049,120, and
      core §14 allows a meter 64.
 

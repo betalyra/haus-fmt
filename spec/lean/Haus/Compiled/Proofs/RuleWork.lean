@@ -426,9 +426,9 @@ theorem loadFn_costs {env : Env} (henv : ∀ (f : String) i, env.fns.get? f = so
   have p := p1.trans p2
   dsimp only at h2 ⊢
   let F : Fn := { name, off := o, arity := ps.size, body, weight := w }
-  show t2.data.fns.size < (t2.data.fns.push F).size ∧ PaidBy _ s { t2 with data := { t2.data with fnNodes := t2.data.fnNodes + body.size + 1, fns := t2.data.fns.push F } }
+  show t2.data.fns.size < (t2.data.fns.push F).size ∧ PaidBy _ s { t2 with data := { t2.data with fnNodes := t2.data.fnNodes + bodySteps body + 1, fns := t2.data.fns.push F } }
   refine ⟨by simp, ?_, ⟨fun j G hG => ?_, fun j G hG => ?_⟩, by have := p.fns; simp; omega, p.later.trans (.same rfl rfl)⟩
-  · have e1 : unkinded { t2.data with fnNodes := t2.data.fnNodes + body.size + 1, fns := t2.data.fns.push F } = unkinded t2.data + 2 * (stepsOf body + 1) := by
+  · have e1 : unkinded { t2.data with fnNodes := t2.data.fnNodes + bodySteps body + 1, fns := t2.data.fns.push F } = unkinded t2.data + 2 * (stepsOf body + 1) := by
       simp [unkinded, toFindAll, Fn.toFind, F]; omega
     have := p.work; have := h2.fits.steps
     dsimp only

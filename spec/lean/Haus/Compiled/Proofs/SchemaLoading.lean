@@ -1,4 +1,5 @@
 import Haus.Compiled.Proofs.FileLoading
+import Haus.Compiled.Proofs.OnceTypes
 
 /-!
 # Loading a schema takes linear work (core §14, "The work of loading")
@@ -93,7 +94,7 @@ def loadRate (W : Nat) : Nat := defRate (lookupSteps W) (sortSteps W) + 6533
 from the names of the types to the last example, whether it ends or fails.
 -/
 theorem loadUnits_runs (std : Thunk StdRules) {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Parsed) (lenient : Bool) {W : Nat} (hW : heldBySchema units ≤ W) :
-    Exec (loadUnits std units lenient) { data := () } (fun S t => t.work ≤ W * loadRate W + 1 + perEntry (sortSteps W) * (t.entries + t.pairs) ∧ S.work = t.work ∧ S.entries = t.entries ∧ S.pairs = t.pairs)
+    Exec (loadUnits std units lenient) { data := () } (fun S t => t.work ≤ W * loadRate W + 1 + perEntry (sortSteps W) * (t.entries + t.pairs) ∧ S.work = t.work ∧ S.entries = t.entries ∧ S.pairs = t.pairs ∧ S.types.pieces ≤ 3160 * W + 1050 * t.entries + 4)
       fun _ t => t.work ≤ W * loadRate W + 1 + perEntry (sortSteps W) * (t.entries + t.pairs) := by
   generalize hA : sortSteps W = A
   generalize hR : defRate (lookupSteps W) A = R
@@ -119,6 +120,7 @@ theorem loadUnits_runs (std : Thunk StdRules) {units : Array SUnit} (hp : ∀ u 
     have := small t.entries; have := more t.entries t.pairs
     dsimp only at h1 ⊢; omega
   rintro T t1 ⟨⟨_, h1, hc1⟩, e1⟩
+  have hpieces := compileTypes_pieces hp (s := { data := {} }) rfl (by decide) e1
   have hdefs := compileTypes_defs hp (s := { data := {} }) rfl (by decide) e1
   have w1 : SoFar K C (W + (W * R + 131 * W)) t1 := by
     unfold SoFar
@@ -145,10 +147,10 @@ theorem loadUnits_runs (std : Thunk StdRules) {units : Array SUnit} (hp : ∀ u 
   have hsum : (units.zipIdx.toList.map fun x => x.1.file.weight).sum ≤ W := by rw [hzip]; exact hW
   rw [← Array.forIn_toList]
   refine Exec.bind ((Exec.forInG (E := fun _ t => t.work ≤ C + K * (t.entries + t.pairs))
-    (fun pre (st : Std.HashMap Nat TRule × Array TRule × Array (Array (String × Use)) × Own) (t : LoadSt Unit) => t.cost ≤ loadBudget ∧ RulesFit (pre.map fun x : SUnit × Nat => x.1.file.weight).sum st.2.1 ∧
+    (fun pre (st : Std.HashMap Nat TRule × Array TRule × Array (Array (String × Use)) × Own) (t : LoadSt Unit) => (t.cost ≤ loadBudget ∧ t1.entries ≤ t.entries) ∧ RulesFit (pre.map fun x : SUnit × Nat => x.1.file.weight).sum st.2.1 ∧
       ∃ post, units.zipIdx.toList = pre ++ post ∧ SoFar K C ((post.map fun x : SUnit × Nat => x.1.file.weight).sum * R + 131 * W) t) units.zipIdx.toList ?_ units.zipIdx.toList [] ({}, #[], #[], {}) t2 rfl
-      ⟨hc2, ⟨Nat.le_refl 0, by simp⟩, units.zipIdx.toList, rfl, w2.mono (Nat.add_le_add_right (Nat.mul_le_mul_right _ hsum) _)⟩).mono ?_ fun _ _ h => h)
-  · rintro pre ⟨unit, i⟩ post ⟨rules, all, pats, own⟩ t hx ⟨i1, i2, post', i3, i4⟩
+      ⟨⟨hc2, Nat.le_of_eq ht2.entries.symm⟩, ⟨Nat.le_refl 0, by simp⟩, units.zipIdx.toList, rfl, w2.mono (Nat.add_le_add_right (Nat.mul_le_mul_right _ hsum) _)⟩).mono ?_ fun _ _ h => h)
+  · rintro pre ⟨unit, i⟩ post ⟨rules, all, pats, own⟩ t hx ⟨⟨i1, i5⟩, i2, post', i3, i4⟩
     obtain rfl : post' = (unit, i) :: post := List.append_cancel_left (i3.symm.trans hx)
     have hu : unit.file.weight ≤ W := by
       have : unit.file.weight ≤ (units.zipIdx.toList.map fun x => x.1.file.weight).sum := by rw [hx]; simp only [List.map_append, List.map_cons, List.sum_append_nat, List.sum_cons]; omega
@@ -175,7 +177,7 @@ theorem loadUnits_runs (std : Thunk StdRules) {units : Array SUnit} (hp : ∀ u 
         | cons r l ih => intro m z; rw [List.forIn_cons]; exact Exec.bind (Exec.pure (ih _ z))
       refine Exec.bind ((ins rs.toList rules _).mono ?_ fun _ _ h => h.elim)
       rintro m z rfl
-      refine Exec.pure ⟨_, rfl, g1.later.cost i1, ⟨?_, fun R' hR' => ?_⟩, post, by simpa using hx, wv⟩
+      refine Exec.pure ⟨_, rfl, ⟨g1.later.cost i1, Nat.le_trans i5 g1.later.entries⟩, ⟨?_, fun R' hR' => ?_⟩, post, by simpa using hx, wv⟩
       · dsimp only
         rw [Array.toList_append, sum_append, sum_append]
         simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil]
@@ -185,7 +187,7 @@ theorem loadUnits_runs (std : Thunk StdRules) {units : Array SUnit} (hp : ∀ u 
         · exact g2.2 R' hR'
     · intro _ v g
       exact fin (ws.lost rfl g (by omega))
-  rintro ⟨rules, all, pats, own⟩ t3 ⟨hc3, hall3, post, hpost, w3⟩
+  rintro ⟨rules, all, pats, own⟩ t3 ⟨⟨hc3, hent⟩, hall3, post, hpost, w3⟩
   obtain rfl : post = [] := by simpa using hpost
   simp only [List.map_nil, List.sum_nil, Nat.zero_mul, Nat.zero_add] at w3
   dsimp only at hall3 ⊢
@@ -213,7 +215,8 @@ theorem loadUnits_runs (std : Thunk StdRules) {units : Array SUnit} (hp : ∀ u 
   refine (run s3 ⟨fun i F hF => by simp [s3] at hF, fun i F hF => by simp [s3] at hF⟩ (Nat.zero_le _)).mono ?_ ?_
   · rintro _ v ⟨_, g⟩
     have wv : SoFar K C 0 v := w3'.settled rfl (g.settled hK2 0) (by omega)
-    exact Exec.get (Exec.pure ⟨fin (t := v) wv, rfl, rfl, rfl⟩)
+    have hv := (g.settled hK2 0).later.entries
+    exact Exec.get (Exec.pure ⟨fin (t := v) wv, rfl, rfl, rfl, by show T.pieces ≤ 3160 * W + 1050 * v.entries + 4; dsimp only [s3] at hent hpieces hv; omega⟩)
   · intro _ v g
     exact fin (t := v) (w3'.lost rfl (g.lost hK2) (by omega))
 
@@ -241,7 +244,7 @@ pair, and one more, whether loading ends or fails.
 theorem loadUnits_linear (std : Thunk StdRules) {texts : List Text} {units : Array SUnit} (ht : FromTexts texts units.toList) (lenient : Bool) :
     let bound := fun (e p : Nat) => 791840 * (sortSteps (8 * textSize texts) + 2) * (textSize texts + e + p) + 1
     Exec (loadUnits std units lenient) { data := () } (fun S t => t.work ≤ bound t.entries t.pairs ∧ S.work = t.work ∧ S.entries = t.entries ∧ S.pairs = t.pairs) fun _ t => t.work ≤ bound t.entries t.pairs :=
-  (loadUnits_runs std (fun u hu => ht.parsed u (Array.mem_toList_iff.mpr hu)) lenient (W := 8 * textSize texts) ht.weight).mono (fun _ _ h => ⟨linear_bound _ _ _ _ h.1, h.2⟩) fun _ _ h => linear_bound _ _ _ _ h
+  (loadUnits_runs std (fun u hu => ht.parsed u (Array.mem_toList_iff.mpr hu)) lenient (W := 8 * textSize texts) ht.weight).mono (fun _ _ h => ⟨linear_bound _ _ _ _ h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) fun _ _ h => linear_bound _ _ _ _ h
 
 /--
 **Loading a schema takes at most a constant times its characters and its load
@@ -276,6 +279,32 @@ theorem loadText_linear {text : Text} (hl : text.length ≤ 2 ^ 24) {S : Compile
     obtain ⟨g1, g2, g3⟩ := this
     simp only [textSize, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at g1
     rw [g2, g3]; exact g1
+  · cases h
+
+/--
+**The types a loaded schema holds** (core §7.1, §14): definitions, nodes,
+members, instances with their arguments, terms and names are at most
+`25280 · (characters + files) + 1050 · entries + 4` pieces, for files of any
+length. What is shared counts once (`Haus/Compiled/Pieces.lean`).
+-/
+theorem loadUnits_typePieces (std : Thunk StdRules) {texts : List Text} {units : Array SUnit} (ht : FromTexts texts units.toList) {lenient : Bool} {S : Compiled.Schema} {t : LoadSt Unit}
+    (h : loadUnits std units lenient { data := () } = .ok S t) : S.types.pieces ≤ 25280 * textSize texts + 1050 * S.entries + 4 := by
+  obtain ⟨_, _, h1, _, h2⟩ := (loadUnits_runs std (fun u hu => ht.parsed u (Array.mem_toList_iff.mpr hu)) lenient (W := 8 * textSize texts) ht.weight).ok h
+  rw [h1]; omega
+
+/-- The same for a schema given as one text that loads: at most `25280 · (n + 1 + cost) + 4` pieces. -/
+theorem loadText_typePieces {text : Text} {S : Compiled.Schema} (h : loadText text = .ok S) : S.types.pieces ≤ 25280 * (text.length + 1 + S.cost) + 4 := by
+  unfold loadText loadTextWith at h
+  obtain ⟨file, h1, h⟩ := except_bind h
+  obtain ⟨imports, _, h⟩ := except_bind h
+  unfold load at h
+  split at h
+  · next S' s' h3 =>
+    cases h
+    have ht : FromTexts [text] (#[({ id := "./schema", file, imports } : SUnit)]).toList := ⟨(readText_ok h1).2, trivial⟩
+    have := loadUnits_typePieces stdRules ht h3
+    simp only [textSize, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at this
+    unfold Schema.cost entryWeight; omega
   · cases h
 
 end Haus.Compiled

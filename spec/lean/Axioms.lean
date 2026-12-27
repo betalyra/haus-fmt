@@ -32,6 +32,23 @@ elab "#rests_on_lean " names:ident* : command => do
 #rests_on_lean
   Haus.Schema.decode_listed Haus.Schema.listed_closed Haus.Schema.encodeWith_closed Haus.Schema.schemaBased_round_trip
 
+-- Memory: what a parser and a decoder give is linear in the text, whatever the schema is.
+#rests_on_lean
+  Haus.Compiled.parse_pieces Haus.Compiled.decode_pieces Haus.Compiled.decode_text_pieces
+
+-- Memory: what a loaded schema holds of its types, and the matcher of a pattern.
+#rests_on_lean
+  Haus.Compiled.compileTypes_pieces Haus.Compiled.loadUnits_typePieces Haus.Compiled.loadText_typePieces
+  Haus.Compiled.make_pieces Haus.Compiled.use_matcher
+
+-- The loops over conditions end by themselves.
+#rests_on_lean
+  Haus.Compiled.kindOf_ends Haus.Compiled.valueOf_ends Haus.Compiled.segment_ends Haus.Compiled.loadFn_counts Haus.Compiled.kindOf_counts
+
+-- Reading a schema file: linear work, and the place after a value.
+#rests_on_lean
+  Haus.Compiled.parseC_eq Haus.Compiled.parseC_work Haus.Compiled.Parse.valueLen_ok
+
 -- The compiled schema: loading.
 #rests_on_lean
   Haus.Compiled.parse_parsed Haus.Compiled.parse_weighs
