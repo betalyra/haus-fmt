@@ -1,6 +1,6 @@
 # haus for Blood
 
-A complete [haus](https://haus-fmt.org) 1.0 implementation written in [Blood](https://github.com/anomalyco/blood) (`v0.0.23`), with zero ambient capabilities (`caps: []`), compile-time `requires`/`ensures` contracts, and built-in property fuzzing.
+A complete [haus](https://haus-fmt.org) 1.0 implementation written in [Blood](https://github.com/anomalyco/blood) (`v0.0.23`), with zero ambient capabilities (`caps: []`), `requires`/`ensures` contracts checked at run time, and built-in property fuzzing.
 
 ## Modules
 

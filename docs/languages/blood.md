@@ -3,7 +3,7 @@ title: Blood
 description: "Full haus 1.0 in Blood: parser, streaming, formatter, schemas, rule engine, JSON mappings and packages, with caps: [] sandboxing, refinement contracts and built-in property fuzzing."
 ---
 
-Full haus 1.0 support in Blood with zero ambient capabilities (`caps: []`), compile-time `requires`/`ensures` refinement contracts, canonical form and SHA-256 hashing, streaming, all three formatter layouts, `.schema.haus` checking and decoding, the rule language, `std/time`, `std/uuid`, JSON mappings, and schema packages (including `@haus-fmt/money`, `@haus-fmt/geo`, and `@haus-fmt/net`).
+Full haus 1.0 support in Blood with zero ambient capabilities (`caps: []`), `requires`/`ensures` contracts checked at run time, canonical form and SHA-256 hashing, streaming, all three formatter layouts, `.schema.haus` checking and decoding, the rule language, `std/time`, `std/uuid`, JSON mappings, and schema packages (including `@haus-fmt/money`, `@haus-fmt/geo`, and `@haus-fmt/net`).
 
 The binding is built against [Blood](https://github.com/anomalyco/blood) `v0.0.23` (pre-alpha).
 
@@ -43,7 +43,7 @@ let digest = haus.hash(point) // 64-char lowercase SHA-256 hex
 ## Verification and sandboxing
 
 - **Zero capabilities (`caps: []`).** `blood/package.blood` declares `caps: []` on the library, so the compiler rejects any accidental filesystem, network, clock, env, or stdio access in the library. Only the conformance tests declare `test_caps: [.Fs]` to read `../test-suite/`.
-- **Refinement contracts.** UTF-8 bounds (`utf8_check`, `utf8_lead_len`, `utf8_count`, `utf8_position`) and spec §14 schema load-cost accounting (`LoadCost`, `sat_add`, `sat_mul`) carry `requires`/`ensures` contracts checked at compile time.
+- **Contracts.** UTF-8 bounds (`utf8_check`, `utf8_lead_len`, `utf8_count`, `utf8_position`) and spec §14 schema load-cost accounting (`LoadCost`, `sat_add`, `sat_mul`) carry `requires`/`ensures` contracts: a broken one stops the program, and the compiler uses them to leave out bounds checks it no longer needs.
 - **Built-in fuzzing and allocation budgets.** `verify_tests.blood` includes `std.Tape` property tests (canonical round-trips, ordering laws, arbitrary-bytes parser totality, and `LoadCost` budget monotonicity) runnable with `blood test -k 'property:' --fuzz 500`, plus `@budget(max_heap_allocs: 0)` checks on hot-path scanners.
 - **Differential fuzzing & rules suite.** `blood/fuzz/` builds `fuzz/.build/blood-runner` (`sh fuzz/build.sh blood`) tested via `node fuzz/src/main.ts --runners blood,go,typescript` (parser, `--canonical`, and `blood-stream`) and `node test-suite/rules/check.ts -- fuzz/.build/blood-runner --rules` (all 853 rule sections).
 
