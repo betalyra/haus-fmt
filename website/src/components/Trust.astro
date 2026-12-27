@@ -8,20 +8,20 @@ import type { Pigment } from "@/lib/pigments";
 
 const points: { icon: typeof PiShieldCheckLight; wash: [Pigment, Pigment]; title: string; text: string; href: string; more: string }[] = [
   {
-    icon: PiSigmaLight,
-    wash: ["ultramarine", "violet"],
-    title: "Proven",
-    text: "The grammar is formalized in Lean, with proofs that the reference parser accepts exactly the valid files and reads each one only one way.",
-    href: `${links.trust}#proven`,
-    more: "The proofs",
-  },
-  {
     icon: PiTranslateLight,
     wash: ["sap", "cerulean"],
     title: "The same everywhere",
-    text: "Every library, from TypeScript to Zig, shares one conformance suite and is fuzzed against the reference on every change.",
+    text: "Every library, from TypeScript to Zig, passes one test suite and is fuzzed against the reference on every change. Same data, same result, same hash.",
     href: `${links.trust}#the-same-everywhere`,
     more: "How it's tested",
+  },
+  {
+    icon: PiSigmaLight,
+    wash: ["ultramarine", "violet"],
+    title: "Proven",
+    text: "The grammar and the schema rules are formalized in Lean. It's proven that the reference parser accepts exactly the valid files, and that checking data always finishes, in linear time.",
+    href: `${links.trust}#proven`,
+    more: "The proofs",
   },
   {
     icon: PiShieldCheckLight,
