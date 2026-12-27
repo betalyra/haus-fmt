@@ -615,7 +615,8 @@ def nodeKind (slots : Array Slot) (body : Array RNode) (ks : Array Kind) (call :
     | .cmp t => given ((lit lo).any (litFits t) && (lit hi).any (litFits t)) "a range on a compared-only number has literal ends" .bool [lo, hi]
     | _ => .error "in a..b on a non-number"
   | .set a ls _ => given (setKindOk ls (k a)) "a set of literals of another kind" .bool
-  | .call _ _ => .ok (call, [])
+  -- A fraction is only compared with a compared-only number, never passed on (rules.md §6.6).
+  | .call _ as => given (as.all (k · != .frac)) "a fraction as a function's argument" call
 
 /-- A frame with one node more. -/
 def KFrame.next (fr : KFrame) (unit off : Nat) (call : Kind) (n : RNode) : RM KFrame :=
