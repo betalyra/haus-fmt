@@ -117,7 +117,6 @@ final class LoadCost {
 
     /// Counts turns of the loops that load; false once there are too many,
     /// which is a mistake in this package.
-    @discardableResult
     func step(_ turns: Int) -> Bool {
         steps += turns
         guard steps > most else { return true }

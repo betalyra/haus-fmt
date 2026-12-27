@@ -56,6 +56,15 @@ final class Decoder {
   private final boolean rules;
   private final Path path;
   private int depth;
+  /**
+   * The outermost {@code Secret} the value is in: how many steps lead to it, or -1 outside one, and
+   * its type inside. Any error in it is one at the secret ({@link #first}).
+   */
+  private int secretAt = -1;
+
+  private Typ secretItem;
+  /** The payload that a variant's method left to {@link #value}, returning null. */
+  private Opened opened;
   /** The steps taken, to which the rules add theirs (spec §9, item 8). */
   private final long[] steps = new long[1];
   /** The most that the values met so far allow. */
@@ -113,10 +122,28 @@ final class Decoder {
     return new Decoder(lim, false, true, codecs, "$", true).first(j, t);
   }
 
-  /** Decodes {@code v}, met for the first time, with {@code t}. */
+  /**
+   * A record that is the payload of {@code tag}, to decode at the variant's level (spec §7.3): with
+   * {@code type}, or for a record case written inline with {@code fields} ({@code type} is null).
+   */
+  private record Opened(String tag, Value.Record record, Typ type, RecordType fields) {}
+
+  /**
+   * Decodes {@code v}, the whole value, with {@code t}. Any error inside a {@code Secret} is
+   * replaced by one at the secret itself, with its type only (spec §15): messages quote values, keys
+   * and tags of the data, and paths may name keys.
+   */
   private Value first(Value v, Typ t) {
-    count(v);
-    return value(v, t);
+    try {
+      count(v);
+      return value(v, t);
+    } catch (HausException e) {
+      if (secretAt < 0) {
+        throw e;
+      }
+      path.truncate(secretAt);
+      throw fail(ErrorCode.INVALID_SECRET, invalidSecret(secretItem));
+    }
   }
 
   /** Counts {@code v}, met for the first time: its steps, and what it allows. */
@@ -145,8 +172,8 @@ final class Decoder {
     if (kept(v, t)) {
       return v;
     }
-    path.index(index);
     enter(v);
+    path.index(index);
     Value out = value(v, t);
     depth--;
     path.pop();
@@ -157,12 +184,72 @@ final class Decoder {
     if (kept(v, t)) {
       return v;
     }
-    path.key(key);
     enter(v);
+    path.key(key);
     Value out = value(v, t);
     depth--;
     path.pop();
     return out;
+  }
+
+  /**
+   * Leaves {@code v}, a record that is the only argument of {@code tag}, to {@link #value}: {@code
+   * Tag { … }} is one level, so the record is at the variant's (spec §7.3).
+   */
+  private Value open(String tag, Value v, Typ t) {
+    if (depth >= lim.maxDepth()) {
+      throw tooDeep();
+    }
+    if (reading) {
+      path.key("value");
+    } else {
+      path.index(0);
+    }
+    return openHere(tag, (Value.Record) v, t);
+  }
+
+  /** {@link #open} without a step in the path. */
+  private Value openHere(String tag, Value.Record r, Typ t) {
+    count(r);
+    opened = new Opened(tag, r, t, null);
+    return null;
+  }
+
+  /**
+   * Decodes the payload a variant's method left. A value of 256 levels can have one at each, so this
+   * calls the record's method itself, to keep within a small stack.
+   */
+  private Value payload(Opened o) {
+    if (o.type == null) {
+      return reading ? readRecord(o.record, o.fields, true) : record(o.record, o.fields);
+    }
+    Typ t = inside(o.type);
+    Typ rt = t.resolve();
+    if (rt.kind != Kind.RECORD && rt.kind != Kind.MAP) {
+      return value(o.record, o.type);
+    }
+    budget();
+    boolean secret = t != o.type && enterSecret(o.type);
+    Value out = rt.kind == Kind.RECORD
+        ? reading ? readRecord(o.record, rt.rec, false) : record(o.record, rt.rec)
+        : reading ? readMap(o.record, rt.elem) : mapEntries(o.record, rt.elem);
+    finish(o.type, t, secret, out); // no rule: one stands only on a variant
+    return out;
+  }
+
+  /**
+   * Whether the JSON {@code j} read with {@code t} is a record, if it is valid: of a record type or
+   * a Map, also in a Secret, or an Any's {@code {"_rec": …}}.
+   */
+  private static boolean givesRecord(Value j, Typ t) {
+    if (!(j instanceof Value.Record r)) {
+      return false;
+    }
+    Typ rt = t.resolve();
+    while (rt.kind == Kind.SECRET) {
+      rt = rt.elem.resolve();
+    }
+    return rt.kind == Kind.RECORD || rt.kind == Kind.MAP || rt.kind == Kind.ANY && r.containsKey("_rec");
   }
 
   /**
@@ -211,34 +298,59 @@ final class Decoder {
   /** Starts {@code v}, a value one level deeper. */
   private void enter(Value v) {
     if (depth >= lim.maxDepth()) {
-      throw fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
+      throw tooDeep();
     }
     depth++;
     count(v);
   }
 
+  /** Fails for more steps than the values met so far allow. */
+  private void budget() {
+    if (steps[0] > allowed) {
+      throw overBudget();
+    }
+  }
+
+  private HausException overBudget() {
+    return fail(ErrorCode.STEP_BUDGET,
+        "decoding takes more than " + allowed + " steps, more than any schema needs for this value");
+  }
+
+  private HausException tooDeep() {
+    return fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
+  }
+
   /** Decodes {@code v} with {@code t}; the result is {@code v} itself when nothing changes. */
   private Value value(Value v, Typ t) {
-    if (steps[0] > allowed) {
-      throw fail(ErrorCode.STEP_BUDGET,
-          "decoding takes more than " + allowed + " steps, more than any schema needs for this value");
+    budget();
+    Typ in = inside(t);
+    boolean secret = in != t && enterSecret(t);
+    Typ rt = in.resolve();
+    int at = path.size();
+    Value out = switch (rt.kind) {
+      case MAYBE -> reading ? readMaybe(v, rt, in) : maybe(v, rt.elem, in);
+      case VARIANT -> reading ? readVariant(v, rt.vrt, in) : variant(v, rt.vrt, in);
+      default -> reading ? readJson(v, rt, in) : resolved(v, rt, in);
+    };
+    if (out == null) {
+      Opened o = opened;
+      Value y = payload(o);
+      path.truncate(at);
+      out = y == o.record && !reading ? v : new Value.Variant(o.tag, new Value[] {y});
     }
-    Typ rt = t.resolve();
-    // A secret first: a value may have one at each level, so it takes no frame more than it needs.
-    Value out = rt.kind == Kind.SECRET ? secret(v, rt.elem) : reading ? readJson(v, rt, t) : resolved(v, rt, t);
-    if (depth >= lim.maxDepth() && emptyLevel(out)) {
-      // An empty record, array or record payload is a level, as when parsing (spec §7), though
-      // it has nothing in it to nest.
-      throw fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
+    if (depth >= lim.maxDepth() && out.depth() > 0) {
+      // A level with nothing in it to nest is one too (spec §7.3): an empty record or array, or a
+      // Date or Uuid, which JSON writes as a string.
+      throw tooDeep();
     }
     // The type's rule (spec/rules.md §9.1), on the value the schema decoded, after its parts and
     // before any codec: the decoder's values are free of codecs, so an inner codec never changes
     // what a rule sees.
     // A rule stands only on a type written as a variant, so where the names lead.
-    if (rules && t.kind == Kind.REF && t.inst.head.typeRule != null) {
-      applyTypeRule(t.inst.head, out);
+    if (rules && in.kind == Kind.REF && in.inst.head.typeRule != null) {
+      applyTypeRule(in.inst.head, out);
     }
-    applyCodecs(t, out);
+    finish(t, in, secret, out);
     return out;
   }
 
@@ -288,21 +400,6 @@ final class Decoder {
     }
   }
 
-  /** Whether {@code v} is an empty record or array, or a variant with an empty record payload. */
-  private static boolean emptyLevel(Value v) {
-    switch (v.kind()) {
-      case ARRAY:
-        return ((Value.Array) v).size() == 0;
-      case RECORD:
-        return ((Value.Record) v).size() == 0;
-      case VARIANT:
-        Value.Record r = ((Value.Variant) v).payload();
-        return r != null && r.size() == 0;
-      default:
-        return false;
-    }
-  }
-
   private Value resolved(Value v, Typ rt, Typ t) {
     switch (rt.kind) {
       case TIME:
@@ -329,27 +426,11 @@ final class Decoder {
           throw mismatch(v, t);
         }
         return mapEntries((Value.Record) v, rt.elem);
-      case MAYBE: {
-        if (v instanceof Value.Variant) {
-          Value.Variant x = (Value.Variant) v;
-          if (x.tag().equals("None") && x.size() == 0) {
-            return v;
-          }
-          if (x.tag().equals("Some") && x.size() == 1) {
-            Value y = childAt(0, x.get(0), rt.elem);
-            return y == x.get(0) ? v : new Value.Variant("Some", new Value[] {y});
-          }
-        }
-        throw fail(notCase(v, "None", "Some"),
-            "expected None or Some(…) (" + SchemaTypes.describe(t) + "), found " + found(v, t));
-      }
       case RECORD:
         if (!(v instanceof Value.Record)) {
           throw mismatch(v, t);
         }
         return record((Value.Record) v, rt.rec);
-      case VARIANT:
-        return variant(v, rt.vrt, t);
       case PARAM:
         return v;
       default:
@@ -357,8 +438,33 @@ final class Decoder {
     }
   }
 
+  private Value maybe(Value v, Typ elem, Typ t) {
+    if (!(v instanceof Value.Variant x)) {
+      throw notMaybe(v, t);
+    }
+    if (x.tag().equals("None") && x.size() == 0) {
+      return v;
+    }
+    if (!x.tag().equals("Some") || x.size() != 1) {
+      throw notMaybe(v, t);
+    }
+    Value a = x.get(0);
+    if (a instanceof Value.Record) {
+      return open("Some", a, elem);
+    }
+    Value y = childAt(0, a, elem);
+    return y == a ? v : new Value.Variant("Some", new Value[] {y});
+  }
+
   private HausException mismatch(Value v, Typ t) {
     return fail(ErrorCode.TYPE_MISMATCH, "expected " + SchemaTypes.describe(t) + ", found " + found(v, t));
+  }
+
+  // Errors are made in methods of their own: their strings would widen the frames of the walk.
+
+  private HausException notMaybe(Value v, Typ t) {
+    return fail(notCase(v, "None", "Some"),
+        "expected None or Some(…) (" + SchemaTypes.describe(t) + "), found " + found(v, t));
   }
 
   /**
@@ -373,37 +479,56 @@ final class Decoder {
     return tag.equals(a) || tag.equals(b) ? ErrorCode.WRONG_PAYLOAD : ErrorCode.UNKNOWN_TAG;
   }
 
+  /** What {@code t} is without the {@code Secret}s around it, at most 4 (spec §14); {@code t} itself if there is none. */
+  private static Typ inside(Typ t) {
+    Typ in = t;
+    for (Typ rt = t.resolve(); rt.kind == Kind.SECRET; rt = in.resolve()) {
+      in = rt.elem;
+    }
+    return in;
+  }
+
   /**
-   * Decodes {@code v} as {@code item}, and replaces any error inside by one at the secret itself,
-   * with its type only (spec §15): messages quote values, keys and tags of the data, and paths may
-   * name keys. {@link Decoded} hides the value. Encoding refuses it ({@code cannot-encode}, at the
-   * secret, "decode.secret.encode-refused") unless the program passes {@code revealSecrets}.
+   * Enters a value of {@code t}, a {@code Secret}: whether it is the outermost. {@link Decoded} hides
+   * the value. Encoding refuses it ({@code cannot-encode}, at the secret,
+   * "decode.secret.encode-refused") unless the program passes {@code revealSecrets}.
    */
-  private Value secret(Value v, Typ item) {
+  private boolean enterSecret(Typ t) {
     if (encoding && !reveal) {
       throw fail(ErrorCode.CANNOT_ENCODE, SECRET_REFUSED);
     }
-    int at = path.size();
-    int d = depth;
-    try {
-      // Secrets directly around one another, at most 4 (spec §14), don't recurse.
-      List<Typ> around = new ArrayList<>(0);
-      Typ inner = item;
-      for (Typ rt = inner.resolve(); rt.kind == Kind.SECRET; rt = inner.resolve()) {
-        steps[0]++;
-        around.add(inner);
-        inner = rt.elem;
-      }
-      Value out = value(v, inner);
-      for (int i = around.size() - 1; i >= 0; i--) {
-        applyCodecs(around.get(i), out);
-      }
-      return out;
-    } catch (HausException e) {
-      path.truncate(at);
-      depth = d;
-      throw fail(ErrorCode.INVALID_SECRET, invalidSecret(item));
+    Typ item = t.resolve().elem;
+    for (Typ rt = item.resolve(); rt.kind == Kind.SECRET; rt = rt.elem.resolve()) {
+      steps[0]++;
     }
+    if (secretAt >= 0) {
+      return false;
+    }
+    secretAt = path.size();
+    secretItem = item;
+    return true;
+  }
+
+  /**
+   * Runs the codecs of {@code t} on {@code out}, after those of the types in its {@code Secret}s, the
+   * last {@code in}, and leaves the outermost {@code secret}.
+   */
+  private void finish(Typ t, Typ in, boolean secret, Value out) {
+    if (in != t) {
+      codecsInside(t.resolve().elem, out);
+      if (secret) {
+        secretAt = -1;
+      }
+    }
+    applyCodecs(t, out);
+  }
+
+  private void codecsInside(Typ t, Value out) {
+    Typ rt = t.resolve();
+    if (rt.kind == Kind.SECRET) {
+      codecsInside(rt.elem, out);
+    }
+    applyCodecs(t, out);
   }
 
   /** The reason of {@code invalid-secret} for a {@code Secret} of {@code item}: its type, and nothing of the value (spec §15). */
@@ -599,7 +724,7 @@ final class Decoder {
     }
     String s = ((Value.Text) x.get(0)).value();
     text(s);
-    String why = StdTime.problem(x);
+    String why = StdTime.problem(x, steps);
     if (why != null) {
       path.index(0);
       throw fail(ErrorCode.INVALID_TIME, why);
@@ -653,9 +778,9 @@ final class Decoder {
     return fail(ErrorCode.UNKNOWN_FIELD, SchemaText.quoteKey(k) + " is not a field of this closed record");
   }
 
-  private Value record(Value.Record r, RecordType rt) {
+  /** Puts the field of each key of {@code r} on {@link #fieldStack}; fails where required ones are missing. */
+  private void lookUp(Value.Record r, RecordType rt) {
     String[] keys = r.unsafeKeys();
-    Value[] values = r.unsafeValues();
     // Each key's field, looked up once; the keys are distinct, so all required fields are there
     // when as many keys name one. Missing fields are reported before anything else.
     int base = fieldTop;
@@ -676,6 +801,13 @@ final class Decoder {
       missingFields(r, rt);
     }
     fieldTop = base + keys.length;
+  }
+
+  private Value record(Value.Record r, RecordType rt) {
+    String[] keys = r.unsafeKeys();
+    Value[] values = r.unsafeValues();
+    int base = fieldTop;
+    lookUp(r, rt);
     // Unchanged until a field is dropped or a value changes; then the fields kept so far are copied.
     String[] outKeys = null;
     Value[] outValues = null;
@@ -751,23 +883,28 @@ final class Decoder {
         if (args.length == 0) {
           return v;
         }
-        throw wrongPayload(t, SchemaText.quote(x.tag()) + " takes no payload");
+        throw wrongArguments(x, c, t);
       case RECORD:
       case NAMED: {
         Value.Record r = x.payload();
         if (r == null) {
-          throw wrongPayload(t, SchemaText.quote(x.tag()) + " takes one argument, a record; found " + foundArgs(args));
+          throw wrongArguments(x, c, t);
         }
         // Tag { … }: the record is at the variant's level and place.
-        Value y = c.payload == Payload.RECORD ? record(r, c.rec) : first(r, c.named);
-        return y == r ? v : new Value.Variant(x.tag(), new Value[] {y});
+        if (c.payload == Payload.NAMED) {
+          return openHere(x.tag(), r, c.named);
+        }
+        opened = new Opened(x.tag(), r, null, c.rec);
+        return null;
       }
       default:
         break;
     }
     if (c.items.length != args.length) {
-      throw wrongPayload(t, SchemaText.quote(x.tag()) + " takes " + c.items.length + " argument" + (c.items.length == 1 ? "" : "s")
-          + " (" + SchemaTypes.describe(c.items) + "), found " + args.length);
+      throw wrongArguments(x, c, t);
+    }
+    if (args.length == 1 && args[0] instanceof Value.Record) {
+      return open(x.tag(), args[0], c.items[0]);
     }
     Value[] out = null;
     for (int i = 0; i < args.length; i++) {
@@ -787,6 +924,18 @@ final class Decoder {
     return fail(ErrorCode.UNKNOWN_TAG, t.holdsSecret()
         ? "expected " + SchemaTypes.tags(vt) + ", found a variant with another tag"
         : SchemaText.quote(tag) + " is not allowed here: expected " + SchemaTypes.tags(vt));
+  }
+
+  /** The case {@code c} with other arguments than it takes. */
+  private HausException wrongArguments(Value.Variant x, CaseType c, Typ t) {
+    Value[] args = x.unsafeArgs();
+    String takes = SchemaText.quote(x.tag()) + " takes ";
+    return wrongPayload(t, switch (c.payload) {
+      case NONE -> takes + "no payload";
+      case RECORD, NAMED -> takes + "one argument, a record; found " + foundArgs(args);
+      default -> takes + c.items.length + " argument" + (c.items.length == 1 ? "" : "s")
+          + " (" + SchemaTypes.describe(c.items) + "), found " + args.length;
+    });
   }
 
   /** A listed tag with a payload its case doesn't take. */
@@ -842,12 +991,6 @@ final class Decoder {
 
   /** Reads the JSON {@code j} (as the import reads it) with the type {@code t}, resolved {@code rt}. */
   private Value readJson(Value j, Typ rt, Typ t) {
-    if (SchemaTypes.isStdUuid(t)) {
-      if (!(j instanceof Value.Text)) {
-        throw jsonMismatch(j, t, "a string");
-      }
-      return new Value.Variant("Uuid", new Value[] {j});
-    }
     switch (rt.kind) {
       case STRING:
         if (j instanceof Value.Text) {
@@ -859,7 +1002,7 @@ final class Decoder {
           throw jsonMismatch(j, t, "a string");
         }
         Value.Variant v = new Value.Variant(rt.name, new Value[] {j});
-        String why = StdTime.problem(v);
+        String why = StdTime.problem(v, steps);
         if (why != null) {
           throw fail(ErrorCode.INVALID_TIME, why);
         }
@@ -937,29 +1080,28 @@ final class Decoder {
         if (!(j instanceof Value.Record)) {
           throw jsonMismatch(j, t, "an object");
         }
-        Value.Record r = (Value.Record) j;
-        String[] keys = r.unsafeKeys();
-        Value[] values = r.unsafeValues();
-        Value[] out = new Value[keys.length];
-        for (int i = 0; i < keys.length; i++) {
-          out[i] = childAt(keys[i], values[i], rt.elem);
-        }
-        return new Value.Record(keys, out, Keys.of(keys, keys.length));
+        return readMap((Value.Record) j, rt.elem);
       }
-      case MAYBE:
-        return readMaybe(j, rt, t);
       case RECORD:
         if (!(j instanceof Value.Record)) {
           throw jsonMismatch(j, t, "an object");
         }
         return readRecord((Value.Record) j, rt.rec, false);
-      case VARIANT:
-        return readVariant(j, rt.vrt, t);
       default:
         // A type parameter: only in the template of a generic type, which values aren't read with.
         imported(j, depth);
         return j;
     }
+  }
+
+  private Value readMap(Value.Record r, Typ elem) {
+    String[] keys = r.unsafeKeys();
+    Value[] values = r.unsafeValues();
+    Value[] out = new Value[keys.length];
+    for (int i = 0; i < keys.length; i++) {
+      out[i] = childAt(keys[i], values[i], elem);
+    }
+    return new Value.Record(keys, out, Keys.of(keys, keys.length));
   }
 
   private HausException jsonMismatch(Value j, Typ t, String form) {
@@ -998,7 +1140,13 @@ final class Decoder {
       if (isNull(j)) {
         return NONE;
       }
-      // Some(x) is one level deeper than the JSON shows.
+      // Some(x) is a level that the JSON doesn't show; a record x is at it.
+      if (givesRecord(j, rt.elem)) {
+        if (depth >= lim.maxDepth()) {
+          throw tooDeep();
+        }
+        return openHere("Some", (Value.Record) j, rt.elem);
+      }
       enter(j);
       Value item = value(j, rt.elem);
       depth--;
@@ -1014,11 +1162,14 @@ final class Decoder {
         onlyMembers(r, null);
         return NONE;
       case "Some":
-        return new Value.Variant("Some", new Value[] {childAt("value", member(r, "value", tag), rt.elem)});
+        break;
       default:
         throw fail(ErrorCode.UNKNOWN_TAG, t.holdsSecret() ? "expected None or Some, found another tag"
             : SchemaText.quote(tag) + " is not allowed here: expected None or Some");
     }
+    Value x = member(r, "value", tag);
+    return givesRecord(x, rt.elem) ? open(tag, x, rt.elem)
+        : new Value.Variant(tag, new Value[] {childAt("value", x, rt.elem)});
   }
 
   /**
@@ -1082,20 +1233,14 @@ final class Decoder {
   }
 
   private Value readVariant(Value j, VariantType vt, Typ t) {
-    if (vt.enumLike) {
+    if (SchemaTypes.isStdUuid(t)) {
       if (!(j instanceof Value.Text)) {
         throw jsonMismatch(j, t, "a string");
       }
-      String s = ((Value.Text) j).value();
-      if (!Scan.isTag(s)) {
-        throw fail(ErrorCode.INVALID_TAG, "expected a tag ([A-Z][A-Za-z0-9_]*), one of " + SchemaTypes.tags(vt)
-            + ", found " + SchemaText.quote(s));
-      }
-      CaseType c = vt.caseOf(s);
-      if (c == null) {
-        throw fail(ErrorCode.UNKNOWN_TAG, SchemaText.quote(s) + " is not allowed here: expected " + SchemaTypes.tags(vt));
-      }
-      return new Value.Variant(c.tag, new Value[0]);
+      return new Value.Variant("Uuid", new Value[] {j});
+    }
+    if (vt.enumLike) {
+      return readTag(j, vt, t);
     }
     if (!(j instanceof Value.Record)) {
       throw jsonMismatch(j, t, "an object with \"_tag\"");
@@ -1117,24 +1262,34 @@ final class Decoder {
       case NAMED: {
         reserved(c);
         // The record's fields beside "_tag", at the variant's level and place.
-        Value y = c.payload == Payload.RECORD ? readRecord(r, c.rec, true) : first(withoutTag(r), c.named);
-        return new Value.Variant(c.tag, new Value[] {y});
+        if (c.payload == Payload.NAMED) {
+          return openHere(c.tag, withoutTag(r), c.named);
+        }
+        opened = new Opened(c.tag, r, null, c.rec);
+        return null;
       }
       default:
         break;
     }
     if (c.items.length == 1) {
-      return new Value.Variant(c.tag, new Value[] {childAt("value", member(r, "value", tag), c.items[0])});
+      Value x = member(r, "value", tag);
+      return givesRecord(x, c.items[0]) ? open(c.tag, x, c.items[0])
+          : new Value.Variant(c.tag, new Value[] {childAt("value", x, c.items[0])});
     }
-    Value x = member(r, "values", tag);
+    return readArguments(r, c, t);
+  }
+
+  /** Reads the {@code "values"} of a case with several arguments. */
+  private Value readArguments(Value.Record r, CaseType c, Typ t) {
+    Value x = member(r, "values", c.tag);
     // A wrong payload is at the variant (§15), as in haus text.
     if (!(x instanceof Value.Array)) {
-      throw wrongPayload(t, SchemaText.quote(tag) + " takes " + c.items.length + " arguments, as an array in \"values\"; found "
+      throw wrongPayload(t, SchemaText.quote(c.tag) + " takes " + c.items.length + " arguments, as an array in \"values\"; found "
           + describeJson(x, t));
     }
     Value[] a = ((Value.Array) x).unsafeItems();
     if (a.length != c.items.length) {
-      throw wrongPayload(t, SchemaText.quote(tag) + " takes " + c.items.length + " arguments, found " + a.length);
+      throw wrongPayload(t, SchemaText.quote(c.tag) + " takes " + c.items.length + " arguments, found " + a.length);
     }
     path.key("values");
     Value[] args = new Value[a.length];
@@ -1143,6 +1298,23 @@ final class Decoder {
     }
     path.pop();
     return new Value.Variant(c.tag, args);
+  }
+
+  /** Reads a value of a variant whose cases are tags alone, a string. */
+  private Value readTag(Value j, VariantType vt, Typ t) {
+    if (!(j instanceof Value.Text)) {
+      throw jsonMismatch(j, t, "a string");
+    }
+    String s = ((Value.Text) j).value();
+    if (!Scan.isTag(s)) {
+      throw fail(ErrorCode.INVALID_TAG, "expected a tag ([A-Z][A-Za-z0-9_]*), one of " + SchemaTypes.tags(vt)
+          + ", found " + SchemaText.quote(s));
+    }
+    CaseType c = vt.caseOf(s);
+    if (c == null) {
+      throw fail(ErrorCode.UNKNOWN_TAG, SchemaText.quote(s) + " is not allowed here: expected " + SchemaTypes.tags(vt));
+    }
+    return new Value.Variant(c.tag, new Value[0]);
   }
 
   /** The members of an object other than {@code "_tag"}, as a record. */
@@ -1179,14 +1351,14 @@ final class Decoder {
 
   /**
    * Checks the nesting of a value the import gave (§16.1), for a value at {@code d} (a record
-   * payload counts as the variant's level).
+   * payload counts as the variant's level). An empty array or record is a level too (§7).
    */
   private void imported(Value v, int d) {
     switch (v.kind()) {
       case ARRAY: {
         Value[] a = ((Value.Array) v).unsafeItems();
-        if (a.length > 0 && d >= lim.maxDepth()) {
-          throw fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
+        if (d >= lim.maxDepth()) {
+          throw tooDeep();
         }
         for (int i = 0; i < a.length; i++) {
           path.index(i);
@@ -1197,8 +1369,8 @@ final class Decoder {
       }
       case RECORD: {
         Value.Record r = (Value.Record) v;
-        if (r.size() > 0 && d >= lim.maxDepth()) {
-          throw fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
+        if (d >= lim.maxDepth()) {
+          throw tooDeep();
         }
         for (int i = 0; i < r.size(); i++) {
           path.key(r.keyAt(i));

@@ -40,6 +40,7 @@ val smallStackTest by tasks.registering(Test::class) {
     filter {
         includeTestsMatching("org.hausfmt.SmallStackTest")
         includeTestsMatching("org.hausfmt.SchemaDepthTest")
+        includeTestsMatching("org.hausfmt.JsonDepthTest")
         includeTestsMatching("org.hausfmt.RuleDepthTest")
     }
 }

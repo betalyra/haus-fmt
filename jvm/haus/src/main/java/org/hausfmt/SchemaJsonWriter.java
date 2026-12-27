@@ -16,6 +16,13 @@ final class SchemaJsonWriter {
   private final Output out;
   private final StringBuilder b;
   private final Path path = new Path();
+  /**
+   * The outermost {@code Secret} the value is in: how many steps lead to it, or -1 outside one, and
+   * its type inside.
+   */
+  private int secretAt = -1;
+
+  private Typ secretItem;
 
   SchemaJsonWriter(Output out) {
     this.out = out;
@@ -30,9 +37,40 @@ final class SchemaJsonWriter {
     return path.error(code, reason);
   }
 
-  /** Writes {@code v}, which the type {@code t} decoded (or encoded). */
-  void value(Value v, Typ t) {
+  /** Writes {@code v}, the whole value, which the type {@code t} decoded (or encoded). */
+  void write(Value v, Typ t) {
+    try {
+      value(v, t);
+    } catch (HausException e) {
+      if (secretAt < 0) {
+        throw e;
+      }
+      // At the secret, with its type only (spec §15), as in the decoder.
+      path.truncate(secretAt);
+      throw fail(ErrorCode.INVALID_SECRET, Decoder.invalidSecret(secretItem));
+    }
+  }
+
+  /** Leaves a part of the value, and the secret that it was. */
+  private void leave() {
+    path.pop();
+    if (path.size() < secretAt) {
+      secretAt = -1;
+    }
+  }
+
+  // A value of 256 levels can have a record in a secret in a Maybe at each: that takes as few frames
+  // as possible, to keep within a small stack (spec §7.3).
+
+  private void value(Value v, Typ t) {
     out.sync();
+    for (Typ rt = t.resolve(); rt.kind == Kind.SECRET; rt = t.resolve()) {
+      t = rt.elem;
+      if (secretAt < 0) {
+        secretAt = path.size();
+        secretItem = t;
+      }
+    }
     if (SchemaTypes.isStdUuid(t)) {
       if (v instanceof Value.Variant && ((Value.Variant) v).size() == 1
           && ((Value.Variant) v).get(0) instanceof Value.Text) {
@@ -114,7 +152,7 @@ final class SchemaJsonWriter {
             }
             path.index(i);
             value(a[i], rt.elem);
-            path.pop();
+            leave();
           }
           b.append(']');
           return;
@@ -125,7 +163,9 @@ final class SchemaJsonWriter {
           Value.Record r = (Value.Record) v;
           b.append('{');
           for (int i = 0; i < r.size(); i++) {
-            member(i == 0, r.keyAt(i), r.valueAt(i), rt.elem);
+            enter(i == 0, r.keyAt(i));
+            value(r.valueAt(i), rt.elem);
+            leave();
           }
           b.append('}');
           return;
@@ -133,21 +173,6 @@ final class SchemaJsonWriter {
         break;
       case MAYBE:
         maybe(v, rt);
-        return;
-      case SECRET:
-        int at = path.size();
-        try {
-          // Secrets directly around one another, at most 4 (spec §14), don't recurse.
-          Typ inner = rt.elem;
-          while (inner.resolve().kind == Kind.SECRET) {
-            inner = inner.resolve().elem;
-          }
-          value(v, inner);
-        } catch (HausException e) {
-          // At the secret, with its type only (spec §15), as in the decoder.
-          path.truncate(at);
-          throw fail(ErrorCode.INVALID_SECRET, Decoder.invalidSecret(rt.elem));
-        }
         return;
       case RECORD:
         if (v instanceof Value.Record) {
@@ -169,16 +194,14 @@ final class SchemaJsonWriter {
     throw fail(ErrorCode.CANNOT_ENCODE, "expected " + SchemaTypes.describe(t) + ", found " + Decoder.found(v, t));
   }
 
-  /** Writes {@code "key": value}, after a comma unless first. */
-  private void member(boolean first, String k, Value x, Typ t) {
+  /** Writes {@code "key":}, after a comma unless first, and steps to its value. */
+  private void enter(boolean first, String k) {
     if (!first) {
       b.append(',');
     }
     string(k);
     b.append(':');
     path.key(k);
-    value(x, t);
-    path.pop();
   }
 
   /** Writes the fields of {@code r} the record type lists; returns whether none was written and {@code first} still holds. */
@@ -188,7 +211,9 @@ final class SchemaJsonWriter {
       if (f == null) {
         continue; // ignored by an open record
       }
-      member(first, r.keyAt(i), r.valueAt(i), f.typ());
+      enter(first, r.keyAt(i));
+      value(r.valueAt(i), f.typ());
+      leave();
       first = false;
     }
     return first;
@@ -212,7 +237,7 @@ final class SchemaJsonWriter {
       value(x.get(0), rt.elem);
       b.append('}');
     }
-    path.pop();
+    leave();
   }
 
   private void variant(Value.Variant x, VariantType vt) {
@@ -243,7 +268,7 @@ final class SchemaJsonWriter {
       b.append(",\"value\":");
       path.index(0);
       value(args[0], c.items[0]);
-      path.pop();
+      leave();
     } else if (c.payload == Payload.POSITIONAL) {
       b.append(",\"values\":[");
       for (int i = 0; i < args.length; i++) {
@@ -252,7 +277,7 @@ final class SchemaJsonWriter {
         }
         path.index(i);
         value(args[i], c.items[i]);
-        path.pop();
+        leave();
       }
       b.append(']');
     }

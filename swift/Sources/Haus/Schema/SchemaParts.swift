@@ -28,7 +28,8 @@ struct Parts {
         case value
         /// `.values[i]`, in JSON.
         case values
-        /// No step for the one part: the JSON of a `Maybe` that writes `None` as `null`.
+        /// No step for the one part: the JSON of a `Maybe` that writes `None`
+        /// as `null`, and what a `Secret` holds.
         case none
     }
 
@@ -94,6 +95,21 @@ struct Parts {
         }
     }
 
+    /// Whether they are one argument, which decodes to a record if it is
+    /// valid: in JSON the type says so, or an `Any`'s `{"_rec": …}`.
+    func holdOnlyRecord(json: Bool) -> Bool {
+        guard tag != nil, case .items(let items) = source, items.count == 1, case .record(let r) = items[0] else {
+            return false
+        }
+        guard json, var type = type(0)?.resolved else { return true }
+        while case .secret(let item) = type.kind { type = item.resolved }
+        return switch type.kind {
+        case .record, .map: true
+        case .builtin(.any): r["_rec"] != nil
+        default: false
+        }
+    }
+
     /// The parts' values as given.
     fileprivate var values: [HausValue] {
         switch source {
@@ -132,7 +148,19 @@ struct OpenParts {
     /// all are unchanged.
     private(set) var results: [HausValue]?
 
-    init(_ parts: Parts) { self.parts = parts }
+    /// The levels it adds (spec §7.3): 1, or 0 around the record of `Tag { … }`.
+    let levels: Int
+    /// The container's type, if it has a rule to check.
+    let ruled: Instance?
+    /// For the value of a `Secret`, its one part: the type inside.
+    let secret: SchemaNode?
+
+    init(_ parts: Parts, ruled: Instance?, levels: Int, secret: SchemaNode? = nil) {
+        self.parts = parts
+        self.ruled = ruled
+        self.levels = levels
+        self.secret = secret
+    }
 
     /// The steps of the path to the part being decoded.
     var path: [PathStep] { parts.path(at) }

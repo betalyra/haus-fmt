@@ -153,6 +153,8 @@ final class SchemaLoader {
         // A package's schema.haus as the entry file is that package, one of the compile's (spec
         // §13.3, packages.identity.entry-package): a package given with its name and other files is
         // a second one, duplicate-package.
+        // The packages given are compared without it first: they are given whatever is compiled.
+        new PackageRegistry(src.packages, files, src.bytes);
         given = new ArrayList<>();
         given.add(HausPackage.entry(found, src.entry, src.text));
         given.addAll(src.packages);

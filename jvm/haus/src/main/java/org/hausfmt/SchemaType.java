@@ -174,7 +174,7 @@ public final class SchemaType {
   }
 
   private void json(Output out, Value v, DecodeOptions options) {
-    new SchemaJsonWriter(out).value(encode(v, options), t);
+    new SchemaJsonWriter(out).write(encode(v, options), t);
   }
 
   /**

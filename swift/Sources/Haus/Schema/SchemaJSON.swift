@@ -156,7 +156,7 @@ extension SchemaWalker {
         case (.maybe(let element), _):
             return try planMaybe(j, element, rt, t)
         case (.secret(let item), _):
-            return .secret(j, item)
+            return .secret(item)
         case (.variant(let shape), _):
             return try planVariantJSON(j, shape, t)
         case (.param, _), (.ref, _):
@@ -339,7 +339,7 @@ extension SchemaWalker {
             // The record's fields beside "_tag", at the variant's level and place.
             return .parts(Parts(.fields(r), try types(of: r, fields, payload: true), tag: c.hausTag))
         case .named(let named):
-            return .payload(tag: c.hausTag, .record(withoutTag(r)), named)
+            return try planNamed(r, named, c.hausTag)
         case .positional(let items) where items.count == 1:
             let x = try member(r, "value")
             return .parts(Parts(.items([x]), .each(items), tag: c.hausTag, steps: .value))
@@ -422,10 +422,9 @@ func normalizeJSONNumber(_ s: String) -> String {
 
 // ── writing ─────────────────────────────────────────────────────
 
-/// Writes a value that the type encoded, with its type. As in decoding, a
-/// container is first opened (written up to its parts, ``Opened``) by a
-/// function that returns before its parts are written, so that the recursion,
-/// `value`, has one small frame per level.
+/// Writes a value that the type encoded, with its type. As in decoding, the
+/// containers being written (``Opened``) are on a stack of their own, so that
+/// no nesting takes the thread's stack.
 struct SchemaJSONWriter {
     private var path: [PathStep] = []
     /// Inside a `Secret`: how many steps lead to it, the outermost. An error
@@ -440,8 +439,12 @@ struct SchemaJSONWriter {
         /// Write a comma before the first part too (the fields beside `"_tag"`).
         let commaFirst: Bool
         let close: String
+        /// The part to write next.
+        var at = 0
         /// The parts written so far.
         var written = 0
+        /// The writer's ``secretSteps`` outside it.
+        var outerSecret: Int?
 
         init(_ parts: Parts, keyed: Bool = false, commaFirst: Bool = false, close: String) {
             self.parts = parts
@@ -465,18 +468,44 @@ struct SchemaJSONWriter {
         fail(.cannotEncode, "expected \(t.described), found \(kind(v))")
     }
 
-    /// Writes `v`, which the type `t` encoded.
-    mutating func value(_ v: HausValue, _ t: SchemaNode, to out: inout Output) throws(HausError) {
-        let outer = secretSteps
-        if let opened = try open(v, t, to: &out) {
-            for i in 0..<opened.parts.count where out.goesOn() {
-                guard let type = start(opened, i, to: &out) else { continue }
-                try value(opened.parts.item(i), type, to: &out)
+    /// Writes `root`, which `type` encoded.
+    mutating func value(_ root: HausValue, _ type: SchemaNode, to out: inout Output) throws(HausError) {
+        var stack: [Opened] = []
+        var (v, t) = (root, type)
+        while true {
+            let outer = secretSteps
+            if let opened = try open(v, t, to: &out) {
+                opened.outerSecret = outer
+                stack.append(opened)
+            } else {
+                secretSteps = outer
+                if stack.isEmpty { return }
                 path.removeLast()
             }
-            out += opened.close.utf8
+            // The next part, after the containers that are at their end.
+            while let top = stack.last {
+                if out.goesOn(), let next = nextPart(top, to: &out) {
+                    (v, t) = next
+                    break
+                }
+                out += top.close.utf8
+                secretSteps = top.outerSecret
+                stack.removeLast()
+                if stack.isEmpty { return }
+                path.removeLast()
+            }
         }
-        secretSteps = outer
+    }
+
+    /// Starts the next part of a container, and returns it with its type; nil
+    /// at its end.
+    private mutating func nextPart(_ opened: Opened, to out: inout Output) -> (HausValue, SchemaNode)? {
+        while opened.at < opened.parts.count {
+            let i = opened.at
+            opened.at += 1
+            if let type = start(opened, i, to: &out) { return (opened.parts.item(i), type) }
+        }
+        return nil
     }
 
     /// Starts part `i` of a container: writes its separator and key, and

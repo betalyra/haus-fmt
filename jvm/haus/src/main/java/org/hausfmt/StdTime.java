@@ -250,7 +250,7 @@ public final class StdTime {
     if (!isType(type)) {
       throw new IllegalArgumentException(type + " is not a std/time type (it has " + String.join(", ", TYPES) + ")");
     }
-    String reason = problem(new Value.Variant(type, new Value[] {new Value.Text(text)}));
+    String reason = problem(new Value.Variant(type, new Value[] {new Value.Text(text)}), new long[1]);
     if (reason != null) {
       throw HausException.of(ErrorCode.INVALID_TIME, reason);
     }
@@ -258,10 +258,11 @@ public final class StdTime {
 
   /**
    * Null if {@code v}, a std/time type's tag around one string, is a valid value of that type,
-   * else why not: the string, the type, and the message of its rule's failure (rules.md §9.3).
+   * else why not: the string, the type, and the message of its rule's failure (rules.md §9.3). The
+   * steps of the rule are added to {@code meter[0]}.
    */
-  static String problem(Value.Variant v) {
-    String why = Rules.BY_TYPE.get(v.tag()).check(v);
+  static String problem(Value.Variant v, long[] meter) {
+    String why = Rules.BY_TYPE.get(v.tag()).check(v, meter);
     if (why == null) {
       return null;
     }

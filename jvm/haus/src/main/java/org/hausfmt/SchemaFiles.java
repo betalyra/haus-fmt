@@ -1186,27 +1186,37 @@ final class SchemaFiles {
     return show(pkg != null ? pkg.dir : parent(schemaPath));
   }
 
+  /** The most characters of a path that a message shows (spec §9, item 2). */
+  private static final int SHOWN_PATH = 256;
+
   /**
-   * A path for a message, as given, with its control and bidirectional characters escaped (spec
-   * §9).
+   * A path for a message, as given, with its control and bidirectional characters escaped, and at
+   * most 256 characters as shown: a longer one is cut to whole characters, never inside an escape,
+   * and marked with {@code …} (spec §9, item 2).
    */
   static String shown(String path) {
-    StringBuilder b = null;
+    StringBuilder b = new StringBuilder();
+    int shown = 0;
+    int cut = -1; // the length of b where the path is cut if it is too long
     for (int i = 0; i < path.length(); ) {
       int cp = path.codePointAt(i);
-      int next = i + Character.charCount(cp);
-      boolean escape = Scan.needsEscape(cp) || cp == 0x61C || cp == 0x200E || cp == 0x200F;
-      if (escape && b == null) {
-        b = new StringBuilder(path.length() + 16).append(path, 0, i);
-      }
-      if (escape) {
+      int before = b.length();
+      if (Scan.needsEscape(cp) || cp == 0x61C || cp == 0x200E || cp == 0x200F) {
         Quoting.appendUnicodeEscape(b, cp);
-      } else if (b != null) {
-        b.append(path, i, next);
+      } else {
+        b.appendCodePoint(cp);
       }
-      i = next;
+      shown += b.codePointCount(before, b.length());
+      if (cut < 0 && shown > SHOWN_PATH - 1) {
+        cut = before;
+      }
+      if (shown > SHOWN_PATH) {
+        b.setLength(cut);
+        return b.append('…').toString();
+      }
+      i += Character.charCount(cp);
     }
-    return b == null ? path : b.toString();
+    return b.toString();
   }
 
   /**

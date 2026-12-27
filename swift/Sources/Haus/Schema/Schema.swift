@@ -150,8 +150,11 @@ public struct HausSchema: Sendable {
                     manifest: p.manifest, manifestText: p.manifestText, schemaText: sources.text,
                     origin: .directory(p.dir)))
         }
+        let files = SchemaFiles(root: sources.root)
+        // The packages given are compared without it first: they are given whatever is compiled.
+        if entry != nil { _ = try PackageRegistry(given: sources.packages, files: files) }
         let registry = try PackageRegistry(
-            given: (entry.map { [$0] } ?? []) + sources.packages, files: SchemaFiles(root: sources.root))
+            given: (entry.map { [$0] } ?? []) + sources.packages, files: files)
         let loader = SchemaLoader(options: options, sources: sources, registry: registry)
         try loader.run(sources.text, path: sources.path)
         return loader

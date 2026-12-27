@@ -171,21 +171,21 @@ func quoteForMessage(_ text: String) -> String {
 let maxShown = 40
 
 /// `text` as a message shows it (spec §9): each character as `shown` writes
-/// it, and at most ``maxShown`` characters as shown. A longer text keeps the
-/// whole pieces that fit in one less and ends with `…`, so a cut never falls
+/// it, and at most `max` characters as shown. A longer text keeps the whole
+/// pieces that fit in one less and ends with `…`, so a cut never falls
 /// inside an escape.
-func capped(_ text: String, _ shown: (Unicode.Scalar) -> String) -> String {
+func capped(_ text: String, at max: Int = maxShown, _ shown: (Unicode.Scalar) -> String) -> String {
     var pieces: [String] = []
     var used = 0
     for c in text.unicodeScalars {
         let piece = shown(c)
         used += piece.unicodeScalars.count
         // Too long: cut, keeping what fits with the `…`.
-        if used > maxShown {
+        if used > max {
             var kept = 0
             let fits = pieces.prefix { p in
                 kept += p.unicodeScalars.count
-                return kept < maxShown
+                return kept < max
             }
             return fits.joined() + "…"
         }

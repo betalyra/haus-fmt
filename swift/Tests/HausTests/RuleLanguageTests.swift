@@ -395,6 +395,32 @@ struct RuleCostTests {
 /// The meaning of patterns and conditions (spec/rules.md §5, §6, §9), on
 /// the examples of the text.
 struct RuleMeaningTests {
+    /// Arithmetic on the length of a text beyond the default limit is exact,
+    /// whatever its size (rules.md §6.5).
+    @Test func lengthsBeyondTheDefaultTextLimit() throws {
+        let n = 16_777_217
+        let limits = Limits(maxTextLength: 20_000_000)
+        let text = try HausValue.string(String(repeating: "a", count: n), limits: limits)
+        let value = try HausValue.variant("T", [text], limits: limits)
+        let times = " * 9223372036854775807"
+        for (condition, holds) in [
+            ("(len(s) * 536870911) mod 2 == 1", true), ("(len(s) * 536870911) mod 2 == 0", false),
+            ("(((len(s) div \(n))\(times))\(times))\(times) > 0", true),
+        ] {
+            let schema = try HausSchema(
+                parsing: """
+                    type T = closed < T String >
+                      by "x"
+                      where T(s): \(condition)
+                      ok T("a")
+                      bad T("")
+                    """)
+            var code: HausError.Code?
+            do { _ = try schema.type("T").decode(value, limits: limits) } catch { code = error.code }
+            #expect(code == (holds ? nil : .ruleRejected), "\(condition)")
+        }
+    }
+
     /// The rule `where T(s): CONDITION` on a String, through a batch file.
     static func check(_ defs: String, _ condition: String, _ s: String) throws -> String? {
         let text = """
