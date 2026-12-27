@@ -837,7 +837,8 @@ priv fn unwrap_envelope(j: JsonValue, mut path: Vec<PathStep>) -> view JsonValue
 }
 
 pub fn from_haus_json_bytes(data: [u8], lim: Limits) -> Value fails { DecodeError } {
-    let max_jdepth = 4 * lim.max_depth + 1
+    // The envelope, and four levels for each `Tag { key: … }` (spec §16.2).
+    let max_jdepth = 4 * lim.max_depth + 2
     let j = match try parse_json_inner(data, lim, max_jdepth, true, true) {
         .Ok(v) => move v
         .Err(e) => fail syn_to_dec(e)
@@ -1017,7 +1018,7 @@ priv fn schema_can_be_null(schema: CompiledSchema, start_tid: u64) -> bool {
                 seen.insert(rtid, chain.len())
                 chain.push((rtid, true))
                 // Some(T) is cases[1]
-                let inner = match v.cases[1].payload {
+                let inner = match schema.cases[v.cases[1]].payload {
                     .Args(xs) => xs[0]
                     _ => rtid
                 }
@@ -1064,14 +1065,14 @@ priv fn kind_of_json(j: JsonValue) -> str {
 }
 
 /// The first field of a tagged record that JSON uses for the tag or its payload.
-priv fn reserved_field(rec: CompiledRecord) -> Option<str> {
+priv fn reserved_field(schema: CompiledSchema, rec: CompiledRecord) -> Option<str> {
     let first = rec.fields.len()
     for name in ["_tag", "_args"] {
-        if find_record_field(rec, name, 0) is .Some(i) {
+        if find_record_field(schema, rec, name, 0) is .Some(i) {
             first = std.num.min(first, i)
         }
     }
-    if first < rec.fields.len() { .Some(rec.fields[first].key.clone()) } else { .None }
+    if first < rec.fields.len() { .Some(schema.names[rec.fields[first].key_id].clone()) } else { .None }
 }
 
 priv fn to_schema_json_rec(
@@ -1166,7 +1167,7 @@ priv fn to_schema_json_rec(
             let next: u64 = 0
             let ms: Vec<JsonMember> = Vec.with_capacity(fs.len())
             for f in fs {
-                if find_record_field(rec, f.key, next) is .Some(fi) {
+                if find_record_field(schema, rec, f.key, next) is .Some(fi) {
                     next = fi + 1
                     let ftid = rec.fields[fi].ty
                     path.push(.Key(f.key.clone()))
@@ -1188,7 +1189,7 @@ priv fn to_schema_json_rec(
                 fail err_at_path("type-mismatch", path.view_of(), "expected True or False")
             }
             if var.kind == .Maybe {
-                let inner_tid = match var.cases[1].payload {
+                let inner_tid = match schema.cases[var.cases[1]].payload {
                     .Args(xs) => xs[0]
                     _ => rtid
                 }
@@ -1211,7 +1212,7 @@ priv fn to_schema_json_rec(
                 }
                 fail err_at_path("type-mismatch", path.view_of(), "expected None or Some(…)")
             }
-            let found_case = find_variant_case(var, tag)
+            let found_case = find_variant_case(schema, var, tag)
             let .Some(ci) = found_case else {
                 if var.closed {
                     fail err_at_path("unknown-tag", path.view_of(), "unknown tag ${quote_text(tag)}")
@@ -1234,7 +1235,7 @@ priv fn to_schema_json_rec(
                 }
                 return .Str(tag.clone())
             }
-            let c = var.cases[ci]
+            let c = schema.cases[var.cases[ci]]
             match c.payload {
                 .Nothing => {
                     if !args.is_empty() {
@@ -1253,13 +1254,13 @@ priv fn to_schema_json_rec(
                     let .Record(rec) = schema.types[rr].shape else {
                         fail err_at_path("type-mismatch", path.view_of(), "expected a record")
                     }
-                    if reserved_field(rec) is .Some(reserved) {
+                    if reserved_field(schema, rec) is .Some(reserved) {
                         fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${reserved}")
                     }
                     let next: u64 = 0
                     let ms: Vec<JsonMember> = [JsonMember { key: "_tag", value: .Str(tag.clone()) }]
                     for f in fs {
-                        if find_record_field(rec, f.key, next) is .Some(fi) {
+                        if find_record_field(schema, rec, f.key, next) is .Some(fi) {
                             next = fi + 1
                             let ftid = rec.fields[fi].ty
                             path.push(.Key(f.key.clone()))
@@ -1555,7 +1556,7 @@ priv fn from_schema_json_rec(
             let next: u64 = 0
             let out: Vec<Field> = []
             for m in ms {
-                if find_record_field(rec, m.key, next) is .Some(fi) {
+                if find_record_field(schema, rec, m.key, next) is .Some(fi) {
                     next = fi + 1
                     let ftid = rec.fields[fi].ty
                     path.push(.Key(m.key.clone()))
@@ -1580,7 +1581,7 @@ priv fn from_schema_json_rec(
                 }
             }
             if var.kind == .Maybe {
-                let inner_tid = match var.cases[1].payload {
+                let inner_tid = match schema.cases[var.cases[1]].payload {
                     .Args(xs) => xs[0]
                     _ => rtid
                 }
@@ -1625,7 +1626,7 @@ priv fn from_schema_json_rec(
                 if !is_valid_tag(s) {
                     fail err_at_path("invalid-tag", path.view_of(), "not a tag name")
                 }
-                if find_variant_case(var, s).is_none() {
+                if find_variant_case(schema, var, s).is_none() {
                     fail err_at_path("unknown-tag", path.view_of(), "unknown tag ${quote_text(s)}")
                 }
                 return .Variant { tag: s.clone(), args: [] }
@@ -1635,7 +1636,7 @@ priv fn from_schema_json_rec(
                 fail err_at_path("type-mismatch", path.view_of(), "expected an object with \"_tag\", found ${found}")
             }
             let tag = read_tag_member(r_secret, ms.view_of(), path.view_of())?
-            let found_case = find_variant_case(var, tag)
+            let found_case = find_variant_case(schema, var, tag)
             let .Some(ci) = found_case else {
                 if var.closed {
                     let found = if r_secret { "a tag" } else { quote_text(tag) }
@@ -1677,7 +1678,7 @@ priv fn from_schema_json_rec(
                 }
                 return .Variant { tag: move tag, args: [.Record(move fs)] }
             }
-            let c = var.cases[ci]
+            let c = schema.cases[var.cases[ci]]
             match c.payload {
                 .Nothing => {
                     let empty_allow: Vec<str> = []
@@ -1689,7 +1690,7 @@ priv fn from_schema_json_rec(
                     let .Record(rec) = schema.types[rr].shape else {
                         fail err_at_path("type-mismatch", path.view_of(), "expected a record")
                     }
-                    if reserved_field(rec) is .Some(reserved) {
+                    if reserved_field(schema, rec) is .Some(reserved) {
                         fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${reserved}")
                     }
                     let next: u64 = 0
@@ -1698,7 +1699,7 @@ priv fn from_schema_json_rec(
                         if m.key == "_tag" {
                             continue
                         }
-                        if find_record_field(rec, m.key, next) is .Some(fi) {
+                        if find_record_field(schema, rec, m.key, next) is .Some(fi) {
                             next = fi + 1
                             let ftid = rec.fields[fi].ty
                             path.push(.Key(m.key.clone()))

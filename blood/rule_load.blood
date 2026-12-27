@@ -978,7 +978,7 @@ priv fn one_case_of_ty(schema: CompiledSchema, tid: u64) -> Option<(u64, Compile
         if schema.defs[def_idx].one_place {
             if schema.types[inst.body].shape is .Variant(v) {
                 if v.cases.len() == 1 {
-                    return .Some((def_idx, v.cases[0].clone()))
+                    return .Some((def_idx, schema.cases[v.cases[0]].clone()))
                 }
             }
         }
@@ -1021,7 +1021,7 @@ priv fn fit_binder_rec(
             }
             .Bind(inner) => {
                 match one_case_of_ty(schema, t) {
-                    .Some((def_idx, cc)) if cc.tag == inner.tag => {
+                    .Some((def_idx, cc)) if schema.names[cc.tag_id] == inner.tag => {
                         nests.push(BoundNest { inside, at, of_def: def_idx })
                         let nest_num = nests.len()
                         fit_binder_rec(schema, inner, cc, nest_num, mut names, mut nests, mut taken)?
@@ -1764,11 +1764,8 @@ priv fn load_type_rule(
             if schema.types[body_tid].shape is .Variant(cv) {
                 for alt in v_ast.alts {
                     if alt is .Case(ca) {
-                        for cc in cv.cases {
-                            if cc.tag == ca.tag {
-                                own.insert(ca.tag.clone(), cc.clone())
-                                break
-                            }
+                        if find_variant_case(schema, cv, ca.tag) is .Some(at) {
+                            own.insert(ca.tag.clone(), schema.cases[cv.cases[at]].clone())
                         }
                     }
                 }
@@ -2082,7 +2079,7 @@ pub fn sum_rule_steps(schema: CompiledSchema, types: [TypeRuleCost]) -> Vec<Vec<
                     if schema.defs[n.of_def].own_inst is .Some(oiid) {
                         let body_tid = schema.insts[oiid].body
                         if schema.types[body_tid].shape is .Variant(cv) && cv.cases.len() == 1 {
-                            let ck = "${n.of_def}:${cv.cases[0].tag}"
+                            let ck = "${n.of_def}:${schema.names[schema.cases[cv.cases[0]].tag_id]}"
                             if clause_map.lookup(ck).is_some() {
                                 list.push((move ck, 0))
                             }

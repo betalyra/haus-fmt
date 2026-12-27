@@ -92,19 +92,19 @@ priv struct RawNotice {
 
 priv struct NameTable {
     by_text: Map<str, u64>
-    count: u64
+    texts: Vec<str>
 }
 
 priv fn NameTable.new() -> NameTable {
-    NameTable { by_text: Map.new(), count: 0 }
+    NameTable { by_text: Map.new(), texts: [] }
 }
 
 priv fn NameTable.intern(mut nt: NameTable, s: str) -> u64 {
     if nt.by_text.lookup(s) is .Some(id) {
         return id
     }
-    let id = nt.count
-    nt.count += 1
+    let id = nt.texts.len()
+    nt.texts.push(s.clone())
     nt.by_text.insert(s.clone(), id)
     id
 }
@@ -838,7 +838,7 @@ priv struct InstCtx {
     cost: LoadCost
     types: Vec<CompiledTy>
     insts: Vec<CompiledInst>
-    next_cid: u64
+    cases: Vec<CompiledCase>
     todo: Vec<u64>
     own: Vec<u64>
     terms: Map<str, u64>
@@ -849,12 +849,63 @@ priv struct InstCtx {
     seen: Vec<u64>
     shape_gen: u64
     names: NameTable
+    /// Nodes of generic types as written, where `nodes` has them without the spreads that add nothing.
+    whole: Map<u64, GNode>
+}
+
+/// Leave the spreads of empty types out of a generic type's node `n`: each of
+/// its instances would look at them again.
+priv fn InstCtx.drop_empty_spreads(mut st: InstCtx, n: u64) {
+    let kept: Vec<GMember> = []
+    let all: u64 = 0
+    match st.nodes[n].kind {
+        .Record { closed: _, members } | .Variant { closed: _, members } => {
+            all = members.len()
+            for m in members {
+                let empty = if m is .Spread { def_idx, .. } {
+                    match st.types[st.resolve_ty(st.own[def_idx])].shape {
+                        .Record(rec) => rec.fields.is_empty()
+                        .Variant(v) => v.cases.is_empty()
+                        _ => false
+                    }
+                } else {
+                    false
+                }
+                if !empty {
+                    kept.push(m.clone())
+                }
+            }
+        }
+        _ => return
+    }
+    if kept.len() == all {
+        return
+    }
+    let node = st.nodes[n].clone()
+    let kind: GNodeKind = match node.kind {
+        .Record { closed, members: _ } => .Record { closed, members: move kept }
+        .Variant { closed, members: _ } => .Variant { closed, members: move kept }
+        _ => return
+    }
+    st.nodes[n] = GNode { kind: move kind, def_idx: node.def_idx, pos: node.pos }
+    st.whole.insert(n, move node)
 }
 
 priv fn InstCtx.add_ty(mut st: InstCtx, move shape: CompiledShape) -> u64 {
     let tid = st.types.len()
     st.types.push(CompiledTy { tid, shape: move shape, secret_inside: false })
     tid
+}
+
+priv fn InstCtx.add_case(mut st: InstCtx, tag_id: u64, deprecated: bool, move payload: CompiledPayload) -> u64 {
+    let cid = st.cases.len()
+    st.cases.push(CompiledCase { tag_id, deprecated, payload: move payload, cid })
+    cid
+}
+
+priv fn InstCtx.add_variant(mut st: InstCtx, closed: bool, kind: CompiledVariantKind, move cases: Vec<u64>) -> u64 {
+    let v = compiled_variant(st.names.texts.view_of(), st.cases.view_of(), closed, kind, move cases)
+    st.add_ty(.Variant(move v))
 }
 
 priv fn InstCtx.add_inst(mut st: InstCtx, def_idx: u64, move args: Vec<u64>) -> u64 {
@@ -905,20 +956,12 @@ priv fn pay_def(mut st: InstCtx, d: u64, pos: SrcPos) fails { Error } {
 }
 
 priv fn make_prelude_variant(mut st: InstCtx, kind: CompiledVariantKind, tags: [str], payloads: [CompiledPayload]) -> u64 {
-    let cases: Vec<CompiledCase> = Vec.with_capacity(tags.len())
+    let cases: Vec<u64> = Vec.with_capacity(tags.len())
     for i in 0..tags.len() {
         let tid = st.names.intern(tags[i])
-        let cid = st.next_cid
-        st.next_cid += 1
-        cases.push(CompiledCase {
-            tag_id: tid
-            tag: tags[i].clone()
-            deprecated: .None
-            payload: payloads[i].clone()
-            cid
-        })
+        cases.push(st.add_case(tid, false, payloads[i].clone()))
     }
-    st.add_ty(.Variant(compiled_variant(true, kind, move cases)))
+    st.add_variant(true, kind, move cases)
 }
 
 priv fn apply_def(mut st: InstCtx, d: u64, move args: Vec<u64>, pos: SrcPos) -> u64 fails { Error } {
@@ -1073,9 +1116,8 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                                 }
                                 fields.push(CompiledField {
                                     key_id: f.key_id
-                                    key: f.key.clone()
                                     optional: f.optional
-                                    deprecated: f.dep.clone()
+                                    deprecated: f.dep.is_some()
                                     ty: made[f.ty - first]
                                 })
                             }
@@ -1084,20 +1126,23 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                                 if st.types[resolved].shape is .Record(rec) {
                                     for cf in rec.fields {
                                         if st.seen[cf.key_id] == gen {
-                                            fail Error.at("duplicate-field", pos.line, pos.col, "the field ${quote_text(cf.key)} twice")
+                                            fail Error.at("duplicate-field", pos.line, pos.col, "the field ${quote_text(st.names.texts[cf.key_id])} twice")
                                         }
                                         st.seen[cf.key_id] = gen
                                         if !cf.optional {
                                             required += 1
                                         }
-                                        fields.push(cf.clone())
+                                        fields.push(cf)
                                     }
                                 }
                             }
                             .Case(_) => ()
                         }
                     }
-                    let t = st.add_ty(.Record(compiled_record(closed, move fields, required)))
+                    let t = {
+                        let rec = compiled_record(st.names.texts.view_of(), closed, move fields, required)
+                        st.add_ty(.Record(move rec))
+                    }
                     if in_arg {
                         st.terms.insert(move k, t)
                     }
@@ -1115,7 +1160,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                 } else {
                     st.shape_gen += 1
                     let gen = st.shape_gen
-                    let cases: Vec<CompiledCase> = []
+                    let cases: Vec<u64> = []
                     for m in members {
                         match m {
                             .Case(cs) => {
@@ -1134,32 +1179,25 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                                     }
                                     .Args(move ca)
                                 }
-                                let cid = st.next_cid
-                                st.next_cid += 1
-                                cases.push(CompiledCase {
-                                    tag_id: cs.tag_id
-                                    tag: cs.tag.clone()
-                                    deprecated: cs.dep.clone()
-                                    payload: move payload
-                                    cid
-                                })
+                                cases.push(st.add_case(cs.tag_id, cs.dep.is_some(), move payload))
                             }
                             .Spread { def_idx: sd, pos } => {
                                 let resolved = st.resolve_ty(st.own[sd])
                                 if st.types[resolved].shape is .Variant(v) {
-                                    for cc in v.cases {
-                                        if st.seen[cc.tag_id] == gen {
-                                            fail Error.at("duplicate-tag", pos.line, pos.col, "the tag ${quote_text(cc.tag)} twice")
+                                    for cid in v.cases {
+                                        let tag_id = st.cases[cid].tag_id
+                                        if st.seen[tag_id] == gen {
+                                            fail Error.at("duplicate-tag", pos.line, pos.col, "the tag ${quote_text(st.names.texts[tag_id])} twice")
                                         }
-                                        st.seen[cc.tag_id] = gen
-                                        cases.push(cc.clone())
+                                        st.seen[tag_id] = gen
+                                        cases.push(cid)
                                     }
                                 }
                             }
                             .Field(_) => ()
                         }
                     }
-                    let t = st.add_ty(.Variant(compiled_variant(closed, .Normal, move cases)))
+                    let t = st.add_variant(closed, .Normal, move cases)
                     if in_arg {
                         st.terms.insert(move k, t)
                     }
@@ -1210,14 +1248,14 @@ priv fn lead_inst(mut st: InstCtx, start_iid: u64) fails { Error } {
 
 priv fn mark_secrets_inside(mut st: InstCtx) {
     let nt = st.types.len()
-    let ntotal = nt + st.next_cid
+    let ntotal = nt + st.cases.len()
     let around: Vec<Vec<u64>> = Vec.with_capacity(ntotal)
     for _ in 0..ntotal {
         around.push([])
     }
     let marked = Vec.filled<bool>(ntotal, false)
     let waiting: Vec<u64> = []
-    let looked = Vec.filled<bool>(st.next_cid, false)
+    let looked = Vec.filled<bool>(st.cases.len(), false)
 
     for tid in 0..nt {
         match st.types[tid].shape {
@@ -1247,7 +1285,8 @@ priv fn mark_secrets_inside(mut st: InstCtx) {
                 }
             }
             .Variant(var) => {
-                for c in var.cases {
+                for cid in var.cases {
+                    let c = st.cases[cid]
                     let cnode = nt + c.cid
                     around[cnode].push(tid)
                     if !looked[c.cid] {
@@ -1291,7 +1330,7 @@ priv fn mark_secrets_inside(mut st: InstCtx) {
 
 priv fn find_uninhabited(st: InstCtx) -> Vec<u64> {
     let nt = st.types.len()
-    let ntotal = nt + st.next_cid
+    let ntotal = nt + st.cases.len()
     let waits = Vec.filled<u64>(ntotal, 0)
     let waiting: Vec<Vec<u64>> = Vec.with_capacity(ntotal)
     let leads: Vec<Vec<u64>> = Vec.with_capacity(ntotal)
@@ -1301,7 +1340,7 @@ priv fn find_uninhabited(st: InstCtx) -> Vec<u64> {
     }
     let has = Vec.filled<bool>(ntotal, false)
     let ready: Vec<u64> = []
-    let case_done = Vec.filled<bool>(st.next_cid, false)
+    let case_done = Vec.filled<bool>(st.cases.len(), false)
 
     for v in 0..nt {
         match st.types[v].shape {
@@ -1341,7 +1380,8 @@ priv fn find_uninhabited(st: InstCtx) -> Vec<u64> {
             }
             .Variant(var) => {
                 let has_empty_case = false
-                for c in var.cases {
+                for cid in var.cases {
+                    let c = st.cases[cid]
                     match c.payload {
                         .Nothing => has_empty_case = true
                         .Fields(x) => {
@@ -1700,7 +1740,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         }
     }
 
-    let seen_size = rctx.names.count + 8
+    let seen_size = rctx.names.texts.len() + 8
     let notices = move rctx.notices
     let init_cost = LoadCost.with_bytes(rctx.nodes.len() * 16)
     init_cost.step(1, 1, rctx.nodes.len())?
@@ -1713,7 +1753,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         cost: move init_cost
         types: []
         insts: []
-        next_cid: 0
+        cases: []
         todo: []
         own: Vec.filled<u64>(num, UNMADE_TID)
         terms: Map.new()
@@ -1724,6 +1764,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         seen: Vec.filled<u64>(seen_size, 0)
         shape_gen: 0
         names: move rctx.names
+        whole: Map.new()
     }
 
     // Pay for all definitions up front.
@@ -1746,6 +1787,9 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
     for d in order {
         if ist.defs[d].info.arity > 0 {
             make_inst_body(mut ist, own_iids[d], true)?
+            for n in ist.defs[d].first..ist.defs[d].root_end {
+                ist.drop_empty_spreads(n)
+            }
         } else {
             lead_inst(mut ist, own_iids[d])?
         }
@@ -1772,7 +1816,8 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
             continue
         }
         let u = ist.defs[nd].in_unit
-        match ist.nodes[n].kind {
+        let node = ist.whole.get_view(n) ?? ist.nodes[n]
+        match node.kind {
             .Record { closed: _, members } | .Variant { closed: _, members } => {
                 for m in members {
                     match m {
@@ -1873,6 +1918,8 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         defs: move out_defs
         insts: move ist.insts
         types: move ist.types
+        cases: move ist.cases
+        names: move ist.names.texts
         entry_defs: move entry_defs
         rules: Map.new()
         time_rules: Map.new()

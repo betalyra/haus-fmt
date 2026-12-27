@@ -479,3 +479,25 @@ test "encoding: the text limit is that of the value written" {
     let less = try encode_decoded(schema, 0, x, false, Limits { max_text_length: size + 1 })
     assert less is .Err(DecodeError { code: "text-too-long", path: "$", .. })
 }
+
+test "checking data: the rule of the type itself, and of a stream's items" {
+    let schema = check_schema_text("type T = closed < T String >\n  by \"at most two characters\"\n  where T(s): len(s) <= 2\n  ok T(\"ab\")\n  bad T(\"abc\")\ntype S = Stream T\n")?
+    let lim = Limits.default()
+    let .Some(t) = schema.find("T") else { fail Error.nowhere("test", "no type T") }
+    let .Some(s) = schema.find("S") else { fail Error.nowhere("test", "no type S") }
+    for (def, text, want) in [(t, "T(\"abc\")", "$"), (s, "T(\"ab\"), T(\"abc\"),", "$[1]")] {
+        let issues = check_data_text(schema, def, std.bytes.of_str(text), CheckOptions {}, lim)
+        assert issues.len() == 1
+        assert issues[0] is .Err(e) && e.code == "rule-rejected" && e.path == want
+    }
+    assert check_data_text(schema, t, std.bytes.of_str("T(\"ab\")"), CheckOptions {}, lim).is_empty()
+    let chunk: Vec<u8> = []
+    for b in std.bytes.of_str("T(\"abc\"),") {
+        chunk.push(b)
+    }
+    let chunks: Vec<Vec<u8>> = [move chunk]
+    let (items, issues) = decode_stream_chunks(schema, t, chunks.view_of(), CheckOptions {}, lim)
+    assert items.is_empty()
+    assert issues.len() == 1
+    assert issues[0] is .Err(e) && e.code == "rule-rejected" && e.path == "$[0]"
+}

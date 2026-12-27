@@ -723,6 +723,18 @@ pub fn compile_from_mem(
     entry_file: str,
     root_opt: Option<str>,
 ) -> CompiledBuild fails { Error } {
+    compile_tree(tree, lim, given_in, entry_file, root_opt, false)?
+}
+
+/// `compile_from_mem`; with `text_only`, the entry file is a text without files around it.
+priv fn compile_tree(
+    tree: MemTree,
+    lim: PackageLimits,
+    given_in: GivenPackages,
+    entry_file: str,
+    root_opt: Option<str>,
+    text_only: bool,
+) -> CompiledBuild fails { Error } {
     let nentry = mem_real_dir(tree, entry_file)
     if tree.entries.lookup(nentry).is_none() {
         fail Error.nowhere("import-not-found", "the schema file ${quote_text(entry_file)} can't be found")
@@ -806,7 +818,7 @@ pub fn compile_from_mem(
             file: move parsed
             prefix: file_id_from_rel(rel_entry)
             standard: false
-            kind: .AppFile { dir: entry_dir.clone() }
+            kind: if text_only { .TextFile } else { .AppFile { dir: entry_dir.clone() } }
             imports: []
             complete: false
             error_prefix: ""
@@ -1042,5 +1054,5 @@ pub fn compile_text_with_packages(
     check_schema_size(text.len())?
     let tree = MemTree.new()
     tree.add_file("schema.haus", text)
-    compile_from_mem(tree, lim, given, "schema.haus", .None)?
+    compile_tree(tree, lim, given, "schema.haus", .None, true)?
 }

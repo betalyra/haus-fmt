@@ -202,3 +202,12 @@ test "conformance: packages/cases.haus" {
         assert summary == ""
     }
 }
+
+test "a relative import in a text without files is import-unavailable" {
+    for path in ["./x", "../x", "../../x/y"] {
+        match try compile_text_with_packages("import ${path} (A)\ntype T = A\n", GivenPackages.empty(), PackageLimits.default()) {
+            .Ok(_) => assert false
+            .Err(e) => assert e.code == "import-unavailable"
+        }
+    }
+}

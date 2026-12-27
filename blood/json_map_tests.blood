@@ -374,3 +374,30 @@ test "a schema text has at most 1 MiB" {
         .Err(e) => assert e.code == "file-too-large"
     }
 }
+
+/// Self-describing JSON of `T{a:T{a:…1…}}`, `levels` deep.
+priv fn jm_nested_tags(levels: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(64 * levels)
+    out.push_str("{\"_haus\":1,\"_value\":")
+    for _ in 0..levels {
+        out.push_str("{\"_tag\":\"T\",\"_args\":[{\"_rec\":{\"a\":")
+    }
+    out.push_str("{\"_num\":\"1\"}")
+    for _ in 0..levels {
+        out.push_str("}}]}")
+    }
+    out.push_byte('}')
+    out.to_str() ?? ""
+}
+
+test "self-describing JSON: tags with a record payload, as deep as the limit" {
+    let lim = Limits.default()
+    let deep = jm_nested_tags(256)
+    let v = try from_haus_json_bytes(std.bytes.of_str(deep), lim)
+    assert v is .Ok(x) && x.depth() == 256
+    let past = jm_nested_tags(257)
+    match try from_haus_json_bytes(std.bytes.of_str(past), lim) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.code == "nesting-too-deep"
+    }
+}

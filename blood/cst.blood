@@ -43,11 +43,15 @@ priv fn cst_args(move tag: str, move lead: Vec<Trivia>, move items: Vec<CstItem>
     for it in move items {
         let CstItem { node, gap } = move it
         if move node is .Rec { lead: inner, fields } {
+            // The braces part the line breaks on their two sides, as a comma does.
+            lead.push(.Comma)
             append_trivia(mut lead, move inner)
             if fields.is_empty() {
+                lead.push(.Comma)
                 append_trivia(mut lead, move gap)
             } else {
                 let last = fields.len() - 1
+                fields[last].gap.push(.Comma)
                 append_trivia(mut fields[last].gap, move gap)
             }
             return .Payload { tag: move tag, lead: move lead, fields: move fields }

@@ -169,3 +169,14 @@ test "conformance: format/options.cases.haus" {
         }
     }
 }
+
+test "pretty: line breaks on the two sides of a payload's brace make no blank line" {
+    assert format("A(//\n{\na: 1})", .Pretty)? == "A {\n  //\n  a: 1,\n}\n"
+    assert format("A(//\n\n{a: 1})", .Pretty)? == "A {\n  //\n\n  a: 1,\n}\n"
+    assert format("A({a: 1 //x\n}\n/*c*/)", .Pretty)? == "A {\n  a: 1, //x\n  /*c*/\n}\n"
+}
+
+test "pretty: comments moved from around a colon keep the blank line between them" {
+    assert format("{a: 0, d: //x\n\n/*y*/ 1}", .Pretty)? == "{\n  a: 0,\n  //x\n\n  /*y*/\n  d: 1,\n}\n"
+    assert format("{a: 0, d\n:\n//x\n1}", .Pretty)? == "{\n  a: 0,\n  //x\n  d: 1,\n}\n"
+}
