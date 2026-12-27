@@ -102,6 +102,8 @@ export const jvm = () => external("jvm", (mode, file) => [join(root, "fuzz/.buil
 export const swift = () => external("swift", (mode, file) => [join(root, "fuzz/.build/swift-runner"), ["--json", mode, file]], true)
 /** The Zig binding (zig/src/json.zig), in the Zig runner: every mode. */
 export const zig = () => external("zig", (mode, file) => [join(root, "zig/zig-out/bin/zig-runner"), ["--json", mode, file]], true)
+/** The Blood binding (blood/json_map.blood), in the Blood runner: every mode. */
+export const blood = () => external("blood", (mode, file) => [join(root, "fuzz/.build/blood-runner"), ["--json", mode, file]], true)
 
 // ── in this process ──────────────────────────────────────────
 

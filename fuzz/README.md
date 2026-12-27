@@ -18,13 +18,13 @@ least one of them, or a gap in the spec.
 
 ```sh
 sh fuzz/build.sh                       # build the parsers under test
-sh fuzz/build.sh lean rust             # or only some (parts: lean rust typescript python go zig swift jvm roc ocaml)
+sh fuzz/build.sh lean rust             # or only some (parts: lean rust typescript python go zig swift jvm roc ocaml, and blood, only when named)
 node fuzz/src/main.ts --count 100000   # about a minute
 node fuzz/src/main.ts --seed 7         # repeat a run
 ```
 
 The modes with their own sections below run their own runners and say which
-binding sits out (Zig, Swift and Roc: [Where they sit out](#where-zig-swift-and-roc-sit-out)).
+binding sits out (Zig, Swift, Roc and Blood: [Where they sit out](#where-zig-swift-roc-and-blood-sit-out)).
 
 Needs Node 23.6 or later (it runs the TypeScript directly), Lean (elan),
 Rust, Roc, Python (uv), Go, Swift, Zig 0.17.1 and a JDK 17 or later (`JAVA_HOME`). The Go runner, [`go/`](go), is one program
@@ -67,6 +67,7 @@ them report codes.
 | JVM | [`jvm/`](jvm) (`jvm-runner`) |
 | Zig | [`zig/test/fuzz_runner.zig`](../zig/test/fuzz_runner.zig) (`zig-runner`, built by `zig build fuzz-runner`) |
 | OCaml | [`ocaml/fuzz/runner.ml`](../ocaml/fuzz/runner.ml) (`ocaml/_build/default/fuzz/runner.exe`, built by dune): a clean-room test implementation of the spec, with `--stream`, `--canonical`, and `--format STYLE` / `--write STYLE` (`--indent N --width N`) in the formatter protocol below, not yet in the formatter fuzzer's runner list; also `--schema` and `--schema-check` (below) |
+| Blood | [`blood/fuzz/`](../blood/fuzz) (`fuzz/.build/blood-runner`, built by `sh fuzz/build.sh blood`): every mode of the runners but `--time`, `--imports` and `--strings` |
 | Stream readers | the same runners with `--stream` (TypeScript: in this process) |
 
 A new binding needs a program that reads `DIR/00000.haus` … `DIR/{N-1}.haus`
@@ -133,6 +134,11 @@ as streams runs Lean, TypeScript and those runners only.
 | Go read `{"_tag": "A", "": 0}` for a tag without payload as `A`: a member named `""` passed as the payload member a tag without one doesn't have | fixed: `unexpected-member` (`--json`) |
 | Go's stream reader reported `#haus` after a comma (`1,#haus 2`) as `version-directive`, not `expected-value` | fixed (found with the above) |
 | Rust's `Number::new` and Python's `Number` rejected a literal whose exponent doesn't fit 64 bits (`3E70955681357760880162`) as `invalid-number` | fixed (`--build`) |
+| Blood's data checker (`check_data_text`) and its stream decoder didn't check the rule of the type itself, only those of the types inside it: `Date("")` as `Date` had no error | fixed (`--all-errors`) |
+| Blood refused self-describing JSON of `T { a: … }` at the deepest level the limit allows (4·256 + 2 levels of JSON) | fixed (`--json`) |
+| Blood's formatter took a line break before a payload's `{` and one after it for a blank line, and lost a blank line between two comments moved from around a colon | fixed (`--format`) |
+| Blood reported `import ../x` in a schema text without files as `import-outside-root`, not `import-unavailable` | fixed (`--schema-check`) |
+| Blood copied the arguments, tags and keys of spread cases and fields for each copy (over 3 GB for a small schema), and looked at spreads of empty types again for every instance | fixed (the scaling matrix) |
 
 ## Canonical forms
 
@@ -190,8 +196,9 @@ files) by every rule-language runner of the batch format, the ones
 [`rule-diff.ts`](src/rule-diff.ts) runs ([`src/rule-runners.ts`](src/rule-runners.ts)):
 `lean`, `rust`, `python`, `go`, `zig`, `swift` (`fuzz/.build/swift-rule-runner`),
 `roc` (`roc/scripts/rule-runner.sh`), `jvm` (`jvm/scripts/rule-runner.sh`, from
-the class directories `fuzz/build.sh jvm` builds) and `ocaml`
-(`ocaml/_build/default/fuzz/rule_runner.exe`), TypeScript's always.
+the class directories `fuzz/build.sh jvm` builds), `ocaml`
+(`ocaml/_build/default/fuzz/rule_runner.exe`) and `blood`
+(`fuzz/.build/blood-runner --rules`), TypeScript's always.
 
 ```sh
 sh fuzz/build.sh                           # also builds the rule runners
@@ -247,7 +254,7 @@ and `--hostile` runs only those, one category a batch (`--categories`), and
 prints each runner's batch times by category:
 
 ```sh
-node fuzz/src/rule-diff.ts --count 2000 --runners lean,rust,python,go,zig,swift,jvm,ocaml
+node fuzz/src/rule-diff.ts --count 2000 --runners lean,rust,python,go,zig,swift,jvm,ocaml,blood
 node fuzz/src/rule-diff.ts --hostile --categories budget-uses,ambig-grid --count 100 --runners zig,lean
 ```
 
@@ -329,11 +336,12 @@ tests the check: `node --test fuzz/src/`.
 | JVM | [`jvm-runner --schema`](jvm/src/main/java/org/hausfmt/fuzz/SchemaModes.java): `Schema.parse`, `SchemaType.decode`, `SchemaType.encode` |
 | Zig | [`zig-runner --schema`](../zig/test/fuzz_schema.zig): `schema.load`, `decoding.decode`, `decoding.encode` |
 | OCaml | [`runner.exe --schema`](../ocaml/fuzz/lines.ml): `Packages.compile` of the schema text, `Decode.decode_value`, `Decode.encode` (revealing secrets) |
+| Blood | [`blood-runner --schema`](../blood/fuzz/lines.blood): `compile_text_with_packages` of the schema text, `decode_value_with`, `encode_decoded` (revealing secrets) |
 
 A SUITE with a `/` in it is a path from `test-suite/schema` to a schema file,
 without `.schema.haus`. [The scaling matrix](#the-scaling-matrix) uses it for
-its own schemas. The runners of Go, Rust (`rust-check`), the JVM, Swift, Zig and
-OCaml take it, in `--schema`, `--all-errors` and `--json write` where they
+its own schemas. The runners of Go, Rust (`rust-check`), the JVM, Swift, Zig,
+OCaml and Blood take it, in `--schema`, `--all-errors` and `--json write` where they
 have them.
 
 Nothing is masked: every binding's default host types keep the value (spec
@@ -342,7 +350,7 @@ runner both report an error code (spec §17) at the same place, the codes must
 agree too: Lean's `--schema-batch` prints `err <place> <code> <reason>`, and a
 runner made with `external(…, codes = true)` in
 [`src/schema-runners.ts`](src/schema-runners.ts) is read the same way
-(TypeScript and Effect report codes in this process, and Python, Roc, Go, Swift, Zig and both Rust runners are made so). Lossy host types (Effect's
+(TypeScript and Effect report codes in this process, and Python, Roc, Go, Swift, Zig, OCaml, Blood and both Rust runners are made so). Lossy host types (Effect's
 `BigDecimal` and `DateTime`) are opt-in codecs that the runners don't use.
 
 ## Every error
@@ -352,14 +360,14 @@ error"): generated documents and streams are checked against the types of
 [`test-suite/schema`](../test-suite/schema), [`schema/fuzz.schema.haus`](schema/fuzz.schema.haus),
 [`test-suite/stream/typed.schema.haus`](../test-suite/stream/typed.schema.haus)
 and [`test-suite/rules/schemas`](../test-suite/rules/schemas) by every
-binding that implements a data checker (TypeScript, Rust, Go, Zig and OCaml;
+binding that implements a data checker (TypeScript, Rust, Go, Zig, OCaml and Blood;
 Python, Swift, the JVM and Roc have no data checker with hints and all-errors
 mode).
 
 ```sh
-sh fuzz/build.sh rust typescript go zig ocaml
+sh fuzz/build.sh rust typescript go zig ocaml blood
 node fuzz/src/main.ts --all-errors --count 2000
-node fuzz/src/main.ts --all-errors --seed 7 --runners typescript,rust,go,zig,ocaml
+node fuzz/src/main.ts --all-errors --seed 7 --runners typescript,rust,go,zig,ocaml,blood
 ```
 
 [`src/all-errors.ts`](src/all-errors.ts) generates a mix of valid values,
@@ -390,6 +398,7 @@ are saved to `.out/all-errors/failures/`.
 | Go | [`go-runner --all-errors`](go/schema.go): `Schema.CheckTextResult` |
 | Zig | [`zig-runner --all-errors`](../zig/test/fuzz_schema.zig): `haus.decoding.checkReport` |
 | OCaml | [`runner.exe --all-errors`](../ocaml/fuzz/lines.ml): `Decode.read_text` |
+| Blood | [`blood-runner --all-errors`](../blood/fuzz/lines.blood): `check_data_text` |
 
 ## JSON
 
@@ -464,6 +473,7 @@ members, elements and characters, haus as for schema decoding.
 | JVM | [`jvm-runner --json MODE`](jvm/src/main/java/org/hausfmt/fuzz/SchemaModes.java): `SchemaType.decode` and `toJson`, `fromJson` and `encode`, `HausJson.toHausJson`, `fromHausJson`, `importJson` |
 | Swift | [`swift-runner --json MODE`](swift-runner/Sources/swift-runner/Lines.swift): `SchemaType.decode` and `toJSON`, `fromJSON` and `encode`, `toHausJSON`, `fromHausJSON`, `importJSON` |
 | Zig | [`zig-runner --json MODE`](../zig/test/fuzz_schema.zig): `decoding.decode` and `json.toJson`, `json.fromJson` and `decoding.encode`, `json.toHausJson`, `fromHausJson`, `importJson` |
+| Blood | [`blood-runner --json MODE`](../blood/fuzz/lines.blood): `decode_value_with` and `to_schema_json`, `from_schema_json_bytes` and `encode_decoded`, `to_haus_json`, `from_haus_json_bytes`, `import_json_bytes` |
 
 Every runner prints an error as `err <place> <code> <reason>`: the place in
 the value (`$.items[2].price`), `$` for an error in the JSON text, and `-` for
@@ -552,6 +562,7 @@ checks.
 | JVM | `Haus.write` in every layout, every option | the file: `Haus.writeAll` |
 | Python | `haus.stringify` in every layout, every option (0 included) | the file: `haus.stringify_all` |
 | Zig | `stringify` in every layout, every option | the file: `stringifyAll` |
+| Blood | `stringify_with` in every layout, every option | the file: `stringify_all_with` |
 
 A failing input is shrunk to the smallest input that still fails the same
 check (at most three per check), and saved to `.out/format/failures/` with
@@ -568,6 +579,7 @@ the check, what was seen, and every formatter's output in every layout.
 | JVM | [`jvm-runner`](jvm/src/main/java/org/hausfmt/fuzz/Runner.java) `--format STYLE --indent N --width N`: `Haus.format`; `--write STYLE --indent N --width N`: `ok {"values": […], "file": …}`, every option, 0 included |
 | Python | [`python/fuzz/runner.py`](../python/fuzz/runner.py) `--format STYLE --indent N --width N`: `haus.format`; `--write STYLE --indent N --width N`: `ok {"values": […], "file": …}`, every option, 0 included |
 | Zig | [`zig-runner`](../zig/test/fuzz_runner.zig) `--format STYLE --indent N --width N [--stream]`: `format`; `--write STYLE --indent N --width N [--stream]`: `ok {"values": […], "file": …}` |
+| Blood | [`blood-runner`](../blood/fuzz/main.blood) `--format STYLE --indent N --width N [--stream]`: `format_bytes_with`; `--write STYLE --indent N --width N [--stream]`: `ok {"values": […], "file": …}` |
 
 [`src/format.test.ts`](src/format.test.ts) tests the generator and the
 checks (`node --test fuzz/src/`): the format suite's expected files keep
@@ -630,6 +642,7 @@ smallest text with the same pattern of disagreement.
 | JVM | [`jvm-runner --schema-check`](jvm/src/main/java/org/hausfmt/fuzz/SchemaModes.java): `Schema.parse` |
 | Zig | [`zig-runner --schema-check`](../zig/test/fuzz_schema.zig): `schema.load` |
 | OCaml | [`runner.exe --schema-check`](../ocaml/fuzz/lines.ml): `Packages.compile` of the text, the official packages built in (a package nothing gives is `import-not-found`, a file `import-unavailable`) |
+| Blood | [`blood-runner --schema-check`](../blood/fuzz/lines.blood): `compile_text_with_packages`, the official packages built in, as OCaml |
 
 Roc has no schema-file checker of its own (its types are generated by
 `haus-gen`, TypeScript's), so it sits out.
@@ -710,6 +723,7 @@ can't hold the text.
 | Zig (`zig-value`) | [`zig-runner --build-value`](../zig/test/fuzz_api.zig): Zig's own constructors, `haus.values.number`, `string`, `bytes`, `array`, `record`, `variant`; `canonical`, `hash`, `stringify` |
 | Swift | [`swift-runner --build`](swift-runner/Sources/swift-runner/Api.swift): `HausNumber(_:)`, `HausValue.array(_:)`, `HausRecord(_:)`, `HausValue.variant(_:_:)`; `canonical`, `hash` (`-` without CryptoKit), `stringify` (`na` for a lone surrogate) |
 | Roc | [`runner.roc --build`](../roc/fuzz/runner.roc): `Value.num`, `text`, `bytes`, `arr`, `rec`, `tag`; `Encode.canonical`, `hash`, `to_str` (`na` for a lone surrogate) |
+| Blood | [`blood-runner --build`](../blood/fuzz/lines.blood): `Value.number`, `string`, `bytes`, `array`, `record`, `variant`; `canonical`, `hash`, `stringify` (`na` for a lone surrogate) |
 
 Known, not yet in CI: values nested too deep (§7, a chain of 257 or more
 containers built in code). Every binding refuses them when they are built
@@ -764,7 +778,8 @@ or `err CODE`.
 | Zig | [`zig-runner --imports`](../zig/test/fuzz_api.zig): `packages.build` with the `root` option; the root schema's `defs` and `imported` |
 | Swift | [`swift-runner --imports`](swift-runner/Sources/swift-runner/Api.swift): `HausSources.read(_:root:)` and `HausSchema.compile`; `definitions` and `imported` |
 
-Roc has no schema loader of its own (its types are generated by `haus-gen`), so it sits out.
+Roc has no schema loader of its own (its types are generated by `haus-gen`), and Blood
+reads no files (a program gives it the texts), so they sit out.
 
 Known, not counted: Lean's resolver reads imports with a scanner of its own
 ([`Haus/Packages/SchemaFile.lean`](../spec/lean/Haus/Packages/SchemaFile.lean)),
@@ -806,18 +821,18 @@ A runner reads lines `KIND HEX`, the text as hex of its UTF-16 code units;
 | Python | [`python/fuzz/api_runner.py --strings`](../python/fuzz/api_runner.py): `parse_all`, `format`, `compile_schema`, `import_json`; `String`, `Record`, `Variant` with `canonical`, `hash`, `stringify` |
 | JVM | [`jvm-runner --strings`](jvm/src/main/java/org/hausfmt/fuzz/ApiModes.java): `Haus.parseAll(String)`, `Haus.format(String, …)`, `Schema.parse(String)`, `HausJson.importJson(String)`; `Value.string`, `record`, `variant` with `Haus.canonical`, `hash`, `write` |
 
-### Where Zig, Swift and Roc sit out
+### Where Zig, Swift, Roc and Blood sit out
 
 Each of them runs in every mode its library has the API for:
 
-| Mode | Zig | Swift | Roc |
-|---|---|---|---|
-| `--build` | yes, twice: the C ABI's builders, and a `Value` made directly (`zig-value`) | yes | yes |
-| `--imports` | yes | yes | no schema loader (types generated by `haus-gen`) |
-| `--strings` | strings are bytes: the byte fuzzers cover a lone surrogate's bytes (`cannot-encode`, Z2) | strings are Unicode scalars | `Str` is UTF-8 |
-| `--schema-check` | yes | yes | no schema-file checker |
-| `--format` | yes | yes | writers only (`--write`): no formatter of documents, no pretty writer |
-| rules | yes (the batch format's runner) | yes (`haus-rule-runner`, which `fuzz/build.sh swift` builds) | yes (`roc/scripts/rule-runner.sh`) |
+| Mode | Zig | Swift | Roc | Blood |
+|---|---|---|---|---|
+| `--build` | yes, twice: the C ABI's builders, and a `Value` made directly (`zig-value`) | yes | yes | yes |
+| `--imports` | yes | yes | no schema loader (types generated by `haus-gen`) | the binding reads no files |
+| `--strings` | strings are bytes: the byte fuzzers cover a lone surrogate's bytes (`cannot-encode`, Z2) | strings are Unicode scalars | `Str` is UTF-8 | `str` is UTF-8 |
+| `--schema-check` | yes | yes | no schema-file checker | yes |
+| `--format` | yes | yes | writers only (`--write`): no formatter of documents, no pretty writer | yes |
+| rules | yes (the batch format's runner) | yes (`haus-rule-runner`, which `fuzz/build.sh swift` builds) | yes (`roc/scripts/rule-runner.sh`) | yes (`blood-runner --rules`) |
 
 Zig's constructors (`haus_new_number` and `haus.values.number`) read a
 literal's exponent of any length (saturated) and refuse one past the limit

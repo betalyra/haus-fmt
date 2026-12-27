@@ -389,7 +389,7 @@ const typescript: LineRunner & { runAsync(lines: readonly string[]): Promise<str
   },
 }
 
-const ALL = ["lean", "typescript", "rust", "python", "go", "jvm", "zig", "zig-value", "swift", "roc"]
+const ALL = ["lean", "typescript", "rust", "python", "go", "jvm", "zig", "zig-value", "swift", "roc", "blood"]
 
 const ZIG = join(root, "zig/zig-out/bin/zig-runner")
 
@@ -405,6 +405,7 @@ function runner(name: string): LineRunner {
     case "zig-value": return external("zig-value", ZIG, ["--build-value"])
     case "swift": return external("swift", join(root, "fuzz/.build/swift-runner"), ["--build"])
     case "roc": return external("roc", join(root, "fuzz/.build/roc-runner"), ["--build"])
+    case "blood": return external("blood", join(root, "fuzz/.build/blood-runner"), ["--build"])
   }
   throw new Error(`unknown runner ${name} (${ALL.join(", ")})`)
 }

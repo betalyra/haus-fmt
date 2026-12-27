@@ -2,7 +2,7 @@
  * Differential testing of `check` / `all-errors` mode (spec §14, "Every error"):
  * generated documents and streams are checked against the schema suite's types,
  * fuzz/schema, test-suite/stream/typed and test-suite/rules/schemas by every
- * binding that implements a data checker (TypeScript, Rust, Go, Zig, OCaml).
+ * binding that implements a data checker (TypeScript, Rust, Go, Zig, OCaml, Blood).
  *
  * Every runner must agree on:
  * - the multiset of `(kind, code, place)` for `error` and `hint` issues (no order,
@@ -13,7 +13,7 @@
  *   errors iff `all` has 0 errors, at most 1 error, and every issue `first` reports
  *   is contained in `all`'s multiset).
  *
- *   node fuzz/src/main.ts --all-errors [--count N] [--seed S] [--out DIR] [--runners typescript,rust,go,zig,ocaml]
+ *   node fuzz/src/main.ts --all-errors [--count N] [--seed S] [--out DIR] [--runners typescript,rust,go,zig,ocaml,blood]
  */
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -35,8 +35,8 @@ const SCHEMA_DIRS = [
   join(root, "test-suite/stream"),
   join(root, "test-suite/rules/schemas"),
 ]
-const ALL_RUNNERS = ["typescript", "rust", "go", "zig", "ocaml"] as const
-/** Spec §14 minimum cap for errors and hints (OCaml caps at 100; TS/Rust/Go/Zig at 200). */
+const ALL_RUNNERS = ["typescript", "rust", "go", "zig", "ocaml", "blood"] as const
+/** Spec §14 minimum cap for errors and hints (OCaml caps at 100; TS/Rust/Go/Zig/Blood at 200). */
 const MIN_CAP = 100
 
 export interface Issue {
@@ -167,6 +167,7 @@ function makeRunner(name: string, files: ReadonlyMap<string, SchemaFile>): AllEr
     case "go": return external("go", join(root, "fuzz/.build/go-runner"), ["--all-errors"])
     case "zig": return external("zig", join(root, "zig/zig-out/bin/zig-runner"), ["--all-errors"])
     case "ocaml": return external("ocaml", join(root, "ocaml/_build/default/fuzz/runner.exe"), ["--all-errors"])
+    case "blood": return external("blood", join(root, "fuzz/.build/blood-runner"), ["--all-errors"])
     default: throw new Error(`unknown runner ${name} (${ALL_RUNNERS.join(", ")})`)
   }
 }

@@ -18,12 +18,12 @@ import { caseRecord, Generator, onlyNamed, type Env, type Type } from "./schema-
 import { codecStats } from "./codec.ts"
 import { noStepBudget } from "./step-budget.ts"
 import {
-  caseLine, codecRunner, effectRunner, go, jvm, lean, ocaml, python, roc, rust, rustCheck, schemaTexts, swift, typescriptRunner, unfuzzed, zig, type Outcome, type SchemaCase, type SchemaRunner,
+  blood, caseLine, codecRunner, effectRunner, go, jvm, lean, ocaml, python, roc, rust, rustCheck, schemaTexts, swift, typescriptRunner, unfuzzed, zig, type Outcome, type SchemaCase, type SchemaRunner,
 } from "./schema-runners.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 const SCHEMA_DIRS = [join(root, "test-suite/schema"), join(root, "fuzz/schema")]
-const ALL_RUNNERS = ["lean", "typescript", "typescript-codec", "effect", "rust", "rust-check", "roc", "python", "go", "swift", "jvm", "zig", "ocaml"]
+const ALL_RUNNERS = ["lean", "typescript", "typescript-codec", "effect", "rust", "rust-check", "roc", "python", "go", "swift", "jvm", "zig", "ocaml", "blood"]
 
 export async function run(argv: readonly string[]): Promise<number> {
   const { values: args } = parseArgs({
@@ -80,6 +80,7 @@ export async function run(argv: readonly string[]): Promise<number> {
     else if (name === "jvm") runners.push(jvm())
     else if (name === "zig") runners.push(zig())
     else if (name === "ocaml") runners.push(ocaml())
+    else if (name === "blood") runners.push(blood())
     else throw new Error(`unknown runner ${name} (${ALL_RUNNERS.join(", ")})`)
   }
 

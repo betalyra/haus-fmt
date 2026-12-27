@@ -1,0 +1,358 @@
+namespace haus.fuzz
+
+// The modes that read a file of lines (fuzz/README.md): schema files, data
+// with a schema, every error, JSON, and values built in code. A line in, a
+// line out. The schema files are found by suite name in the checkout, which
+// is the working directory.
+
+priv const SCHEMA_DIRS: [str; 6] = ["test-suite/schema", "fuzz/schema", "test-suite/json", "fuzz/json", "test-suite/stream", "test-suite/rules/schemas"]
+
+priv fn hex_digit(b: u8) -> u8 {
+    if b >= 'a' {
+        b - 'a' + 10
+    } else {
+        b - '0'
+    }
+}
+
+priv fn of_hex(h: str) -> Vec<u8> {
+    let bs = std.bytes.of_str(h)
+    let out: Vec<u8> = Vec.with_capacity(bs.len() / 2)
+    let i: u64 = 0
+    while i + 1 < bs.len() {
+        out.push(hex_digit(bs[i]) * 16 + hex_digit(bs[i + 1]))
+        i += 2
+    }
+    move out
+}
+
+priv fn push_hex_str(mut out: std.bytes.Bytes, s: str) {
+    let digits = "0123456789abcdef"
+    let ds = std.bytes.of_str(digits)
+    let bs = std.bytes.of_str(s)
+    for b in bs {
+        out.push_byte(ds[(b / 16).to_u64()])
+        out.push_byte(ds[(b % 16).to_u64()])
+    }
+}
+
+/// A message on one line.
+priv fn one_line(s: str) -> str {
+    s.replace("\n", " ").replace("\r", " ")
+}
+
+priv fn err_path(e: haus.DecodeError) -> str {
+    "err ${e.path} ${e.code} ${one_line(e.message)}"
+}
+
+priv fn err_place(e: haus.Error) -> str {
+    let (line, col) = match e.place {
+        .At { line, column } => (line, column)
+        .Path(_) | .Nowhere => (0u64, 0u64)
+    }
+    "err ${line} ${col} ${e.code} ${one_line(e.message)}"
+}
+
+/// A schema text with the official packages built in and no other.
+priv fn compile(text: [u8]) -> haus.CompiledSchema fails { haus.Error } {
+    match try std.text.from_utf8_slice(text) {
+        .Ok(s) => {
+            let build = haus.compile_text_with_packages(s, haus.GivenPackages.empty(), haus.PackageLimits.default())?
+            build.schema
+        }
+        // Refused as bytes: the error of invalid UTF-8.
+        .Err(_) => haus.check_schema_bytes(text)?
+    }
+}
+
+priv fn schema_check_line(h: str) -> str {
+    let text = of_hex(h)
+    match try compile(text.view_of()) {
+        .Ok(_) => "ok"
+        .Err(e) => err_place(e)
+    }
+}
+
+/// The single value of a text, or the line that says it isn't one.
+priv fn single(text: [u8]) -> Result<haus.Value, str> {
+    match try haus.parse_all_bytes(text) {
+        .Err(e) => .Err("err $ - not a single value: ${e.code} ${one_line(e.message)}")
+        .Ok(vs) => if vs.len() == 1 { .Ok(vs[0].clone()) } else { .Err("err $ - not a single value") }
+    }
+}
+
+priv fn schema_line(s: haus.CompiledSchema, def: u64, text: [u8]) -> str {
+    let lim = haus.Limits.default()
+    let v = match single(text) {
+        .Ok(v) => move v
+        .Err(line) => return move line
+    }
+    match try haus.decode_value_with(s, s.rules, def, v, lim, true) {
+        .Err(e) => err_path(e)
+        // Secrets in full, as every runner writes them. Encoding what was decoded must work (spec §15).
+        .Ok(d) => match try haus.encode_decoded(s, def, d, true, lim) {
+            .Ok(w) => "ok ${haus.canonical(w)}"
+            .Err(e) => "CRASH encoding failed: ${e.code} at ${e.path}: ${one_line(e.message)}"
+        }
+    }
+}
+
+priv fn push_issue(mut out: std.bytes.Bytes, kind: str, code: str, place: str, line: u64, column: u64) {
+    out.push_str("{\"kind\":\"${kind}\",\"code\":\"${code}\",\"place\":")
+    haus.write_json_string(mut out, place)
+    out.push_str(",\"line\":${line},\"column\":${column}}")
+}
+
+priv fn all_errors_line(s: haus.CompiledSchema, def: u64, first: bool, text: [u8]) -> str {
+    let issues = haus.check_data_text(s, def, text, haus.CheckOptions { first, hints: true, cut: true, strict: false }, haus.Limits.default())
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_str("ok [")
+    let some = false
+    for i in issues {
+        if i is .Stopped(_) {
+            continue
+        }
+        if some {
+            out.push_byte(',')
+        }
+        some = true
+        match i {
+            .Err(e) => push_issue(mut out, "error", e.code, e.path, 0, 0)
+            .Hint { code, path } => push_issue(mut out, "hint", code, path, 0, 0)
+            .Syntax(e) => {
+                let (line, col) = match e.place {
+                    .At { line, column } => (line, column)
+                    .Path(_) | .Nowhere => (0u64, 0u64)
+                }
+                push_issue(mut out, "syntax", e.code, "", line, col)
+            }
+            .Stopped(_) => ()
+        }
+    }
+    out.push_byte(']')
+    out.to_str() ?? "crash output"
+}
+
+priv fn json_write_line(s: haus.CompiledSchema, def: u64, text: [u8]) -> str {
+    let lim = haus.Limits.default()
+    let v = match single(text) {
+        .Ok(v) => move v
+        .Err(line) => return move line
+    }
+    match try haus.decode_value_with(s, s.rules, def, v, lim, true) {
+        .Err(e) => err_path(e)
+        .Ok(d) => match try haus.to_schema_json(s, def, d, true, lim) {
+            .Ok(j) => "ok ${haus.stringify_json(j)}"
+            .Err(e) => err_path(e)
+        }
+    }
+}
+
+priv fn json_read_line(s: haus.CompiledSchema, def: u64, text: [u8]) -> str {
+    let lim = haus.Limits.default()
+    match try haus.from_schema_json_bytes(s, def, text, lim) {
+        .Err(e) => err_path(e)
+        .Ok(d) => match try haus.encode_decoded(s, def, d, true, lim) {
+            .Ok(w) => "ok ${haus.canonical(w)}"
+            .Err(e) => "CRASH encoding failed: ${e.code} at ${e.path}: ${one_line(e.message)}"
+        }
+    }
+}
+
+priv fn haus_json_line(mode: str, text: [u8]) -> str {
+    let lim = haus.Limits.default()
+    if mode == "haus-json-write" {
+        return match single(text) {
+            .Ok(v) => "ok ${haus.to_haus_json(v)}"
+            .Err(line) => move line
+        }
+    }
+    let read = if mode == "import" { try haus.import_json_bytes(text, lim) } else { try haus.from_haus_json_bytes(text, lim) }
+    match read {
+        .Ok(v) => "ok ${haus.canonical(v)}"
+        .Err(e) => err_path(e)
+    }
+}
+
+// ── values built in code (--build) ──
+
+priv enum Unbuilt {
+    /// A constructor's error, by its code.
+    Refused(str)
+    /// Text a `str` can't hold: a lone surrogate.
+    NotText
+}
+
+priv fn text_of(h: str) -> Result<str, Unbuilt> {
+    let bs = of_hex(h)
+    match try std.text.from_utf8_slice(bs.view_of()) {
+        .Ok(s) => .Ok(s.clone())
+        .Err(_) => .Err(.NotText)
+    }
+}
+
+priv fn count_of(s: str) -> u64 {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n ?? 0
+}
+
+priv fn built(r: Result<haus.Value, haus.Error>) -> Result<haus.Value, Unbuilt> {
+    match r {
+        .Ok(v) => .Ok(v.clone())
+        .Err(e) => .Err(.Refused(e.code.clone()))
+    }
+}
+
+/// The value of the instructions from `at` on, its parts first.
+priv fn build_value(parts: [str], mut at: u64) -> Result<haus.Value, Unbuilt> {
+    let fs = parts[at].split(":")
+    at += 1
+    let kind = fs[0]
+    if kind == "n" || kind == "s" {
+        return match text_of(fs[1]) {
+            .Err(u) => .Err(move u)
+            .Ok(t) => if kind == "n" { built(try haus.Value.number(t)) } else { built(try haus.Value.string(t)) }
+        }
+    }
+    if kind == "b" {
+        return built(try haus.Value.bytes(of_hex(fs[1])))
+    }
+    if kind == "r" {
+        let n = count_of(fs[1])
+        let fields: Vec<haus.Field> = []
+        let bad: Option<Unbuilt> = .None
+        for _ in 0..n {
+            let key = text_of(parts[at].split(":")[1])
+            at += 1
+            let value = build_value(parts, mut at)
+            match move value {
+                .Err(u) => bad = .Some(move u)
+                .Ok(v) => match move key {
+                    .Err(u) => bad = .Some(move u)
+                    .Ok(k) => fields.push(haus.Field { key: move k, value: move v })
+                }
+            }
+        }
+        return match move bad {
+            .Some(u) => .Err(move u)
+            .None => built(try haus.Value.record(move fields))
+        }
+    }
+    let n = if kind == "a" { count_of(fs[1]) } else { count_of(fs[2]) }
+    let tag: Result<str, Unbuilt> = if kind == "a" { .Ok("") } else { text_of(fs[1]) }
+    let items: Vec<haus.Value> = []
+    let bad: Option<Unbuilt> = .None
+    for _ in 0..n {
+        match build_value(parts, mut at) {
+            .Ok(v) => items.push(move v)
+            .Err(u) => bad = .Some(move u)
+        }
+    }
+    match move bad {
+        .Some(u) => .Err(move u)
+        .None => match move tag {
+            .Err(u) => .Err(move u)
+            .Ok(t) => if kind == "a" { built(try haus.Value.array(move items)) } else { built(try haus.Value.variant(t, move items)) }
+        }
+    }
+}
+
+priv fn build_line(l: str) -> str {
+    let parts = l.split(" ")
+    let at: u64 = 0
+    match build_value(parts.view_of(), mut at) {
+        .Err(.NotText) => "na"
+        .Err(.Refused(code)) => "err ${code}"
+        .Ok(v) => {
+            let out = std.bytes.Bytes.with_capacity(256)
+            out.push_str("ok ")
+            push_hex_str(mut out, haus.canonical(v))
+            out.push_byte(' ')
+            out.push_str(haus.hash(v))
+            out.push_byte(' ')
+            match try haus.stringify(v, .Compact) {
+                .Ok(t) => push_hex_str(mut out, t)
+                .Err(e) => out.push_str("!${e.code}")
+            }
+            out.to_str() ?? "crash output"
+        }
+    }
+}
+
+// ── the files of lines ──
+
+/// The schema of a suite, or why there is none.
+priv fn load_suite(suite: str) -> Result<haus.CompiledSchema, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in SCHEMA_DIRS {
+        let path = "${dir}/${suite}.schema.haus"
+        if std.sys.Fs.exists(path)? {
+            let raw = std.sys.Fs.read(path)?
+            return match try compile(raw.view_of()) {
+                .Ok(s) => .Ok(move s)
+                .Err(e) => .Err("crash the schema ${suite} is refused: ${e.code} ${one_line(e.message)}")
+            }
+        }
+    }
+    .Err("crash no schema ${suite}")
+}
+
+/// `MODE FILE`: whether there is such a mode, its output written.
+priv fn run_lines(mode: str, file: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let typed = mode == "schema" || mode == "all-errors" || mode == "write" || mode == "read"
+    if !typed && mode != "schema-check" && mode != "build" && mode != "haus-json-write" && mode != "haus-json-read" && mode != "import" {
+        return false
+    }
+    let raw = std.sys.Fs.read(file)?
+    let text = std.text.from_utf8_slice(raw.view_of()) ?? ""
+    let schemas: Map<str, Result<haus.CompiledSchema, str>> = Map.new()
+    let out = std.bytes.Bytes.with_capacity(65536)
+    // A line without data ends in a space, or is empty (a JSON text of no bytes): only what follows the last line end is no line.
+    let lines = text.split("\n")
+    for k in 0..lines.len() {
+        let l = lines[k]
+        if l.is_empty() {
+            continue
+        }
+        if typed {
+            let ps = l.split(" ")
+            if !schemas.contains(ps[0]) {
+                schemas.insert(ps[0].clone(), load_suite(ps[0])?)
+            }
+            let hex = if mode == "all-errors" { ps[3] } else { ps[2] }
+            let data = of_hex(hex)
+            match schemas.get_view(ps[0]) {
+                .Some(.Ok(s)) => match s.find(ps[1]) {
+                    .None => out.push_str("crash no type ${ps[0]}.${ps[1]}")
+                    .Some(def) => {
+                        let line = if mode == "schema" {
+                            schema_line(s, def, data.view_of())
+                        } else if mode == "all-errors" {
+                            all_errors_line(s, def, ps[2] == "first", data.view_of())
+                        } else if mode == "write" {
+                            json_write_line(s, def, data.view_of())
+                        } else {
+                            json_read_line(s, def, data.view_of())
+                        }
+                        out.push_str(line)
+                    }
+                }
+                .Some(.Err(why)) => out.push_str(why)
+                .None => out.push_str("crash no schema")
+            }
+        } else if mode == "schema-check" {
+            out.push_str(schema_check_line(l))
+        } else if mode == "build" {
+            out.push_str(build_line(l))
+        } else {
+            let data = of_hex(l)
+            out.push_str(haus_json_line(mode, data.view_of()))
+        }
+        out.push_byte('\n')
+        if out.len() >= 65536 {
+            std.sys.Stdio.write_out(out.view_of())?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out.view_of())?
+    true
+}

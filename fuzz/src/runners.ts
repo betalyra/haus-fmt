@@ -39,7 +39,7 @@ export const JVM = join(root, "fuzz/.build/jvm-runner/bin/jvm-runner")
 export const ZIG = join(root, "zig/zig-out/bin/zig-runner")
 /** The OCaml runner (ocaml/fuzz/runner.ml, a clean-room test implementation built by dune): the parser, stream reader, canonical form, formatter and writers. */
 export const OCAML = join(root, "ocaml/_build/default/fuzz/runner.exe")
-/** The Blood runner (blood/fuzz, built by `blood build haus.fuzz.main`): the parser and canonical form. */
+/** The Blood runner (blood/fuzz, built by `blood build haus.fuzz.main`): the parser, stream reader, canonical form, formatter and writers. */
 export const BLOOD = join(root, "fuzz/.build/blood-runner")
 
 /** JSON with object keys sorted, so field order doesn't matter. */

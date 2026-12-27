@@ -93,14 +93,14 @@ async function effectRunner(): Promise<Runner> {
   return inProcess("effect", (t) => SchemaFile.compileSchemaFile(t))
 }
 
-const ALL_RUNNERS = ["lean", "typescript", "effect", "rust", "python", "go", "swift", "jvm", "zig", "ocaml"]
+const ALL_RUNNERS = ["lean", "typescript", "effect", "rust", "python", "go", "swift", "jvm", "zig", "ocaml", "blood"]
 
 /**
- * The runners whose checker resolves packages: Go, Python, Swift, the JVM and
- * OCaml compile text with the official packages built in (packages.md §3), so
+ * The runners whose checker resolves packages: Go, Python, Swift, the JVM,
+ * OCaml and Blood compile text with the official packages built in (packages.md §3), so
  * the generator's well-formed imports name a package nothing gives (@acme/money).
  */
-const RESOLVES_PACKAGES: ReadonlySet<string> = new Set(["go", "python", "swift", "jvm", "ocaml"])
+const RESOLVES_PACKAGES: ReadonlySet<string> = new Set(["go", "python", "swift", "jvm", "ocaml", "blood"])
 
 async function runner(name: string): Promise<Runner> {
   switch (name) {
@@ -114,6 +114,7 @@ async function runner(name: string): Promise<Runner> {
     case "jvm": return external("jvm", join(root, "fuzz/.build/jvm-runner/bin/jvm-runner"), ["--schema-check"])
     case "zig": return external("zig", join(root, "zig/zig-out/bin/zig-runner"), ["--schema-check"])
     case "ocaml": return external("ocaml", join(root, "ocaml/_build/default/fuzz/runner.exe"), ["--schema-check"])
+    case "blood": return external("blood", join(root, "fuzz/.build/blood-runner"), ["--schema-check"])
   }
   throw new Error(`unknown runner ${name} (${ALL_RUNNERS.join(", ")}; Roc has no schema-file checker of its own)`)
 }

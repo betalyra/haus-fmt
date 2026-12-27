@@ -279,3 +279,5 @@ export const jvm = () => external("jvm", join(root, "fuzz/.build/jvm-runner/bin/
 export const zig = () => external("zig", join(root, "zig/zig-out/bin/zig-runner"), ["--schema"], true)
 /** OCaml (ocaml/fuzz/runner.ml, a clean-room test implementation): `Packages.compile`, `Decode.decode_value`, `Decode.encode`. */
 export const ocaml = () => external("ocaml", join(root, "ocaml/_build/default/fuzz/runner.exe"), ["--schema"], true)
+/** The Blood binding (blood/fuzz/lines.blood): `decode_value_with`, `encode_decoded`. */
+export const blood = () => external("blood", join(root, "fuzz/.build/blood-runner"), ["--schema"], true)
