@@ -479,7 +479,7 @@ theorem toJson_fits (hL : L.SchemaBasedOk) {t : Ty} {v : Value} {x : Typed} {j :
     (h : decode env t v = .ok x) (hfit : (encode x).fits L = true) (hj : toJson env t x = .ok j) :
     Fits L (jsonDepth L) j := by
   simp only [Value.fits, Bool.and_eq_true, decide_eq_true_eq] at hfit
-  exact (decode_sound h).fits hL hfit.2 (by have := need_le (encode x); simp [jsonDepth]; omega) hj
+  exact (decode_sound h).fits hL hfit.2 (by have := need_le (encode x); simp [jsonDepth]; omega) (toJson_decoded h ▸ hj)
 
 end Schema
 end Haus

@@ -480,7 +480,7 @@ theorem decode_text_within {text : Text} {S : Compiled.Schema} (h : loadText tex
     cases h
     exact Schema.decode_within (fun u hu => by
       have : u = { id := "./schema", file, imports } := by simpa using hu
-      subst this; exact parse_parsed hf) (Nat.zero_le _) he hp v
+      subst this; exact parse_parsed (readText_ok hf).2) (Nat.zero_le _) he hp v
   · cases h
 
 end Haus.Compiled

@@ -23,6 +23,7 @@ and a reference parser that computes it.
 | [`Haus/Time/`](Haus/Time) | std/time ([`std/time.md`](../std/time.md)): checked by the rule engine on the live schema [`std/time.schema.haus`](../std/time.schema.haus) (`Check.lean`); the rules as Lean definitions (`Spec.lean`) and what valid values guarantee: one spelling per value, zone names that stay in the tz database, durations that fit, the calendar |
 | [`Haus/Schema/`](Haus/Schema) | Decoding with a schema (spec §15): resolved types, exact float rounding and spelling, the reference decoder and encoder, the rules they follow, and the round trip |
 | [`Haus/SchemaFile/`](Haus/SchemaFile) | Schema files (spec §14): types as written, a reader for `.schema.haus` text, the checker of §14's static rules, instances of generic types and their resolved types (`load`: text to the environment decoding reads); the proofs that a checked file has finitely many instances (§9.10, with a bound) and that decoding with what `load` returns never fails because of the schema |
+| [`Haus/Schema/Listed.lean`](Haus/Schema/Listed.lean) | Writing a field that the type doesn't list (spec §15, "Encoding"), for haus and schema-based JSON: `unknown-field` at the field in a closed record, `invalid-secret` inside a `Secret`, left out by an open record (`listed`); a decoded value is written as it is (`decode_listed`), and a closed record only with listed fields (`listed_closed`, `encodeWith_closed`) |
 | [`Haus/Schema/Secrets.lean`](Haus/Schema/Secrets.lean) | Encoding a secret (spec §15): refused without `revealSecrets` (`cannot-encode` at the first secret, `secretAt`), written in full with it (`encodeWith`), and completeness (`secretAt_none_noSecret`, `encodeWith_no_secret_leak`: no secret in a decoded value can slip past `secretAt` and leak without `revealSecrets`) |
 | [`Haus/Schema/Codec.lean`](Haus/Schema/Codec.lean) | Codecs (spec §13.4): a codec as a check on the value the schema decoded, the laws of §13.4 proven once for every codec, rule + application codec composition (`decodeWithRule`, `Codec.compose`: ordering, non-override, rule isolation, round-trip), and `Secret` redaction across schema, rule, and codec errors (`decodeWithRuleSecret`) |
 | [`Haus/Schema/Evolution.lean`](Haus/Schema/Evolution.lean) | Package SemVer & schema evolution (spec §13.3, `rules.md` §11): both directions of minor compatibility on `Schema.decode` (`older_decodes_newer`, `newer_decodes_older` with `ListedOnly`), Major-column tightness counterexamples, and a verified decidable SemVer checker (`checkMinor_sound`, `classifyBump`, conservative `classifyRuleChange`) |
@@ -33,7 +34,7 @@ and a reference parser that computes it.
 | [`Haus/Stream/Bytes.lean`](Haus/Stream/Bytes.lean) | The stream reader over bytes, item by item (spec §4, §6, §7.1, §7.2): a function of a state and one byte, so the pieces don't matter (`read_pieces`), holding at most one character more than the text limit (`held_le`) |
 | [`Main.lean`](Main.lean) | `haus-ref`, the parser, the layout writers, the schema-file reader and the decoders on the command line |
 | [`Haus/RuleLang/`](Haus/RuleLang) | The first model of the rule language, under the limits before the compiled schema. It checks std/time and std/uuid for `Haus.Schema.decode`, and its proofs about patterns, automata, ambiguity and intervals are what `Haus/Compiled` rests on; its `load` runs nowhere else. A model of the rule language ([`rules.md`](../rules.md); written from design draft 3): the parser, the load checks (scope and kinds, sizes, 64-bit intervals, the position automaton and its exact ambiguity check), the one-pass matcher and the conditions, and whole values (`Whole.lean`: a value decoded with the reference decoder, every part's rule checked inside out, for the batch format's `=TYPE` lines). Written clean-room from the draft; it imports the data parser and, for whole values, the schema-file reader and the reference decoder, and none of the proofs. `RuleLang.lean` is `haus-rulelang`, the runner of the rules suite and the differential rule fuzz (`DIR N`, the batch format of `rules.md` Appendix A) and of an engine check against the patterns' meaning (`--engine SEED COUNT`). The model checks std/time and loads the rules of packages with this engine |
-| [`scripts/schema-types.ts`](scripts/schema-types.ts), [`schema-suite.json`](schema-suite.json), [`json-suite.json`](json-suite.json) | The schema suite's and the JSON suite's types, resolved by the TypeScript binding's schema-file parser: `--json-suite` decodes with them, `--schema-suite` compares them with the Lean reader's on every case; a record case written by name keeps the name, and the model finds the record itself |
+| [`scripts/schema-types.ts`](scripts/schema-types.ts), [`schema-suite.haus`](schema-suite.haus), [`json-suite.haus`](json-suite.haus) | The schema suite's and the JSON suite's types, resolved by the TypeScript binding's schema-file parser and read by the model's own parser: `--json-suite` decodes with them, `--schema-suite` compares them with the Lean reader's on every case; a record case written by name keeps the name, and the model finds the record itself |
 
 It needs [elan](https://github.com/leanprover/elan) (`brew install elan-init`);
 the Lean version is pinned in `lean-toolchain`. No Mathlib.
@@ -90,17 +91,22 @@ model has no checker that reports warnings or hints, so
 
 `--schema-suite` reads each `NAME.schema.haus` of the schema suite itself
 (its bytes decoded as UTF-8 first, `invalid-utf8` as in data; then
-`Haus.Compiled.loadText`: types and rules, with the load budget)
+`Haus.Compiled.loadText`: `file-too-large` over 1 MiB, then types and rules, with the load
+budget)
 and decodes `NAME.cases.haus` with it; every `invalid/NAME.schema.haus` must
 be rejected with the code in `invalid/NAME.error`. It then runs the cases
 again with the types the TypeScript binding (`typescript/packages/haus`,
 built with `pnpm build`) resolved:
 [`scripts/schema-types.ts`](scripts/schema-types.ts) writes them to
-[`schema-suite.json`](schema-suite.json); run it again after changing a
-schema file (`node scripts/schema-types.ts > schema-suite.json`).
+[`schema-suite.haus`](schema-suite.haus); run it again after changing a
+schema file (`node scripts/schema-types.ts --haus > schema-suite.haus`).
 `haus-ref --schema-batch TYPES FILE` decodes one value per line, for fuzzing.
 The JSON suite's types are written the same way, from `test-suite/json`
-(`node scripts/schema-types.ts ../../test-suite/json > json-suite.json`).
+(`node scripts/schema-types.ts --haus ../../test-suite/json > json-suite.haus`).
+Both are haus, read by the model's own parser, with 512 levels of nesting (a
+type written out can be deeper than the default 256). The fuzzers give the
+same as JSON, without `--haus`: a TYPES file whose name ends in `.json` is
+read by the model's JSON import.
 For fuzzing the JSON mappings, one case per line: `--json-batch TYPES FILE`
 (`SUITE TYPE HEX`, a haus value: decode and write schema-based JSON),
 `--json-read-batch TYPES FILE` (`SUITE TYPE HEX`, JSON text: read with the
@@ -165,7 +171,7 @@ imports. A schema that doesn't load is `error CODE`.
 | `clause_ok`, `items_run` (Proofs/Clause, Running) | The same for one clause, with its steps: at most the operations counted when it was loaded, the steps of its matches, and one for each character that an operation it needs reads |
 | `Schema.decode_within`, `decode_text_within` (Proofs/Checking), `loadAll_within` (Packages/Checking) | **Checking stays within the budget** (core §9 item 8, §15; `rules.md` §7.4, §7.5). For every schema that loads, from one text or from a tree of files with packages, each of its types and each value, accepted or not: `Schema.decode`, which every runner uses, never ends with `step-budget`, and takes at most `101 · values + 65 · characters` steps, those of the value given (`measure`), with no allowance. Counted are a set's lookup (1 + ⌈log₂ k⌉, for each character that is read too) and the `len` of a text argument (its characters, once for a clause) |
 | `Sorted.has_iff` (Lookup), `set_plain` (Proofs/Programs) | A value is looked up in a set by halving a sorted array, in at most the 1 + ⌈log₂ k⌉ rounds that are counted, and these find it exactly when it is equal to one of the literals written |
-| `RuleParts.cost`, `ClauseMeans.cost` (Proofs/Cost), `decode_safe` (Budget), `stdOk`, `loadUnits_ok` (Checking), `decode_meets` (Met) | The parts: a rule on any arguments takes at most the operations of its longest clause, which are at most 96 (`RuleParts.ops_le`), also a value without payload that has a tag clause and a case clause (`items_quiet`: the latter was worked out at load); 64 steps for each character of the tag, and for each character of an argument the steps that loading has added up; all rules that read one text take at most 64 together, through nested binders; at most 4 `Secret`s stand directly around a value; the rules of std/time and std/uuid keep to the same; the meter counts no value or character that the input doesn't have |
+| `RuleParts.cost`, `ClauseMeans.cost` (Proofs/Cost), `takes_nests` (Proofs/Binding), `decode_safe` (Budget), `stdOk`, `loadUnits_ok` (Checking), `decode_meets` (Met) | The parts: a rule on any arguments takes at most the operations of its longest clause, which are at most 96 (`RuleParts.ops_le`), reaching the value of each nested binder among them (`takes_nests`: the steps of `fill` are the nested binders that loading counted), also a value without payload that has a tag clause and a case clause (`items_quiet`: the latter was worked out at load); 64 steps for each character of the tag, and for each character of an argument the steps that loading has added up; all rules that read one text take at most 64 together, through nested binders; at most 4 `Secret`s stand directly around a value; the rules of std/time and std/uuid keep to the same; the meter counts no value or character that the input doesn't have |
 | `follow_ok` (Proofs/Follow) | Where names end (core §9.9, §14): for types whose names lead to nodes that are there, `follow` gives every node the answer of `Followed`, never ends by its fuel, and takes at most 3 steps for each node, whether it ends or finds an unguarded recursion |
 | `buildTypes_runs` (Proofs/Building) | **The types of every schema are as decoding relies on, and are built in linear time** (core §14, "The work of loading"). For all files that the parser gives (`parse_parsed`, Proofs/Reading), whether loading ends or fails: no loop ends by its fuel; the steps are at most `6400 · allWeight + 270 · entries + 1`, `allWeight` being the definitions, parameters, nodes, members, arguments and imported names written; and the types satisfy `Types.sound`: every place leads to places that are there, with at most 128 `Secret`s around it. Without the warnings (`uninhabited`) and the rules |
 | `chain_ends` (Proofs/Heads), `instances_runs` (Instances) | Every chain of names, through instances and their arguments, ends; every instance is made, each new one charged for before it is there |
@@ -186,7 +192,7 @@ imports. A schema that doesn't load is `error CODE`.
 | `parse_weighs` (Proofs/Weighing) | What a file holds (`File.weight`: definitions, nodes, members, arguments, conditions, strings, the values of examples) is at most `8 · characters + 1` |
 | `compileTypes_text` (Proofs/Loading) | Both together: at most `51208 · (characters + files) + 456 · entries + 1` steps for the types of a schema |
 | `loadDefs_text` (Proofs/DefWork), `kindOf_costs`, `valueOf_costs`, `loadPat_costs` | The character sets, functions and named patterns of a file: at most `1010 · W · (lookupSteps W + 12)` steps, `W = 8 · characters + 1`, and 1000 for each entry and pair charged, whether loading ends or fails; the logarithm is that of sorting the literals of a set (core §7.1). For files whose types have no rules |
-| `loadUnits_constant`, `loadText_linear` (Proofs/SchemaLoading) | **Loading a schema takes linear work**, whether it loads or not: at most `34049120 · (characters + files + load cost) + 1` steps for the whole of `loadUnits`, from the names of the types to the examples, for files with at most 2²⁵ characters in all (a build has at most 2²⁴ bytes, core §13.3). The constant is far from tight. `loadText_linear` says it of one text that loads |
+| `loadUnits_constant`, `loadText_linear` (Proofs/SchemaLoading) | **Loading a schema takes linear work**, whether it loads or not: at most `34049120 · (characters + files + load cost) + 1` steps for the whole of `loadUnits`, from the names of the types to the examples, for files with at most 2²⁵ characters in all (a build has at most 2²⁴ bytes, core §13.3). The constant is far from tight. `loadText_linear` says it of one text that loads; one of more than 1 MiB of UTF-8 is `file-too-large` before it is parsed (`loadText_too_large`) |
 | `loadUnits_linear` (Proofs/SchemaLoading) | The same for files of any length: at most `791840 · (A + 2) · (characters + files + entries + pairs) + 1` steps, `A` a constant and the logarithm of sorting (`sortSteps`) |
 | `useChecks_runs`, `loadPat_fits` (Proofs/UseWork), `valueLoop_same` (Proofs/Renaming) | The conditions of a named pattern are compiled again for each use of it, and the entries that the use is charged for them pay: both runs make the same distinct calls, as their values are the same up to a renaming that is one to one |
 | `loadRule_runs` (Proofs/RuleLoading), `loadRules_runs` (Proofs/FileLoading), `decode_steps` (Proofs/Met) | The parts: the rule of a type; the rules of a file, their examples included, which decoding takes at most 101 steps for each value and 65 for each character of |
@@ -603,7 +609,7 @@ normalized literals and its tags are tags, as every parsed value is
 | `JSON.toValue_uniqueKeys`, `JSON.readImport_uniqueKeys` | What the JSON import returns has no duplicate keys (`UniqueKeys`), as `parse_uniqueKeys` says of the haus parser |
 | `JSON.fromSelfDescribing_uniqueKeys`, `JSON.fromHausJson_uniqueKeys`, `JSON.readHausJson_uniqueKeys`, `JSON.readHausJsonLines_uniqueKeys` | The same for the self-describing reader, without and with the envelope, from text and from JSON Lines |
 | `json_paths_agree` | A value's self-describing JSON read back and decoded with `t` gives what its schema-based JSON read with `t` gives |
-| `toJson_eq`, `fromJson_eq`, `toJsonF_fuel`, `fromJsonF_fuel`, `chainNull_fuel` | `nullFuel` is enough for every chain of `Maybe`s: from `env.fuel` on, the fuel changes nothing, and `toJson`/`fromJson` are `toJsonF`/`fromJsonF` at any such fuel |
+| `toJson_eq`, `fromJson_eq`, `toJsonF_fuel`, `fromJsonF_fuel`, `chainNull_fuel` | `nullFuel` is enough for every chain of `Maybe`s: from `env.fuel` on, the fuel changes nothing, and `toJson`/`fromJson` are `toJsonF`/`fromJsonF` at any such fuel (`toJson` for a value with the fields its type lists, as every decoded one: `decode_listed`) |
 | `record_case_named_json`, `older_reads_newer_json` | J11 and J9 for `toJson` and `fromJson` themselves, each type and schema with its own `nullFuel` |
 
 A case is a record case when it is written `Tag { … }` or when its one
@@ -703,7 +709,12 @@ walked down from the importer's real directory (`walkNames`), and its checks
 come in the order of §13.3 (`fileTarget`, `inPackage`, `resolveImport`); a
 message about one shows it as written (cut at 40 characters) and then the
 path it resolves to from the root, never cut (`importShown`, `../…` above the
-root). The tree has no permissions (`Tree.listable` holds of every
+root). The limits come before the work they guard: a schema file is counted
+(256; no standard module is one) before it is opened, a text (16 MiB
+together) when its size is known and before it is read, a directory's entries
+(1,048,576 together) when it is listed; what is built in counts nothing
+(`count`, `openFile`, `listDir`), and no lenient step goes on after one
+(`endIfRefused`). The tree has no permissions (`Tree.listable` holds of every
 directory), so the suite's cases with a `Mode` entry are not run.
 
 The entry file (§13.3, "Identity"): after the root option, the names on its
@@ -723,7 +734,7 @@ get the same target and still wider packages (`EntryRes.wider`).
 
 The resolver sees the tree only through `look`, which tells kinds, names,
 links and real paths but never a file's bytes, and `openFile`, which records
-each file it opens. Properties of whole runs are proven a function at a
+each file it opens (`openSized`) and counts it before it reads it. Properties of whole runs are proven a function at a
 time, with Hoare-style triples for the resolver's monad (`Run.lean`) and
 `load` by induction on its fuel:
 
@@ -733,12 +744,14 @@ time, with Hoare-style triples for the resolver's monad (`Run.lean`) and
 | `resolveIn_same`, `resolveIn_other_files` | Two trees that differ only in the bytes of files the run doesn't open give the same result, message and reads; so changing a file outside the read set changes nothing (R7, P2) |
 | `reads_nodup`, `reads_length_le` | Each file is opened at most once, so at most as many as the tree has (R4) |
 | `count_le`, `openFile_spec` | At most `Limits.files` schema files, the root included; the bytes of a file opened are within its limit, or the run fails before using them (R4) |
+| `texts_le`, `entries_le`, `runIn_sums` | Whatever the outcome, the texts read have at most `Limits.texts` bytes together (16 MiB), and the directories listed at most `Limits.dirEntries` entries (1,048,576), each counted once, with its own size (R4; `Together.lean`) |
 | `lookups_le`, `lookups_le_files` | The searches for a package are at most the imports of the files loaded: files × the most imports in one file (R4) |
 | `candidates_from` | A package found for `@org/name` is one given explicitly with that name, or what the npm walk finds (R5) |
 | `npmLookup_eq`, `npmLookup_isolated`, `walk_mem`, `walk_skips_scope` | The walk reads no file and depends only on the real paths of `D/node_modules/@org/name`, for the directories `D` from the importer's up that §13.3 keeps: never `node_modules/@scope/node_modules` (R5, F1). Node's walk does try it (`nodeWalk_scope`) and finds a planted package (`#guard`) |
 | `runIn_closed`, `classes_topo` | In every state of every run, a package imports only packages made before it, and every copy loaded names a package made: the packages reached and their imports form a graph without cycles, made imports first (a step of R3, `Closed.lean`) |
 | `resolveIn_walk`, `resolveIn_walk_error` | The result doesn't depend on the order the imports of each file are walked in (`Walk`): a run that succeeds succeeds in every order with the same packages, one that fails fails in every order (R3, F4; the error code may differ; `Walk.lean`) |
 | `load_good`, `load_sim` | A successful run's finished targets pass their checks as properties of the tree and import only targets finished before them (`Done.lean`); a run in another order stays below such a state and never fails (R3, `Walk.lean`) |
+| `load_cnt`, `CntE.not_refused` | What a run counts is what the targets it starts say (`foot`, a property of the tree), all of it for those it finishes; so a run that starts only what a successful run finished is within the limits of all files together too, in any order (R3, `Together.lean`) |
 | `resolveIn_addFolders`, `resolveIn_folders` | Adding folders of packages never turns a successful result into a different one: the same packages, or an error; for any settings with more folders and everything else the same (`MoreFolders`), in any walk orders (R6, F2; `Folders.lean`) |
 | `givenPackages_ok`, `load_reach`, `load_wider` | The packages given are exactly those of the directories and folders given; every target a run finishes is reached from the root; two successful loads, the second with more packages in folders (`Wider`: the same packages given by directory), make the same packages (R6) |
 

@@ -99,24 +99,16 @@ def rootOf (tree : Tree) (config : Config) (root : Path) : Path :=
   | .ok real => ((baseRes tree config.root root real).toOption).getD []
   | .error _ => []
 
-/-- All the texts of one build together have at most this many bytes (core §13.3). -/
-def maxBuildBytes : Nat := 16 * 1024 * 1024
-
 /--
-Step 3: every package reached has no field `rules` in its manifest, the
-build's texts are within 16 MiB together (those built in don't count), and
-the whole schema loads: its types, its rules and its imports, with one
-budget (`Haus.Compiled.load`).
+Step 3: every package reached has no field `rules` in its manifest, and the
+whole schema loads: its types, its rules and its imports, with one budget
+(`Haus.Compiled.load`). The resolver has checked the limits of the files.
 -/
 def loadAll (tree : Tree) (base : Path) (o : Outcome) : Except Err Compiled.Schema := do
   for c in o.classes.list do
     if hasRulesField c.manifest then
       throw ⟨.packageManifest, s!"the package.haus of {c.owner} has the field rules, which packages 0.3 doesn't have: \
         a package's rules are written in its schema.haus"⟩
-  let bytes := (o.reads.eraseDups.filter fun p => !(official.any fun b => b.path.isPrefixOf p)).foldl (fun n p =>
-    n + match tree.at? p with | some (.file bs) => bs.length | _ => 0) 0
-  if bytes > maxBuildBytes then
-    throw ⟨.tooManyFiles, s!"the files of this build have {bytes} bytes together, more than {maxBuildBytes}"⟩
   let units ← schemaUnits tree base o
   match Compiled.load Compiled.stdRules units with
   | .ok S => return S
@@ -140,9 +132,9 @@ def officialCopies (tree : Tree) (config : Config) : Option Err :=
       if same "package.haus" b.manifest && same "schema.haus" b.schema then none
       else some ⟨.duplicatePackage, s!"{g.shown} is a copy of {b.name} that differs from the one built in; an official package can't be replaced"⟩
 
-/-- The configuration of a compile: the built-in packages first, given by their directory. -/
+/-- The configuration of a compile: the built-in packages first, given by their directory; their texts and directories count nothing. (Their parent `.built-in` is an entry of the tree's root here.) -/
 def Config.withOfficial (config : Config) : Config :=
-  { config with mode := { config.mode with packages := official.map (·.path) ++ config.mode.packages } }
+  { config with builtIn := isBuiltInDir, mode := { config.mode with packages := official.map (·.path) ++ config.mode.packages } }
 
 /-! ## A compile -/
 

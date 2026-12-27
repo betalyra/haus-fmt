@@ -216,6 +216,28 @@ theorem bind_pure {a : α} {f : α → M β} {Q : β → St → Prop} (h : Tripl
     Triple env P (Pure.pure a >>= f) Q E := by
   intro s hs; rw [go_bind]; exact h s hs
 
+/-- A build over a limit of all its files together ends; any other goes on. -/
+theorem endIfRefused {e : Err} : Triple env P (endIfRefused e) (fun _ s => P s ∧ ¬s.refused.isSome) (fun s => P s ∧ s.refused.isSome) := by
+  intro s hs
+  unfold Haus.Packages.endIfRefused
+  rw [go_bind, go_get]
+  dsimp only
+  by_cases h : s.refused.isSome = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h)]; exact ⟨hs, h⟩
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false h)]; exact ⟨hs, h⟩
+
+/-- What two triples say of a step, together; when it fails, what the first says. -/
+theorem and {x : M α} (h : Triple env P x Q E) (h' : Triple env P' x Q' E') :
+    Triple env (fun s => P s ∧ P' s) x (fun a s => Q a s ∧ Q' a s) E := by
+  intro s ⟨hs, hs'⟩
+  have h1 := h s hs
+  have h2 := h' s hs'
+  revert h1 h2
+  rcases go x env s with ⟨r, s'⟩
+  cases r with
+  | error e => exact fun h _ => h
+  | ok a => exact fun h h' => ⟨h, h'⟩
+
 /-- What an invariant gives at the end, whatever the outcome. -/
 theorem final {x : M α} {R : St → Prop} (h : Triple env P x (fun _ => R) R) {s : St} (hs : P s) :
     R (go x env s).2 := by

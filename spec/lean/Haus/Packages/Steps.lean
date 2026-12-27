@@ -6,9 +6,11 @@ import Haus.Packages.Isolation
 Every step of the resolver but `load`, `classify` and `countFile` returns a
 value that depends only on the tree and the run's settings without the walk
 order (`View`), whatever state it starts from, as long as its caches tell
-the truth (`Tr`): `Pure env x v`, `x` returns `a` exactly when `v = some a`,
-and fails exactly when `v = none`, keeping the caches truthful and leaving
-the files, copies, classes, count and the targets finished (`Core`) alone.
+the truth (`Tr`): `Pure env x v`, `x` returns `a` only when `v = some a`,
+and fails only when `v = none` or a limit of all the build's files together
+ends the run (`St.refused`; `Haus.Packages.Together` says when), keeping the
+caches truthful and leaving the files, copies, classes, count and the
+targets finished (`Core`) alone.
 The caches (`St.manifests`, `St.npm`) hold what reading the file again
 would give, so a hit and a miss return the same.
 
@@ -118,19 +120,27 @@ def St.core (s : St) : Core := ⟨s.files, s.copies, s.classes, s.count, s.finis
 
 theorem Tr.empty {V : View} : Tr V ({} : St) := ⟨by simp, by simp⟩
 
+/-- A state with truthful caches and the core `κ`. -/
+abbrev At (env : Env) (κ : Core) (s : St) : Prop := Tr env.view s ∧ s.core = κ
+
 /--
-`x` returns `a` exactly when `v = some a`, and fails exactly when
-`v = none`, from every state with truthful caches, keeping them truthful
-and the core of the state as it was (also when it fails).
+`x` returns `a` only when `v = some a`, and fails only when `v = none` or the
+build is over a limit of all its files together (`St.refused`), from every
+state with truthful caches, keeping them truthful and the core of the state
+as it was (also when it fails).
 -/
 def Pure {α} (env : Env) (x : M α) (v : Option α) : Prop :=
-  ∀ κ, Triple env (fun s => Tr env.view s ∧ s.core = κ) x (fun r s => (Tr env.view s ∧ s.core = κ) ∧ v = some r)
-    (fun s => (Tr env.view s ∧ s.core = κ) ∧ v = none)
+  ∀ κ, Triple env (At env κ) x (fun r s => At env κ s ∧ v = some r) (fun s => At env κ s ∧ (v = none ∨ s.refused.isSome))
 
 namespace Pure
 variable {α β γ δ : Type} {env : Env}
 
 theorem ret {a : α} : Pure env (Pure.pure a : M α) (some a) := fun _ => Triple.pure fun _ h => ⟨h, rfl⟩
+
+/-- A step that ends the build only where its value says so is one that may also end it over a limit. -/
+theorem of_exact {x : M α} {v : Option α}
+    (h : ∀ κ, Triple env (At env κ) x (fun r s => At env κ s ∧ v = some r) (fun s => At env κ s ∧ v = none)) : Pure env x v :=
+  fun κ => Triple.mono (h κ) (fun _ h => h) (fun _ _ h => h) (fun _ h => ⟨h.1, Or.inl h.2⟩)
 
 theorem bind {x : M α} {f : α → M β} {v : Option α} {w : α → Option β}
     (hx : Pure env x v) (hf : ∀ a, v = some a → Pure env (f a) (w a)) : Pure env (x >>= f) (v.bind w) := by
@@ -140,7 +150,7 @@ theorem bind {x : M α} {f : α → M β} {v : Option α} {w : α → Option β}
   revert this
   rcases go x env s with ⟨r, s'⟩
   cases r with
-  | error e => intro ⟨h1, h2⟩; subst h2; exact ⟨h1, rfl⟩
+  | error e => exact fun ⟨h1, h2⟩ => ⟨h1, h2.imp (fun h2 => by rw [h2]; rfl) id⟩
   | ok a => intro ⟨h1, h2⟩; subst h2; exact hf a rfl κ s' h1
 
 theorem ite {c : Prop} [Decidable c] {x y : M α} {v : Option α} (h1 : c → Pure env x v) (h2 : ¬c → Pure env y v) :
@@ -165,9 +175,9 @@ theorem ite2bind {c : Prop} [Decidable c] {x y : M α} {v w : Option β} {f : β
 theorem congr {x : M α} {v w : Option α} (h : Pure env x v) (e : v = w) : Pure env x w := e ▸ h
 
 theorem fail {c : Code} {m : String} : Pure env (Haus.Packages.fail c m : M α) none :=
-  fun _ => Triple.fail fun _ h => ⟨h, rfl⟩
+  fun _ => Triple.fail fun _ h => ⟨h, Or.inl rfl⟩
 
-theorem throw {e : Err} : Pure env (MonadExcept.throw e : M α) none := fun _ => Triple.throw fun _ h => ⟨h, rfl⟩
+theorem throw {e : Err} : Pure env (MonadExcept.throw e : M α) none := fun _ => Triple.throw fun _ h => ⟨h, Or.inl rfl⟩
 
 theorem bind_look {g : Tree → δ} {f : δ → M β} {w : Option β} (h : Pure env (f (g env.tree)) w) :
     Pure env (look g >>= f) w := fun κ => Triple.bind_look (h κ)
@@ -193,21 +203,20 @@ theorem bind_pure {a : α} {f : α → M β} {w : Option β} (h : Pure env (f a)
   intro κ s hs; rw [go_bind]; exact h κ s hs
 
 theorem bind_throw' {e : Err} {f : α → M β} : Pure env (MonadExcept.throw e >>= f) none := by
-  intro κ s hs; rw [go_bind]; exact ⟨hs, rfl⟩
+  intro κ s hs; rw [go_bind]; exact ⟨hs, Or.inl rfl⟩
 
 theorem bind_fail {c : Code} {m : String} {f : α → M β} : Pure env (Haus.Packages.fail c m >>= f) none := by
-  intro κ s hs; rw [go_bind]; exact ⟨hs, rfl⟩
+  intro κ s hs; rw [go_bind]; exact ⟨hs, Or.inl rfl⟩
 
-/-- `x`, with its error replaced by `d`. -/
+/-- `x`, with its error replaced by `d`, unless the build is over a limit. -/
 theorem tryCatch_pure {x : M α} {v : Option α} {d : α} (hx : Pure env x v) :
-    Pure env (tryCatch x fun _ => (Pure.pure d : M α)) (some (v.getD d)) := fun κ =>
+    Pure env (tryCatch x fun e => do endIfRefused e; (Pure.pure d : M α)) (some (v.getD d)) := fun κ =>
   Triple.tryCatch (Triple.mono (hx κ) (fun _ h => h) (fun _ _ h => ⟨h.1, by rw [h.2]; rfl⟩) (fun _ h => h))
-    fun _ => Triple.pure fun _ h => ⟨h.1, by rw [h.2]; rfl⟩
-
+    fun _ => Triple.bind (Triple.mono Triple.endIfRefused (fun _ h => h) (fun _ _ h => h) (fun _ h => ⟨h.1.1, Or.inr h.2⟩)) fun _ => Triple.pure fun _ h => ⟨h.1.1, by rw [h.1.2.resolve_right h.2]; rfl⟩
 /-- A pure step in a proof about a predicate of the core. -/
 theorem triple {x : M α} {v : Option α} {I : Core → Prop} (h : Pure env x v) :
     Triple env (fun s => Tr env.view s ∧ I s.core) x (fun r s => (Tr env.view s ∧ I s.core) ∧ v = some r)
-      (fun s => (Tr env.view s ∧ I s.core) ∧ v = none) := by
+      (fun s => (Tr env.view s ∧ I s.core) ∧ (v = none ∨ s.refused.isSome)) := by
   intro s hs
   have := h s.core s ⟨hs.1, rfl⟩
   revert this
@@ -226,10 +235,10 @@ variable {env : Env}
 theorem Tree.at?_append (t : Tree) (d : Path) (n : String) : t.at? (d ++ [n]) = t.child? d n := by
   simp [Tree.at?]
 
-theorem Pure.openFile {p : Path} {limit : Nat} {tl : Nat → Err} :
-    Pure env (openFile p limit tl) (fileBytes env.tree p limit) := by
-  intro κ
-  unfold Haus.Packages.openFile
+theorem Pure.openSized {p : Path} {limit : Nat} {tl : Nat → Err} :
+    Pure env (openSized p limit tl) (fileBytes env.tree p limit) := by
+  refine Pure.of_exact fun κ => ?_
+  unfold Haus.Packages.openSized
   apply Triple.bind_read
   split
   · rename_i bs heq
@@ -256,9 +265,39 @@ theorem Pure.openFile {p : Path} {limit : Nat} {tl : Nat → Err} :
       · rename_i bs h; exact absurd h (hne bs)
       · rfl⟩
 
+/-- Counting ends only a build that is over a limit of all its files together. -/
+theorem Pure.count {i : Counted} {n : Nat} : Pure env (count i n) (some ()) := by
+  intro κ
+  unfold Haus.Packages.count
+  apply Triple.bind_get'
+  intro s₀ _
+  split
+  · exact Triple.pure fun _ h => ⟨h, rfl⟩
+  · apply Triple.bind_cfg
+    dsimp only
+    split
+    · exact Triple.bind_modify (fun s => At env κ s ∧ s.refused.isSome) (fun _ h => ⟨⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩, rfl⟩)
+        (Triple.fail fun _ h => ⟨h.1, Or.inr h.2⟩)
+    · exact Triple.modify fun _ h => ⟨⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩, rfl⟩
+
+theorem Pure.listDir {d : Path} : Pure env (listDir d) (some ()) := by
+  unfold Haus.Packages.listDir
+  exact Pure.bind_look (Pure.bind_cfg Pure.count)
+
+theorem Pure.listDirs : ∀ {ds : List Path}, Pure env (listDirs ds) (some ())
+  | [] => Pure.ret
+  | _ :: _ => Pure.bind Pure.listDir fun _ _ => Pure.listDirs
+
+theorem Pure.openFile {p : Path} {limit : Nat} {tl : Nat → Err} :
+    Pure env (openFile p limit tl) (fileBytes env.tree p limit) := by
+  unfold Haus.Packages.openFile
+  refine Pure.congr (Pure.bind Pure.openSized fun _ _ => Pure.bind_cfg (Pure.bind Pure.count fun _ _ => Pure.ret)) ?_
+  cases fileBytes env.tree p limit <;> rfl
+
 theorem Pure.openPackageFile {dir : Path} {name : String} {limit : Nat} {code : Code} {owner : String} :
     Pure env (openPackageFile dir name limit code owner) (pkgFile env.tree dir name limit) := by
   unfold Haus.Packages.openPackageFile pkgFile
+  refine Pure.bind (v := some ()) (w := fun _ => _) Pure.listDir fun _ _ => ?_
   apply Pure.bind_look
   rcases h : env.tree.childKind? dir name with _ | ⟨_ | _ | _ | _⟩ <;> dsimp only <;> first
     | exact Pure.ret

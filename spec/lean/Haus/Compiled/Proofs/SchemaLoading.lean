@@ -271,7 +271,7 @@ theorem loadText_linear {text : Text} (hl : text.length ≤ 2 ^ 24) {S : Compile
   split at h
   · next S' s' h3 =>
     cases h
-    have ht : FromTexts [text] (#[({ id := "./schema", file, imports } : SUnit)]).toList := ⟨h1, trivial⟩
+    have ht : FromTexts [text] (#[({ id := "./schema", file, imports } : SUnit)]).toList := ⟨(readText_ok h1).2, trivial⟩
     have := (loadUnits_constant stdRules ht (by simp only [textSize, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil]; omega) false).ok h3
     obtain ⟨g1, g2, g3⟩ := this
     simp only [textSize, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at g1

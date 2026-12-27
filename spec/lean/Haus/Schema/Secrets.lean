@@ -1,4 +1,4 @@
-import Haus.Schema.Correct
+import Haus.Schema.Listed
 
 /-!
 # Encoding a secret (spec §15, "Encoding a secret")
@@ -8,7 +8,8 @@ decoded result, and `Value` has no such node (§15, `decode.secret.not-a-value`)
 An encoder refuses a secret by default, with `cannot-encode` at the secret
 (`encodeWith env t false`); with `revealSecrets` (`encodeWith env t true`) it
 writes every secret in full, as `encode` does, and the value it gives is
-ordinary data.
+ordinary data. A field that the type doesn't list is an error or left out
+(`listed`), as in decoding.
 
 `secretAt env t x` is the place of the first secret in a value `x` decoded
 with the type `t`, in the order of the value, with the steps of §15: a
@@ -89,26 +90,37 @@ def secretRefused (p : List Seg) : Error :=
 /--
 **Encoding with or without `revealSecrets`** (§15, "Encoding a secret"), of
 a value decoded with the type `t`: without it, a secret is refused, at the
-first one; with it, every secret is written in full.
+first one; with it, every secret is written in full. Then the fields are
+those the type lists: `unknown-field` for another one in a closed record.
 -/
 def encodeWith (env : Env) (t : Ty) (reveal : Bool) (x : Typed) : Except Error Value :=
-  if reveal then .ok (encode x)
-  else match secretAt env t x with
-    | some p => .error (secretRefused p)
-    | none => .ok (encode x)
+  match if reveal then none else secretAt env t x with
+  | some p => .error (secretRefused p)
+  | none => (listed env t x).map encode
 
-/-- With `revealSecrets`, encoding is `encode`: every secret written in full. -/
-theorem encodeWith_reveal (env : Env) (t : Ty) (x : Typed) : encodeWith env t true x = .ok (encode x) := rfl
+/-- With `revealSecrets`, encoding a value with the fields its type lists (`decode_listed`) is `encode`: every secret written in full. -/
+theorem encodeWith_reveal (env : Env) (t : Ty) (x : Typed) (hl : listed env t x = .ok x) : encodeWith env t true x = .ok (encode x) := by
+  simp [encodeWith, hl, Except.map]
 
 /-- A value without a secret encodes alike with and without the option. -/
-theorem encodeWith_no_secret {env : Env} {t : Ty} {x : Typed} (h : secretAt env t x = none) (reveal : Bool) :
+theorem encodeWith_no_secret {env : Env} {t : Ty} {x : Typed} (h : secretAt env t x = none) (hl : listed env t x = .ok x) (reveal : Bool) :
     encodeWith env t reveal x = .ok (encode x) := by
-  cases reveal <;> simp [encodeWith, h]
+  cases reveal <;> simp [encodeWith, h, hl, Except.map]
 
 /-- Without the option, a secret is `cannot-encode` at its place. -/
 theorem encodeWith_secret {env : Env} {t : Ty} {x : Typed} {p : List Seg} (h : secretAt env t x = some p) :
     encodeWith env t false x = .error (secretRefused p) := by
   simp [encodeWith, h]
+
+/-- With or without the option, a field that a closed record doesn't list is never written. -/
+theorem encodeWith_closed {env : Env} {t : Ty} {s : Nat} {fields : List Field} {fs : List (String × Typed)} {reveal : Bool} {w : Value}
+    (hw : whnf env env.fuel t = .ok (s, .record true fields)) (h : encodeWith env t reveal (.record fs) = .ok w) :
+    ∀ p ∈ fs, (fieldOf? fields p.1).isSome := by
+  unfold encodeWith at h
+  split at h
+  · cases h
+  · obtain ⟨_, h, _⟩ := map_ok.mp h
+    exact listed_closed hw h
 
 /-! ## Completeness: no secret can slip past `secretAt` -/
 
@@ -246,5 +258,33 @@ private def placeOf (t : String) (src : String) : Option String :=
 #guard placeOf "Box" "Box { w: 1 }" == some "$[0]"
 -- A record case's fields are steps from the case itself.
 #guard placeOf "Shape" "Circle { r: \"x\" }" == some "$.r"
+
+/-! ### Fields that the type doesn't list -/
+
+private def closedEnv : Env := ⟨[
+  ("C", .record true [.mk "id" false (.int .int), .mk "inner" true (.record true [.mk "a" false (.int .int)]),
+    .mk "k" true (.secret (.record true [.mk "a" false (.int .int)]))]),
+  ("V", .variant true [.record "K" true [.mk "a" false (.int .int)], .record "O" false [.mk "a" false (.int .int)]]),
+  ("O", .record false [.mk "id" false (.int .int)]),
+  ("Items", .array (.ref "C"))]⟩
+
+private def one : Typed := .int 1
+
+/-- What encoding `x` gives: the value's canonical form, or the code and the place of the error. -/
+private def written (t : String) (x : Typed) (reveal : Bool := true) : String :=
+  match encodeWith closedEnv (.ref t) reveal x with
+  | .ok v => String.ofList (Canonical.canonical v)
+  | .error e => s!"{(e.code.map Code.name).getD "-"} {e.place}"
+
+#guard written "C" (.record [("id", one), ("extra", one)]) == "unknown-field $.extra"
+#guard written "C" (.record [("id", one), ("inner", .record [("a", one), ("extra", one)])]) == "unknown-field $.inner.extra"
+#guard written "V" (.case "K" [.record [("a", one), ("extra", one)]]) == "unknown-field $.extra"
+#guard written "Items" (.arr [.record [("id", one)], .record [("extra", one)]]) == "unknown-field $[1].extra"
+-- Inside a secret: at the secret, without the field's name; without `revealSecrets` the secret is refused first.
+#guard written "C" (.record [("id", one), ("k", .secret (.record [("a", one), ("hunter2", one)]))]) == "invalid-secret $.k"
+#guard written "C" (.record [("id", one), ("k", .secret (.record [("a", one), ("hunter2", one)]))]) (reveal := false) == "cannot-encode $.k"
+-- An open record leaves it out.
+#guard written "O" (.record [("id", one), ("extra", one)]) == written "O" (.record [("id", one)])
+#guard written "V" (.case "O" [.record [("a", one), ("extra", one)]]) == written "V" (.case "O" [.record [("a", one)]])
 
 end Haus.Schema

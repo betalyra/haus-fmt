@@ -1,5 +1,5 @@
 import Haus.Json.SelfDescribing
-import Haus.Schema.Decode
+import Haus.Schema.Listed
 
 /-!
 # Schema-based JSON (spec §16.3)
@@ -517,8 +517,20 @@ def toJsonF (env : Env) (F : Nat) (o : String) (t : Ty) (x : Typed) : Except Err
   | .ok (_, c) => toJsonC env F (boolTy env t) (origin env o t) c x
   | .error r => fail r (whnfCode r)
 
-/-- **Schema-based JSON** (§16.3) of a value decoded with the type `t`. -/
-def toJson (env : Env) (t : Ty) (x : Typed) : Except Error JSON := toJsonF env (nullFuel env t) "" t x
+/--
+**Schema-based JSON** (§16.3) of a value of the type `t`: of the fields the
+type lists (`listed`). One that a closed record doesn't list is an error, as in
+encoding to haus (§15), and one that an open record doesn't list is left out.
+-/
+def toJson (env : Env) (t : Ty) (x : Typed) : Except Error JSON :=
+  match listed env t x with
+  | .ok y => toJsonF env (nullFuel env t) "" t y
+  | .error e => .error e
+
+/-- A decoded value has only fields its type lists. -/
+theorem toJson_decoded {env : Env} {t : Ty} {v : Value} {x : Typed} (h : decode env t v = .ok x) :
+    toJson env t x = toJsonF env (nullFuel env t) "" t x := by
+  simp only [toJson, decode_listed h]
 
 /-! ## Reading -/
 
@@ -843,6 +855,17 @@ private def readPlace (t : String) (json : String) : Option String :=
   | .ok _ => none
 #guard readPlace "Shape" "{\"_tag\":\"Empty\",\"x\":1}" == some "$.x"
 #guard readCode "Shape" "{\"_tag\":\"Empty\",\"x\":1}" == some .unexpectedMember
+-- A field that a closed record doesn't list is `unknown-field` when it is written, `invalid-secret` in a `Secret`; an open record leaves it out.
+private def fieldEnv : Env := ⟨[("C", .record true [.mk "id" false .string, .mk "k" true (.secret (.record true [.mk "a" false .string]))]),
+  ("V", .variant true [.record "K" true [.mk "a" false .string], .record "O" false [.mk "a" false .string]])]⟩
+private def writtenJson (t : String) (x : Typed) : String :=
+  match writeJson fieldEnv (.ref t) x with
+  | .ok j => String.ofList j
+  | .error e => s!"{(e.code.map Code.name).getD "-"} {e.place}"
+#guard writtenJson "C" (.record [("id", .str "x"), ("extra", .str "y")]) == "unknown-field $.extra"
+#guard writtenJson "C" (.record [("id", .str "x"), ("k", .secret (.record [("a", .str "x"), ("hunter2", .str "y")]))]) == "invalid-secret $.k"
+#guard writtenJson "V" (.case "K" [.record [("a", .str "x"), ("extra", .str "y")]]) == "unknown-field $.extra"
+#guard writtenJson "V" (.case "O" [.record [("a", .str "x"), ("extra", .str "y")]]) == "{\"_tag\":\"O\",\"a\":\"x\"}"
 -- Encoding checks the value against the limits (§9.8): an `Any` deeper than the depth limit, an unknown
 -- value's long tag, an integer longer than the number limit.
 private def encodeCode (L : Limits) (x : Typed) : Option Code :=

@@ -98,13 +98,30 @@ macro "keeps" : tactic => `(tactic| repeat kstep)
 section
 variable {L : Nat}
 
+theorem Keeps.count {i : Counted} {n : Nat} : Keeps (Closed L) (count i n) := by
+  unfold Haus.Packages.count; keeps
+
+theorem Keeps.listDirs : ∀ {ds : List Path}, Keeps (Closed L) (listDirs ds)
+  | [] => Keeps.pure
+  | _ :: _ => by
+    unfold Haus.Packages.listDirs Haus.Packages.listDir
+    repeat (first | with_reducible exact Keeps.count | with_reducible exact Keeps.listDirs | kstep)
+
+theorem Keeps.listDir {d : Path} : Keeps (Closed L) (listDir d) := by
+  unfold Haus.Packages.listDir
+  repeat (first | with_reducible exact Keeps.count | kstep)
+
+theorem Keeps.endIfRefused {e : Err} : Keeps (Closed L) (endIfRefused e) := by
+  unfold Haus.Packages.endIfRefused; keeps
+
 theorem Keeps.openFile {p : Path} {limit : Nat} {tl : Nat → Err} : Keeps (Closed L) (openFile p limit tl) := by
-  unfold Haus.Packages.openFile; keeps
+  unfold Haus.Packages.openFile openSized
+  repeat (first | with_reducible exact Keeps.count | kstep)
 
 theorem Keeps.openPackageFile {dir : Path} {name : String} {limit : Nat} {code : Code} {owner : String} :
     Keeps (Closed L) (openPackageFile dir name limit code owner) := by
   unfold Haus.Packages.openPackageFile
-  repeat (first | with_reducible exact Keeps.openFile | kstep)
+  repeat (first | with_reducible exact Keeps.openFile | with_reducible exact Keeps.listDir | kstep)
 
 theorem Keeps.manifestOf {dir : Path} {shown : String} : Keeps (Closed L) (manifestOf dir shown) := by
   unfold Haus.Packages.manifestOf
@@ -116,7 +133,7 @@ theorem Keeps.packageJsonOf {dir : Path} {owner : String} : Keeps (Closed L) (pa
 
 theorem Keeps.lenientNpm {dir : Path} {owner : String} : Keeps (Closed L) (lenientNpm dir owner) := by
   unfold Haus.Packages.lenientNpm
-  repeat (first | with_reducible exact Keeps.packageJsonOf | kstep)
+  repeat (first | with_reducible exact Keeps.packageJsonOf | with_reducible exact Keeps.endIfRefused | kstep)
 
 theorem Keeps.copyNpm {config : Config} {dir : Path} {owner : String} : Keeps (Closed L) (copyNpm config dir owner) := by
   unfold Haus.Packages.copyNpm
@@ -126,9 +143,9 @@ theorem Keeps.checkVersion {config : Config} {m : Manifest} {npm : Option NpmInf
     Keeps (Closed L) (checkVersion config m npm owner) := by
   unfold Haus.Packages.checkVersion; keeps
 
-theorem Keeps.folderVersion {config : Config} {m : Manifest} {sub : Path} {shown : String} :
-    Keeps (Closed L) (folderVersion config m sub shown) := by
-  unfold Haus.Packages.folderVersion
+theorem Keeps.givenVersion {config : Config} {m : Manifest} {sub : Path} {shown : String} :
+    Keeps (Closed L) (givenVersion config m sub shown) := by
+  unfold Haus.Packages.givenVersion
   repeat (first | with_reducible exact Keeps.lenientNpm | with_reducible exact Keeps.checkVersion | kstep)
 
 theorem Keeps.checkNoFiles {m : Manifest} {sc : Scanned} : Keeps (Closed L) (checkNoFiles m sc) := by
@@ -263,6 +280,7 @@ macro "cstep" : tactic => `(tactic| first
   | with_reducible exact Triple.fail fun _ h => h
   | with_reducible exact Triple.bind_throw fun _ h => h
   | with_reducible exact Triple.throw fun _ h => h
+  | with_reducible refine Triple.bind (Keeps.listDirs _) fun _ => ?_
   | with_reducible refine Triple.bind (Keeps.checkNames _) fun _ => ?_
   | with_reducible refine Triple.bind (Keeps.manifestOf _) fun _ => ?_
   | with_reducible refine Triple.bind (Keeps.candidates _) fun _ => ?_
@@ -287,6 +305,8 @@ theorem resolveImport_closed {env : Env} {loadFn : Target → M Loaded} {importe
   · split
     · exact Triple.fail fun _ h => h
     apply Triple.bind_ask
+    apply Triple.bind_look
+    refine Triple.bind (Keeps.listDirs _) fun _ => ?_
     apply Triple.bind_look
     split
     · exact Triple.fail fun _ h => h
@@ -414,7 +434,12 @@ theorem load_closed {env : Env} {w : Walk} : ∀ (n : Nat) (T : Target) (L : Nat
 
 theorem Keeps.givenPackages {L : Nat} : Keeps (Closed L) givenPackages := by
   unfold Haus.Packages.givenPackages
-  repeat (first | with_reducible exact Keeps.manifestOf | with_reducible exact Keeps.folderVersion | kstep)
+  repeat (first
+    | with_reducible exact Keeps.manifestOf
+    | with_reducible exact Keeps.givenVersion
+    | with_reducible exact Keeps.listDir
+    | with_reducible exact Keeps.endIfRefused
+    | kstep)
 
 theorem Keeps.baseOf {P : St → Prop} {root real : Path} : Keeps P (baseOf root real) := by
   unfold Haus.Packages.baseOf; keeps
@@ -426,7 +451,11 @@ theorem Keeps.checkEntryCopies {L : Nat} {dir : Path} {shown : String} {m : Mani
 
 theorem Keeps.entryTarget {L : Nat} {real base : Path} {gs : List Given} : Keeps (Closed L) (entryTarget real base gs) := by
   unfold Haus.Packages.entryTarget
-  repeat (first | with_reducible exact Keeps.manifestOf | with_reducible exact Keeps.checkEntryCopies | kstep)
+  repeat (first
+    | with_reducible exact Keeps.manifestOf
+    | with_reducible exact Keeps.checkEntryCopies
+    | with_reducible exact Keeps.listDirs
+    | kstep)
 
 theorem main_closed {env : Env} {root : Path} {w : Walk} : Triple env (Closed 0) (main root w) (fun _ => Closed 0) (Closed 0) := by
   unfold main

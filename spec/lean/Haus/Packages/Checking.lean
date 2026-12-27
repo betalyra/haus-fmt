@@ -62,17 +62,14 @@ theorem loadAll_within {tree : Tree} {base : Path} {o : Outcome} {S : Compiled.S
     (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 101 * (Compiled.measure v).1 + 65 * (Compiled.measure v).2 := by
   unfold loadAll at h
   obtain ⟨_, _, h⟩ := Compiled.except_bind h
-  dsimp only at h
+  obtain ⟨units, hu, h⟩ := Compiled.except_bind h
   split at h
+  · next S' hl =>
+    cases h
+    unfold Compiled.load at hl
+    split at hl
+    · next S'' _ he => cases hl; exact Compiled.Schema.decode_within (schemaUnits_parsed hu) (Nat.zero_le _) he hp v
+    · cases hl
   · cases h
-  · obtain ⟨units, hu, h⟩ := Compiled.except_bind h
-    split at h
-    · next S' hl =>
-      cases h
-      unfold Compiled.load at hl
-      split at hl
-      · next S'' _ he => cases hl; exact Compiled.Schema.decode_within (schemaUnits_parsed hu) (Nat.zero_le _) he hp v
-      · cases hl
-    · cases h
 
 end Haus.Packages

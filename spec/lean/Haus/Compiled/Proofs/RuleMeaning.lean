@@ -189,8 +189,8 @@ the kinds and intervals of all names: the arguments' by their types, the
 captures' by their ranges. The 64-bit check has found nothing exactly when
 each of `ms` passes it. Whatever `finish` makes of it with the matchers `Ms`, run
 on values `vs` that hold the arguments, gives the message of the first of
-`ms` that isn't true, or none, in at most `sc.st.ops` steps and those of
-`itemsChars`.
+`ms` that isn't true, or none, in at most `sc.st.ops` steps, less one for
+each nested binder (`Clause.nested`), and those of `itemsChars`.
 -/
 def ClauseMeans (D : FileSt) (callN : String → List Inl → Inl) (sc : SClause) : Prop :=
   ∃ (names : List String) (ms : List MItem) (κ : String → Kind) (ι : String → Option Iv), (sc.clause.args sc.binds).length = names.length ∧
@@ -208,7 +208,7 @@ def ClauseMeans (D : FileSt) (callN : String → List Inl → Inl) (sc : SClause
           (∀ j, j < names.length → vs[place sc.named[j]!]! = ρ names[j]!) →
           (∀ i, (∀ j, j < names.length → i ≠ place sc.named[j]!) → vs[i]! = cl.init[i]!) →
           ∃ lam n, (∀ j, j < names.length → lam (.arg j) = ρ names[j]!) ∧ Gives (cl.run sets vs) (mItems ρ ms Ms.toList) n ∧
-            n ≤ sc.st.ops + itemsChars sc.st.P.vals (sc.st.P.sem D.psets lam) sc.out.toList Ms.toList ∧
+            sc.clause.nested + n ≤ sc.st.ops + itemsChars sc.st.P.vals (sc.st.P.sem D.psets lam) sc.out.toList Ms.toList ∧
             ((∀ (j : Nat) b, (sc.clause.args sc.binds)[j]? = some b → b.reads = false → (ρ names[j]!).chars = 0) → CapsText ρ ms →
               ∀ v, v < sc.st.P.vals.size → (∀ a, sc.st.P.vals[v]!.origin = some a → a < names.length) ∧
                 ((sc.st.P.sem D.psets lam)[v]!).chars ≤ orgLen sc.st.P (fun a => (ρ names[a]!).chars) v)

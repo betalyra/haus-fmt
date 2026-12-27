@@ -441,9 +441,6 @@ end
 section Steps
 variable {α β : Type} {env : Env}
 
-/-- A state with truthful caches and the core `κ`. -/
-abbrev At (env : Env) (κ : Core) (s : St) : Prop := Tr env.view s ∧ s.core = κ
-
 theorem Triple.byCore {P : Core → Prop} {x : M α} {Q : α → St → Prop} {E : St → Prop}
     (h : ∀ κ, P κ → Triple env (At env κ) x Q E) : Triple env (fun s => Tr env.view s ∧ P s.core) x Q E :=
   fun s hs => h s.core hs.2 s ⟨hs.1, rfl⟩
@@ -458,10 +455,11 @@ theorem Pure.atA {x : M α} {v : Option α} {κ : Core} (h : Pure env x v) :
     Triple env (At env κ) x (fun r s => At env κ s ∧ v = some r) (fun _ => True) :=
   Triple.mono (h κ) (fun _ h => h) (fun _ _ h => h) (fun _ _ => True.intro)
 
-/-- A pure step whose value is known: it doesn't fail. -/
-theorem Pure.atB {x : M α} {a : α} {κ : Core} {E : St → Prop} (h : Pure env x (some a)) :
-    Triple env (At env κ) x (fun r s => At env κ s ∧ r = a) E :=
-  Triple.mono (h κ) (fun _ h => h) (fun _ _ h => ⟨h.1, (Option.some.inj h.2).symm⟩) (fun _ h => nomatch h.2)
+/-- A pure step whose value is known: it fails only when the build is over a limit of all its files together. -/
+theorem Pure.atB {x : M α} {a : α} {κ : Core} {E : St → Prop} (h : Pure env x (some a))
+    (hE : ∀ s, At env κ s → s.refused.isSome → E s) : Triple env (At env κ) x (fun r s => At env κ s ∧ r = a) E :=
+  Triple.mono (h κ) (fun _ h => h) (fun _ _ h => ⟨h.1, (Option.some.inj h.2).symm⟩)
+    (fun s h => hE s h.1 (h.2.resolve_left fun h => nomatch h))
 
 theorem modify_at {κ κ' : Core} {g : St → St} {f : Unit → M β} {Q : β → St → Prop} {E : St → Prop}
     (hg : ∀ s, (g s).core = κ' ∨ s.core ≠ κ) (hm : ∀ s, (g s).manifests = s.manifests ∧ (g s).npm = s.npm)
@@ -562,17 +560,17 @@ theorem checkVersion_iff {m : Manifest} {npm : Option NpmInfo} {owner : String} 
   · rename_i hc
     exact Triple.pure fun s hs => ⟨hs, fun h => absurd h hc⟩
 
-/-- The version check of a package in a folder passes exactly when its version is OK. -/
-theorem folderVersion_iff {m : Manifest} {sub : Path} {shown : String} :
-    Triple env (At env κ) (folderVersion env.config m sub shown)
+/-- The version check of a package given passes exactly when its version is OK, in a build within its limits. -/
+theorem givenVersion_iff {m : Manifest} {sub : Path} {shown : String} :
+    Triple env (At env κ) (givenVersion env.config m sub shown)
       (fun _ s => At env κ s ∧ VersionOk env.view m (lenientNpmV env.view sub))
-      (fun s => At env κ s ∧ ¬VersionOk env.view m (lenientNpmV env.view sub)) := by
-  unfold folderVersion
+      (fun s => At env κ s ∧ (¬VersionOk env.view m (lenientNpmV env.view sub) ∨ s.refused.isSome)) := by
+  unfold givenVersion
   split
   · refine Triple.bind (Triple.mono (Pure.lenientNpm (env := env) (dir := sub) (owner := shown) κ) (fun _ h => h)
-      (fun _ _ h => h) (fun _ h => nomatch h.2)) fun npm => Triple.pre_and fun hn => ?_
+      (fun _ _ h => h) (fun _ h => ⟨h.1, Or.inr (h.2.resolve_left fun h => nomatch h)⟩)) fun npm => Triple.pre_and fun hn => ?_
     obtain rfl := Option.some.inj hn
-    exact checkVersion_iff
+    exact Triple.mono checkVersion_iff (fun _ h => h) (fun _ _ h => h) (fun _ h => ⟨h.1, Or.inl h.2⟩)
   · rename_i hc
     exact Triple.pure fun s hs => ⟨hs, fun h => absurd h hc⟩
 
@@ -672,6 +670,9 @@ theorem resolveImport_good {loadFn : Target → M Loaded} {importer : Importer} 
     · exact Triple.fail fun _ _ => True.intro
     rename_i p
     apply Triple.bind_ask
+    apply Triple.bind_look
+    refine Triple.bind (R := fun _ => G env κ₀) (Triple.byG0 fun κ hg hgr =>
+      Triple.mono (Pure.atA Pure.listDirs) (fun _ h => h) (fun _ _ h => G.at h.1 hg hgr) (fun _ h => h)) fun _ => ?_
     apply Triple.bind_look
     split
     · exact Triple.fail fun _ _ => True.intro
@@ -794,9 +795,9 @@ theorem load_good : ∀ (n : Nat), LoadOk env (load w n)
         · left; rw [← e]; rfl
         · right; exact e
       apply Triple.bind_cfg
-      refine Triple.bind (Pure.atA Pure.openFile) fun bytes => Triple.pre_and fun hb => ?_
       refine Triple.bind countFile_atA fun _ => ?_
       obtain ⟨hg2, hgr2⟩ := hg1.countUp
+      refine Triple.bind (Pure.atA Pure.openFile) fun bytes => Triple.pre_and fun hb => ?_
       refine Triple.bind (Pure.atA Pure.decodeScan) fun sc => Triple.pre_and fun hsc => ?_
       refine Triple.bind (Pure.atA Pure.noteImports) fun _ => Triple.pre_and fun _ => ?_
       refine Triple.bind (Triple.mono (Triple.forIn (b := PUnit.unit) (fun rest _ s => Tr env.view s ∧
@@ -863,13 +864,13 @@ theorem load_good : ∀ (n : Nat), LoadOk env (load w n)
       dsimp only
       refine Triple.bind (Pure.atA Pure.copyNpm) fun npm => Triple.pre_and fun hnpm => ?_
       refine Triple.bind checkVersion_atA fun _ => Triple.pre_and fun hver => ?_
+      refine Triple.bind countFile_atA fun _ => ?_
+      obtain ⟨hg2, hgr2⟩ := hg1.countUp
       refine Triple.bind (Pure.atA Pure.openPackageFile) fun bo => Triple.pre_and fun hbo => ?_
       cases bo with
       | none => exact Triple.fail fun _ _ => True.intro
       | some bytes =>
       dsimp only
-      refine Triple.bind countFile_atA fun _ => ?_
-      obtain ⟨hg2, hgr2⟩ := hg1.countUp
       refine Triple.bind (Pure.atA Pure.decodeScan) fun sc => Triple.pre_and fun hsc => ?_
       refine Triple.bind (Pure.atA Pure.noteImports) fun _ => Triple.pre_and fun _ => ?_
       refine Triple.bind checkNoFiles_atA fun _ => Triple.pre_and fun hnf => ?_
@@ -931,6 +932,7 @@ theorem givenPackages_at {κ : Core} : Triple env (At env κ) givenPackages (fun
   · intro d rest b _
     repeat (first
       | with_reducible refine (Triple.bind (Pure.keep Pure.manifestOf) fun _ => ?_)
+      | with_reducible refine (Triple.bind (Triple.mono givenVersion_iff (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h.1)) fun _ => ?_)
       | tstep)
   · dsimp only
     refine Triple.bind (Triple.forIn (fun _ _ => At env κ) ?_ fun _ _ h => h) fun _ => ?_
@@ -938,9 +940,11 @@ theorem givenPackages_at {κ : Core} : Triple env (At env κ) givenPackages (fun
       repeat (first
         | with_reducible refine (Triple.bind (Triple.forIn (fun _ _ => At env κ) ?_ fun _ _ h => h) fun _ => ?_)
         | (intro n rest b _)
+        | with_reducible refine (Triple.bind (Pure.keep Pure.listDir) fun _ => ?_)
+        | with_reducible refine (Triple.bind endIfRefused_spec fun _ => ?_)
         | refine (Triple.bind (R := fun _ => At env κ) (Triple.tryCatch (R := At env κ) ?_ fun _ => ?_) fun _ => ?_)
         | with_reducible refine (Triple.bind (Pure.keep Pure.manifestOf) fun _ => ?_)
-        | with_reducible refine (Triple.bind (Triple.mono folderVersion_iff (fun _ h => h) (fun _ _ h => h.1)
+        | with_reducible refine (Triple.bind (Triple.mono givenVersion_iff (fun _ h => h) (fun _ _ h => h.1)
             (fun _ h => h.1)) fun _ => ?_)
         | tstep)
     · tdone
@@ -973,6 +977,7 @@ theorem entryTarget_at {κ : Core} {real base : Path} {gs : List Given} :
     Triple env (At env κ) (entryTarget real base gs) (fun r s => At env κ s ∧ EntryRes env.view real base gs r)
       (At env κ) := by
   unfold entryTarget
+  refine Triple.bind (Pure.keep Pure.listDirs) fun _ => ?_
   apply Triple.bind_look
   split
   · rename_i h

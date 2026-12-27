@@ -384,6 +384,17 @@ theorem case_unique {l : List Clause} (h : l.Pairwise Apart) {b b' : Binder} {cs
     · have := h.1 _ h1; rw [← h2] at this; exact absurd ht.symm this
     · exact ih h.2 h1 h2
 
+/-- What a clause gives on the values `fill` puts in place is what it gives a value, with a step for each nested binder. The clause of a case without payload takes nothing. -/
+theorem RClause.check_gives {c : RClause} {sets : Array PSet} {xs : List Typed} {r : Option String} {n : Nat} (h0 : xs = [] → c.names = 0 ∧ c.takes = .nil)
+    (h : Gives (c.run sets (fill c.takes xs.toArray c.init)) r n) : Gives (c.check sets xs) r (c.takes.nests + n) := by
+  unfold RClause.check
+  cases xs with
+  | nil =>
+    obtain ⟨h1, h2⟩ := h0 rfl
+    rw [h2] at h ⊢
+    simpa [h1, Takes.nests, fill] using h
+  | cons x xs => exact (Gives.spend _).bind h
+
 /--
 **The clause of a case decides what is written, on the parts of the value**
 (rules.md §4.2, §6, §9.1). For a rule that has loaded, its clause `b` with
@@ -391,7 +402,7 @@ the conditions `conds`: `bs` are the names that the binder `b` writes, in
 order, each with its place in the case and what its type there makes it
 (`BoundAt`, `boundOf`). For any arguments `xs`, `fill` puts each name's part
 of the value where the clause expects it, so that the clause, run as
-`TRule.check` runs it, gives the message of the first condition that isn't
+`RClause.check` runs it (`RClause.check_gives`), gives the message of the first condition that isn't
 true as it is written (`mItems` of `ms`, `WrittenAs`), or none. `ρ` are the
 values of the names: of the binder's, what a condition reads of the part at
 its place (`ofTyped`); of a capture, what its match took (`MatchEnv`). A name

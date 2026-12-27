@@ -94,7 +94,12 @@ def ofTyped (reads : Bool) (x : Typed) : V :=
   | false, .map fs => .size fs.length
   | _, _ => .absent
 
-/-- The arguments a binder takes, put in their places; one taken from the type `Uuid` is its string. -/
+/--
+The arguments a binder takes, put in their places; one taken from the type
+`Uuid` is its string. `Takes.nests` counts its steps. (A value's arguments are
+a list in this model. A binder writes them all, so the array made of them here
+is as long as the binder that is written, and as the values it reaches.)
+-/
 def fill : Takes → Array Typed → Array V → Array V
   | .nil, _, vs => vs
   | .cons i (.name dst reads) rest, xs, vs => fill rest xs (vs.set! dst (ofTyped reads (xs.getD i default)))
@@ -104,6 +109,16 @@ def fill : Takes → Array Typed → Array V → Array V
       | .uuid s => #[.str s]
       | _ => #[]
     fill rest xs (fill t inner vs)
+
+mutual
+/-- The nested binders of what a binder takes: reaching the value of each is an operation (rules.md §7.4), a step of `fill`. -/
+def Take.nests : Take → Nat
+  | .name _ _ => 0
+  | .nest t => t.nests + 1
+def Takes.nests : Takes → Nat
+  | .nil => 0
+  | .cons _ t rest => t.nests + rest.nests
+end
 
 /-- The characters of a value: those of a text, the digits of an `Int` or a `Decimal`. A literal of the schema has none of the value's. -/
 def V.chars : V → Nat
@@ -207,6 +222,19 @@ def runItems (sets : Array PSet) : List RItem → Array V → DM (Option String)
 /-- A clause on the values its binder took. -/
 def RClause.run (c : RClause) (sets : Array PSet) (vs : Array V) : DM (Option String) := runItems sets c.items.toList vs
 
+/--
+A case clause on the arguments of a value. What `fill` does is counted before
+it runs: a step for each nested binder. A name that it puts in its place takes
+none (rules.md §7.4): it is there only if an operation reads it, which is
+counted. (A clause that binds names on a value without arguments doesn't come
+from decoding, which has counted the arguments; it is rejected.)
+-/
+def RClause.check (c : RClause) (sets : Array PSet) (args : List Typed) : DM (Option String) :=
+  if args.isEmpty then if c.names != 0 then return some noMatch else c.run sets c.init
+  else do
+    spend c.takes.nests
+    c.run sets (fill c.takes args.toArray c.init)
+
 /-- A tag clause on a value without payload (rules.md §4.3): as `is` checks a string, without length first. -/
 def TRule.checkTag (r : TRule) (tag : String) : DM (Option String) :=
   match r.tag with
@@ -218,9 +246,7 @@ def TRule.checkTag (r : TRule) (tag : String) : DM (Option String) :=
 §9.1): the message it is rejected with. A value has the operations of one
 clause (§7.4): a tag clause passes a value without payload only, and the case
 clause that may follow then binds no name, so that its conditions rest on
-literals alone and were worked out when the schema was loaded. (A clause that
-binds names on a value without arguments doesn't come from decoding, which
-has counted the arguments; it is rejected.)
+literals alone and were worked out when the schema was loaded.
 -/
 def TRule.check (r : TRule) (tag : String) (args : List Typed) : DM (Option String) := do
   if let some c := r.tag then
@@ -229,7 +255,7 @@ def TRule.check (r : TRule) (tag : String) (args : List Typed) : DM (Option Stri
     if let some m ← r.checkTag tag then return some m
   match r.cases.get? tag with
   | none => return none
-  | some c => if args.isEmpty && c.names != 0 then return some noMatch else c.run r.sets (fill c.takes args.toArray c.init)
+  | some c => c.check r.sets args
 
 /-! ## Decoding -/
 

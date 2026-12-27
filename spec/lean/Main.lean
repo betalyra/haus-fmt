@@ -37,15 +37,16 @@ import Lean.Data.Json
     haus-ref --schema-suite DIR [TYPES]  run the schema suite in DIR (spec §14, §15): each
                                   NAME.schema.haus read by the Lean schema-file checker,
                                   invalid/ rejected with its codes, and the cases again with
-                                  the types in TYPES (default schema-suite.json, written by
-                                  scripts/schema-types.ts)
+                                  the types in TYPES (default schema-suite.haus, written by
+                                  scripts/schema-types.ts --haus; a TYPES file whose name
+                                  ends in .json is the same as JSON, here and below)
     haus-ref --schema-batch TYPES FILE   for each line `SUITE TYPE HEX` of FILE (a value's haus
                                   text as hex-encoded UTF-8): `ok <canonical form of the
                                   encoded result>` or `err <place> <code> <reason>` (fuzz/;
                                   `-` for an error without a code). The batches encode and
                                   write with revealSecrets (spec §15)
     haus-ref --json-suite DIR [TYPES]    run the JSON suite in DIR (spec §16) with the resolved
-                                  types in TYPES (default json-suite.json); the
+                                  types in TYPES (default json-suite.haus); the
                                   self-describing cases include every DIR/../valid/NAME.jsonl
     haus-ref --json-batch TYPES FILE     schema-based JSON (spec §16.3): for each line
                                   `SUITE TYPE HEX` (a value's haus text): decode, write:
@@ -183,18 +184,18 @@ def runBatch (line : ByteArray → String) (dir : System.FilePath) (n : Nat) : I
   return 0
 
 /-- Decode UTF-8 and parse: the values, or the error's code (spec §17) and its message. -/
-def parseCoded (bytes : ByteArray) : Except (Code × String) (List Value) :=
+def parseCoded (bytes : ByteArray) (L : Limits := {}) : Except (Code × String) (List Value) :=
   match String.fromUTF8? bytes with
   | none => .error (.invalidUtf8, "invalid UTF-8")
   | some s =>
       let t := s.toList
-      match Parser.parseText {} t with
+      match Parser.parseText L t with
       | .ok vs => .ok vs
       | .error e => let (l, c) := position t e; .error (e.code, s!"{e.reason} at {l}:{c}")
 
 /-- Decode UTF-8 and parse. -/
-def parseBytes (bytes : ByteArray) : Except String (List Value) :=
-  (parseCoded bytes).mapError fun (code, message) => s!"{message} [{code}]"
+def parseBytes (bytes : ByteArray) (L : Limits := {}) : Except String (List Value) :=
+  (parseCoded bytes L).mapError fun (code, message) => s!"{message} [{code}]"
 
 instance : ToString JSON.Error := ⟨fun e => s!"{e.reason} [{e.code}]"⟩
 
@@ -287,51 +288,74 @@ def runTimeBatch (file : System.FilePath) : IO UInt32 := do
 /-- Converting types: the definitions made for the prelude's `Maybe` so far. -/
 abbrev TyM := StateT (List (String × Schema.Ty)) (Except String)
 
+/-- The fields of a record that `scripts/schema-types.ts` writes: `closed`, `optional` and `uuid` are `Bool`s, the rest strings, arrays and records. -/
+def at? (k : String) : Value → Option Value
+  | .record fs => fs.lookup k
+  | _ => none
+
+def valueAt (k : String) (v : Value) : Except String Value :=
+  match at? k v with
+  | some x => .ok x
+  | none => .error s!"no {k}: {canonicalText v}"
+
+def textOf : Value → Except String String
+  | .str s => .ok s
+  | v => .error s!"not a string: {canonicalText v}"
+
+def boolOf : Value → Except String Bool
+  | .variant "True" [] => .ok true
+  | .variant "False" [] => .ok false
+  | v => .error s!"not a Bool: {canonicalText v}"
+
+def listOf : Value → Except String (List Value)
+  | .arr xs => .ok xs
+  | v => .error s!"not an array: {canonicalText v}"
+
 /--
-A type in the JSON form of `scripts/schema-types.ts`. With `prelude`, the
+A type as `scripts/schema-types.ts` writes it. With `prelude`, the
 prelude's `Bool` and `Maybe` are kept apart from a schema's own variants of
 the same shape (spec §16.3): `Bool` is the name `Bool` (defined by
 `readSuites`), and each use of `Maybe` a definition of its own, named
 `Maybe#k` (`Schema.preludeMaybe`), so that it also keeps the place it is
 written in.
 -/
-partial def tyOfJsonM (prelude : Bool) (j : Json) : TyM Schema.Ty := do
-  let go := tyOfJsonM prelude
-  if let .ok (name : String) := j.getObjValAs? String "builtin" then
+partial def tyOfM (prelude : Bool) (v : Value) : TyM Schema.Ty := do
+  let go := tyOfM prelude
+  if let some name := at? "builtin" v then
+    let name ← textOf name
     if prelude && name == "Bool" then return .ref "Bool"
     return ← builtin name
-  if let .ok (name : String) := j.getObjValAs? String "time" then
+  if let some name := at? "time" v then
+    let name ← textOf name
     let some k := Time.TimeType.all.find? (·.name == name) | throw s!"unknown std/time type {name}"
     return .time k
-  if let .ok (_ : Bool) := j.getObjValAs? Bool "uuid" then
-    return .uuid
-  if let .ok (name : String) := j.getObjValAs? String "ref" then return .ref name
-  if let .ok t := j.getObjVal? "array" then return .array (← go t)
-  if let .ok t := j.getObjVal? "map" then return .map (← go t)
-  if let .ok t := j.getObjVal? "maybe" then
+  if (at? "uuid" v).isSome then return .uuid
+  if let some name := at? "ref" v then return .ref (← textOf name)
+  if let some t := at? "array" v then return .array (← go t)
+  if let some t := at? "map" v then return .map (← go t)
+  if let some t := at? "maybe" v then
     let a ← go t
     if !prelude then return .maybe a
     let n := s!"Maybe#{(← get).length}"
     modify (· ++ [(n, .maybe a)])
     return .ref n
-  if let .ok t := j.getObjVal? "secret" then return .secret (← go t)
-  if let .ok r := j.getObjVal? "record" then
+  if let some t := at? "secret" v then return .secret (← go t)
+  if let some r := at? "record" v then
     let (closed, fields) ← record r
     return .record closed fields
-  if let .ok v := j.getObjVal? "variant" then
-    let closed ← v.getObjValAs? Bool "closed"
-    let cases ← (← v.getObjValAs? (Array Json) "cases").toList.mapM fun c => do
-      let tag ← c.getObjValAs? String "tag"
-      let p : Json ← c.getObjVal? "payload"
-      if p == Json.str "none" then return Schema.Case.bare tag
+  if let some x := at? "variant" v then
+    let cases ← (← listOf (← valueAt "cases" x)).mapM fun c => do
+      let tag ← textOf (← valueAt "tag" c)
+      let p ← valueAt "payload" c
+      if p == .str "none" then return Schema.Case.bare tag
       -- A record case written by name: the model finds the record itself (`Case.resolve`).
-      if let .ok t := p.getObjVal? "named" then return .named tag (← go t)
-      if let .ok r := p.getObjVal? "record" then
+      if let some t := at? "named" p then return .named tag (← go t)
+      if let some r := at? "record" p then
         let (cl, fields) ← record r
         return .record tag cl fields
-      return .positional tag (← (← p.getObjValAs? (Array Json) "positional").toList.mapM go)
-    return .variant closed cases
-  throw s!"not a type: {j.compress}"
+      return .positional tag (← (← listOf (← valueAt "positional" p)).mapM go)
+    return .variant (← boolOf (← valueAt "closed" x)) cases
+  throw s!"not a type: {canonicalText v}"
 where
   builtin : String → Except String Schema.Ty
     | "String" => pure .string | "Bytes" => pure .bytes | "Bool" => pure .bool
@@ -342,32 +366,46 @@ where
     | "UInt8" => pure (.int (.unsigned 8)) | "UInt16" => pure (.int (.unsigned 16))
     | "UInt32" => pure (.int (.unsigned 32)) | "UInt64" => pure (.int (.unsigned 64))
     | name => throw s!"unknown built-in type {name}"
-  record (r : Json) : TyM (Bool × List Schema.Field) := do
-    let fields ← (← r.getObjValAs? (Array Json) "fields").toList.mapM fun f => do
-      return Schema.Field.mk (← f.getObjValAs? String "key") (← f.getObjValAs? Bool "optional")
-        (← tyOfJsonM prelude (← f.getObjVal? "type"))
-    return (← r.getObjValAs? Bool "closed", fields)
+  record (r : Value) : TyM (Bool × List Schema.Field) := do
+    let fields ← (← listOf (← valueAt "fields" r)).mapM fun f => do
+      return Schema.Field.mk (← textOf (← valueAt "key" f)) (← boolOf (← valueAt "optional" f)) (← tyOfM prelude (← valueAt "type" f))
+    return (← boolOf (← valueAt "closed" r), fields)
 
-/-- A type in the JSON form of `scripts/schema-types.ts`, the prelude's variants by shape (spec §15). -/
-def tyOfJson (j : Json) : Except String Schema.Ty := (tyOfJsonM false j).run' []
+/--
+A TYPES file: one haus value, or, when its name ends in `.json`, the same as
+JSON (the fuzzers', `scripts/schema-types.ts` without `--haus`), read by the
+model's JSON import (spec §16.1). A type written out can nest deeper than the
+default 256 levels, so both are read with the 512 that the script writes.
+-/
+def readTypes (file : System.FilePath) : IO Value := do
+  let bytes ← IO.FS.readBinFile file
+  let L : Limits := { maxDepth := 512 }
+  let bad {α : Type} (why : String) : IO α := throw (IO.userError s!"{file}: {why}")
+  if file.extension == some "json" then
+    let some text := String.fromUTF8? bytes | bad "invalid UTF-8"
+    match Haus.JSON.readImport L text.toList with
+    | .ok v => return v
+    | .error e => bad s!"{e}"
+  else match parseBytes bytes L with
+    | .ok [v] => return v
+    | .ok vs => bad s!"{vs.length} values, not one"
+    | .error e => bad s!"{e}"
 
 /--
 Each suite of a TYPES file: its environment, or why its schema file was
 rejected. With `prelude`, the prelude's `Bool` and `Maybe` are kept apart
-by name (`tyOfJsonM`), for the JSON mappings.
+by name (`tyOfM`), for the JSON mappings.
 -/
 def readSuites (file : System.FilePath) (prelude : Bool := false) :
     IO (List (String × Except String Schema.Env)) := do
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let suites ← IO.ofExcept (json.getObjValAs? (Array Json) "suites")
-  suites.toList.mapM fun s => do
-    let name ← IO.ofExcept (s.getObjValAs? String "name")
-    if let .ok e := s.getObjValAs? String "error" then return (name, .error e)
-    let defs ← IO.ofExcept (s.getObjValAs? (Array Json) "defs")
-    let convert (d : Json) : TyM (String × Schema.Ty) := do
-      let #[k, t] ← (d.getArr? : Except String (Array Json)) | throw s!"not a definition: {d.compress}"
-      return ((← (k.getStr? : Except String String)), ← tyOfJsonM prelude t)
-    let (defs, made) ← IO.ofExcept ((defs.toList.mapM convert).run [])
+  let suites ← IO.ofExcept (valueAt "suites" (← readTypes file) >>= listOf)
+  suites.mapM fun s => IO.ofExcept do
+    let name ← textOf (← valueAt "name" s)
+    if let some e := at? "error" s then return (name, .error (← textOf e))
+    let convert (d : Value) : TyM (String × Schema.Ty) := do
+      let [k, t] ← listOf d | throw s!"not a definition: {canonicalText d}"
+      return (← textOf k, ← tyOfM prelude t)
+    let (defs, made) ← ((← listOf (← valueAt "defs" s)).mapM convert).run []
     -- The prelude's `Bool` and each use of its `Maybe`, by name.
     let defs := if prelude then defs ++ made ++ [("Bool", Schema.Ty.bool)] else defs
     return (name, .ok ⟨defs⟩)
@@ -1535,10 +1573,10 @@ def main : List String → IO UInt32
           IO.println (if ok then "ok" else "invalid"); return if ok then 0 else 1
       | none => do IO.eprintln s!"{ty} is not a std/time type"; return 2
   | ["--time-batch", file] => runTimeBatch file
-  | ["--schema-suite", dir] => runSchemaSuite dir "schema-suite.json"
+  | ["--schema-suite", dir] => runSchemaSuite dir "schema-suite.haus"
   | ["--schema-suite", dir, types] => runSchemaSuite dir types
   | ["--schema-batch", types, file] => runSchemaBatch types file
-  | ["--json-suite", dir] => runJsonSuite dir "json-suite.json"
+  | ["--json-suite", dir] => runJsonSuite dir "json-suite.haus"
   | ["--json-suite", dir, types] => runJsonSuite dir types
   | ["--json-batch", types, file] => runJsonBatch true types file
   | ["--json-read-batch", types, file] => runJsonBatch false types file

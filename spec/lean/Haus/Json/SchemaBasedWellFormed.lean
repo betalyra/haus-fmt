@@ -536,6 +536,6 @@ so the JSON text reader reads its text back.
 -/
 theorem toJson_wellFormed {t : Ty} {v : Value} {x : Typed} {j : JSON}
     (h : decode env t v = .ok x) (hu : UniqueKeys v) (hj : toJson env t x = .ok j) : JSON.WellFormed j :=
-  (decode_sound h).wellFormed hu hj
+  (decode_sound h).wellFormed hu (toJson_decoded h ▸ hj)
 
 end Haus.Schema

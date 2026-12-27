@@ -406,8 +406,8 @@ def Decides (callN : String → List Inl → Inl) (sc : SClause) (Ms : Array Mat
 
 /--
 **A clause takes at most its operations and, for each character of an
-argument, the steps that loading has added up** (rules.md §7.4, §7.5), and
-decides what its conditions say as they are written (`Decides`). `a` are the
+argument, the steps that loading has added up** (rules.md §7.4, §7.5), with
+one operation left for each nested binder (`Clause.nested`), and decides what its conditions say as they are written (`Decides`). `a` are the
 values of the names its binder binds (for a tag clause one, the
 tag), which stand in the first places.
 -/
@@ -421,7 +421,7 @@ theorem ClauseMeans.cost {callN : String → List Inl → Inl} {env : Env} {sc :
         (∀ j, VOk D (a j) ∧ (a j).plain = a j) → (∀ (j : Nat) b, (sc.clause.args sc.binds)[j]? = some b → b.reads = false → (a j).chars = 0) →
         vs.size = cl.init.size → (∀ j, j < (sc.clause.args sc.binds).length → vs[j]! = a j) →
         (∀ i, (sc.clause.args sc.binds).length ≤ i → vs[i]! = cl.init[i]!) →
-        ∃ r k, Gives (cl.run sets vs) r k ∧ k ≤ cl.ops + weigh steps (fun j => (a j).chars) (sc.clause.args sc.binds).length ∧ Decides callN sc Ms a r := by
+        ∃ r k, Gives (cl.run sets vs) r k ∧ sc.clause.nested + k ≤ cl.ops + weigh steps (fun j => (a j).chars) (sc.clause.args sc.binds).length ∧ Decides callN sc Ms a r := by
   obtain ⟨names, ms, κ, ι, h1, h2, h3, h4, h5, hT, hnd, hma, hrun⟩ := h
   obtain ⟨place, k1, k2, kq, k3, k4, k5⟩ := hrun hf
   refine ⟨place, k1, k2, by rw [h1]; exact kq, fun j hj => ?_, ?_⟩
@@ -695,7 +695,7 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
                         subst this; simp [g2]) (fun i hi => by
           have : (0 : Nat) ≠ i := by omega
           simp [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.set!_eq_setIfInBounds, this])
-      refine ⟨res, n, g4, Nat.le_trans g5 ?_⟩
+      refine ⟨res, n, g4, Nat.le_trans (Nat.le_trans (Nat.le_add_left _ _) g5) ?_⟩
       have h64 := (patClause_weigh (D := D) h3).1 0
       rw [k2, o1 sc h1 ⟨p, m, o, h2⟩]
       refine Nat.add_le_add_left ?_ _
@@ -704,16 +704,14 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
   -- The clause of its case.
   have hcase : ∃ res n, Gives (match R.cases.get? tag with
       | none => (return none : DM (Option String))
-      | some c => if xs.isEmpty && c.names != 0 then return some noMatch else c.run R.sets (fill c.takes xs.toArray c.init)) res n ∧
+      | some c => c.check R.sets xs) res n ∧
       n ≤ caseOps compiled + R.reads tag xs ∧ (xs = [] → n = 0) := by
     rw [Std.HashMap.get?_eq_getElem?]
     cases hc : R.cases[tag]? with
     | none => exact ⟨none, 0, .pure _, Nat.zero_le _, fun _ => rfl⟩
     | some cl =>
       dsimp only
-      by_cases hguard : (xs.isEmpty && cl.names != 0) = true
-      · rw [ite_eq_left hguard]; exact ⟨_, 0, .pure _, Nat.zero_le _, fun _ => rfl⟩
-      rw [ite_eq_right hguard]
+      unfold RClause.check
       rw [r2] at hc
       obtain ⟨sc, h1, b, cs, o, h2, h6, steps, ⟨Ms, ws, t, t1, t2, t3, h3, h4⟩, h5⟩ := hmade.cases tag cl hc
       obtain ⟨g0, g1, _⟩ := c2 sc h1
@@ -722,8 +720,13 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
       obtain ⟨place, k1, k2, kq, k3, k4⟩ := g1.cost h3 h4
       by_cases hxs : xs = []
       · subst hxs
-        obtain ⟨res, hq⟩ := (kq.2 (by rw [← kq.1]; simpa using hguard)).run R.sets (fill cl.takes ([] : List Typed).toArray cl.init)
+        rw [ite_eq_left (show ([] : List Typed).isEmpty = true from rfl)]
+        by_cases hguard : (cl.names != 0) = true
+        · rw [ite_eq_left hguard]; exact ⟨_, 0, .pure _, Nat.zero_le _, fun _ => rfl⟩
+        rw [ite_eq_right hguard]
+        obtain ⟨res, hq⟩ := (kq.2 (by rw [← kq.1]; simpa using hguard)).run R.sets cl.init
         exact ⟨res, 0, hq, Nat.zero_le _, fun _ => rfl⟩
+      rw [ite_eq_right (by simpa using hxs)]
       have hargs : (sc.clause.args sc.binds) = sc.binds.toList := by rw [h2]; rfl
       rw [hargs] at k3 k4
       simp only [Array.length_toList] at k3 k4
@@ -733,6 +736,14 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
       have hfill : fill cl.takes xs.toArray cl.init = putNames tk (argAt xs.toArray) b.paths 0 cl.init := by
         rw [k1, htk]
         refine (fill_takes (fun i t ht => ?_) b 0 xs.toArray cl.init).1
+        dsimp only at ht
+        split at ht
+        · cases ht; exact ⟨_, _, rfl⟩
+        · cases ht
+      -- The nested binders are operations of the clause, counted when it was loaded.
+      have hnests : cl.takes.nests = sc.clause.nested := by
+        rw [k1, h2]
+        refine takes_nests (fun i t ht => ?_) b 0
         dsimp only at ht
         split at ht
         · cases ht; exact ⟨_, _, rfl⟩
@@ -775,7 +786,7 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
         (fun i hi => p3 i fun j r hj ht => by
           rw [Nat.zero_add] at ht
           have := (htks j i r (by omega) ht).2.1; omega)
-      refine ⟨res, n, g4, Nat.le_trans g5 ?_, fun h => absurd h hxs⟩
+      refine ⟨res, cl.takes.nests + n, (Gives.spend _).bind g4, Nat.le_trans (hnests ▸ g5) ?_, fun h => absurd h hxs⟩
       rw [k2]
       refine Nat.add_le_add (o2 sc h1 ⟨b, cs, o, h2⟩) (Nat.le_trans (weigh_args (tag := b.tag) (xs := xs) fun j hj => ?_) ?_)
       · simp only [a]; split

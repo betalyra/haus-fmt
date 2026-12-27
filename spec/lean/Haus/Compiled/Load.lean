@@ -204,9 +204,27 @@ def stdImport (i : Import) : Except Err Target :=
     | .error e => .error { code := e.code, reason := e.message, off := i.off }
     | .ok () => .error { code := .importUnavailable, off := i.off, reason := s!"can't import {msgText i.module}" }
 
+/-- The most bytes of UTF-8 that a schema's text may have, as a schema file (core §13.3). -/
+def maxSchemaBytes : Nat := 1024 * 1024
+
+/-- The bytes of a text as UTF-8. -/
+def utf8Size (text : Text) : Nat := text.foldl (fun n c => n + c.utf8Size) 0
+
+/-- A schema's text read: one over the limit is refused before it is parsed. -/
+def readText (text : Text) : Except Err File :=
+  if utf8Size text > maxSchemaBytes then .error { code := .fileTooLarge, reason := "the schema is larger than 1 MiB" }
+  else parse text
+
+/-- What is read is within the limit, and is what `parse` gives. -/
+theorem readText_ok {text : Text} {file : File} (h : readText text = .ok file) : utf8Size text ≤ maxSchemaBytes ∧ parse text = .ok file := by
+  unfold readText at h
+  split at h
+  · cases h
+  · exact ⟨by omega, h⟩
+
 /-- A schema given as text, without a file name: its types' ids start with `./schema` (core §13.3). -/
 def loadTextWith (std : Thunk StdRules) (text : Text) (id : String := "./schema") : Except Err Schema := do
-  let file ← parse text
+  let file ← readText text
   let imports ← file.imports.mapM stdImport
   load std #[{ id, file, imports }]
 
@@ -234,6 +252,15 @@ def stdRules : Thunk StdRules := Thunk.mk fun _ => stdRulesOf
 
 /-- **A schema given as one text** (core §14). -/
 def loadText (text : Text) : Except Err Schema := loadTextWith stdRules text
+
+/-- **A schema's text over the limit is `file-too-large`** (core §13.3), whatever is in it. -/
+theorem loadText_too_large {text : Text} (h : utf8Size text > maxSchemaBytes) :
+    loadText text = .error { code := .fileTooLarge, reason := "the schema is larger than 1 MiB" } := by
+  simp [loadText, loadTextWith, readText, h, bind, Except.bind]
+
+-- The limit counts bytes, not characters: 1 MiB is 349,525 times `€` and one more byte.
+#guard utf8Size ('a' :: List.replicate 349525 '€') == maxSchemaBytes
+#guard match loadText ('a' :: 'a' :: List.replicate 349525 '€') with | .error e => e.code == .fileTooLarge | .ok _ => false
 
 /-! ## Decoding with it -/
 

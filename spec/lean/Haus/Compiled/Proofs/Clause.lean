@@ -576,8 +576,9 @@ Then there are the conditions `ms` with their calls written out, such that:
   passes the check of §6.5, with the intervals of the names;
 * the clause that `finish` makes, on values `vs` that hold the arguments,
   gives the message of the first condition of `ms` that isn't true, by the
-  values `ρ` of the names, or none; its operations are at most those that
-  loading counted, and with the steps of `itemsChars` they are all it takes.
+  values `ρ` of the names, or none; its operations and one for each nested
+  binder are at most those that loading counted, and with the steps of
+  `itemsChars` they are all it takes.
 
 `ρ` gives the captures what their matches took (`MatchEnv`).
 -/
@@ -600,7 +601,7 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
             (∀ j, j < names.length → vs[place sc.named[j]!]! = ρ names[j]!) →
             (∀ i, (∀ j, j < names.length → i ≠ place sc.named[j]!) → vs[i]! = cl.init[i]!) →
             ∃ lam n, (∀ j, j < names.length → lam (.arg j) = ρ names[j]!) ∧ Gives (cl.run sets vs) (mItems ρ ms Ms.toList) n ∧
-              n ≤ sc.st.ops + itemsChars sc.st.P.vals (sc.st.P.sem D.psets lam) sc.out.toList Ms.toList ∧
+              kc.clause.nested + n ≤ sc.st.ops + itemsChars sc.st.P.vals (sc.st.P.sem D.psets lam) sc.out.toList Ms.toList ∧
               ((∀ (j : Nat) b, (kc.clause.args kc.binds)[j]? = some b → b.reads = false → (ρ names[j]!).chars = 0) → CapsText ρ ms →
                 ∀ v, v < sc.st.P.vals.size → (∀ a, sc.st.P.vals[v]!.origin = some a → a < names.length) ∧
                   ((sc.st.P.sem D.psets lam)[v]!).chars ≤ orgLen sc.st.P (fun a => (ρ names[a]!).chars) v) := by
@@ -653,7 +654,7 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
     simp only [ι]; rw [find_name hall hm]; rfl
   let A : (Key → V) → (String → V) → Prop := fun lam ρ => (∀ k, VOk D (lam k) ∧ (lam k).plain = lam k) ∧
     (∀ j, j < names.length → lam (.arg j) = ρ names[j]!) ∧ ∀ x ∈ b, lam x.2.1 = ρ x.1
-  have hinv : CInv D ({ P := P0, ops := match kc.clause with | .case b _ _ => nestedCount 130 b | .tag _ _ _ => 0 } : CSt) :=
+  have hinv : CInv D ({ P := P0, ops := kc.clause.nested } : CSt) :=
     ⟨a1, Nat.zero_le _, fun v i hv hk => (by obtain ⟨j, h, _⟩ := a4 v _ hv rfl; rw [hk] at h; cases h), fun v hv => (by simp at hv)⟩
   have hnames : NamesAre D κ ι A P0 names named := by
     intro j hj

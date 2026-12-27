@@ -432,9 +432,10 @@ theorem fuel_le_nullFuel (t : Ty) : env.fuel ≤ nullFuel env t := by
   simp only [Env.fuel, nullFuel, Env.size]
   omega
 
-/-- **`toJson` is `toJsonF` at any fuel from `env.fuel` on**: `nullFuel` is enough. -/
-theorem toJson_eq {F : Nat} (hF : env.fuel ≤ F) (t : Ty) (x : Typed) : toJson env t x = toJsonF env F "" t x :=
-  toJsonF_fuel (fuel_le_nullFuel t) hF "" t x
+/-- **`toJson` is `toJsonF` at any fuel from `env.fuel` on**: `nullFuel` is enough, for a value with the fields its type lists (`decode_listed`). -/
+theorem toJson_eq {F : Nat} (hF : env.fuel ≤ F) (t : Ty) (x : Typed) (hl : listed env t x = .ok x) : toJson env t x = toJsonF env F "" t x := by
+  simp only [toJson, hl]
+  exact toJsonF_fuel (fuel_le_nullFuel t) hF "" t x
 
 /-- **`fromJson` is `fromJsonF` at any fuel from `env.fuel` on.** -/
 theorem fromJson_eq {F : Nat} (hF : env.fuel ≤ F) (t : Ty) (j : JSON) : fromJson env t j = fromJsonF env F "" t j :=
@@ -454,8 +455,13 @@ theorem record_case_named_json {cl : Bool} {pre post : List Case} {tag : String}
     (∀ j, fromJson env (.variant cl (pre ++ .named tag t :: post)) j =
       fromJson env (.variant cl (pre ++ .record tag rc fields :: post)) j) := by
   obtain ⟨_, ht, hf⟩ := record_case_named (cl := cl) (pre := pre) (post := post) (tag := tag) h
-  exact ⟨fun x => by rw [toJson_eq (Nat.le_refl _), toJson_eq (Nat.le_refl _), ht],
+  refine ⟨fun x => ?_,
     fun j => by rw [fromJson_eq (Nat.le_refl _), fromJson_eq (Nat.le_refl _), hf]⟩
+  simp only [toJson]
+  rw [listed_variant_congr (cs' := pre ++ .record tag rc fields :: post) (by simp [Case.resolve_named h, Case.resolve_record]) x]
+  split
+  · rw [toJsonF_fuel (fuel_le_nullFuel _) (Nat.le_refl _), toJsonF_fuel (fuel_le_nullFuel _) (Nat.le_refl _), ht]
+  · rfl
 
 /--
 **An older reader accepts a newer writer** (J9) with `toJson` and
@@ -464,7 +470,7 @@ theorem record_case_named_json {cl : Bool} {pre post : List Case} {tag : String}
 theorem older_reads_newer_json {env env' : Env} (hE : env.Minor env') {t t' : Ty} {v : Value} {x' : Typed}
     {j : JSON} (ht : MinorTy env t t') (hd : decode env' t' v = .ok x') (hv : v.wf = true) (hu : UniqueKeys v)
     (hj : toJson env' t' x' = .ok j) : ∃ y, fromJson env t j = .ok y ∧ Older x' y := by
-  rw [toJson_eq (le_max_fuel_right (env := env))] at hj
+  rw [toJson_eq (le_max_fuel_right (env := env)) _ _ (decode_listed hd)] at hj
   rw [fromJson_eq (le_max_fuel_left (env' := env'))]
   exact older_reads_newer hE ht hd hv hu hj
 

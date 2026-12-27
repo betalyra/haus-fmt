@@ -866,10 +866,20 @@ def bindersOf (T : Types) (unit off : Nat) : Nat → Binder → Array Nat → Li
       i := i + 1
     return acc
 
+mutual
 /-- How many binders a binder nests: reaching the value of each is an operation (rules.md §7.4). -/
-def nestedCount : Nat → Binder → Nat
-  | 0, _ => 0
-  | n + 1, .mk _ subs => subs.foldl (fun k s => match s with | .bind b => k + 1 + nestedCount n b | _ => k) 0
+def Binder.nested : Binder → Nat
+  | .mk _ subs => subsNested subs
+def subsNested : List Sub → Nat
+  | [] => 0
+  | .bind b :: ss => b.nested + 1 + subsNested ss
+  | .skip :: ss | .name _ :: ss => subsNested ss
+end
+
+/-- The operations of a clause that are not in its conditions: those of its nested binders. -/
+def Clause.nested : Clause → Nat
+  | .case b _ _ => b.nested
+  | .tag _ _ _ => 0
 
 mutual
 /-- What a binder takes, its names in the order `bindersOf` gives them: `take k` is what is done with the k-th, none if nothing reads it. -/
@@ -1063,9 +1073,8 @@ def sizeItems (env : Env) (isTag : Bool) (tdOff : Nat) : List KItem → SizeSt �
 /-- Step 3 of a clause, its size (rules.md §7.2, §8.2): every cost charged before its work, its program compiled. -/
 def sizeClause (env : Env) (tdOff : Nat) (kc : KClause) : RM SClause := do
   let { clause := c, binds := bs, items } := kc
-  let nested := match c with | .case b _ _ => nestedCount 130 b | .tag _ _ _ => 0
   let (named, P) := argVals (c.args bs) 0 {} #[]
-  let sz ← sizeItems env (c matches .tag _ _ _) tdOff items.toList { st := { P, ops := nested }, slots := named }
+  let sz ← sizeItems env (c matches .tag _ _ _) tdOff items.toList { st := { P, ops := c.nested }, slots := named }
   if sz.st.ops > maxOps (c matches .tag _ _ _) then
     tooLarge env.unit tdOff s!"more than {maxOps (c matches .tag _ _ _)} operations for one value"
   return { clause := c, binds := bs, items, st := sz.st, out := sz.out, named, unfit := sz.unfit <|> sz.st.P.unfit }

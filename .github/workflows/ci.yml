@@ -158,10 +158,10 @@ jobs:
         run: .lake/build/bin/haus-ref --suite ../../test-suite
       - name: Schema suite
         working-directory: spec/lean
-        run: .lake/build/bin/haus-ref --schema-suite ../../test-suite/schema schema-suite.json
+        run: .lake/build/bin/haus-ref --schema-suite ../../test-suite/schema schema-suite.haus
       - name: JSON suite
         working-directory: spec/lean
-        run: .lake/build/bin/haus-ref --json-suite ../../test-suite/json json-suite.json
+        run: .lake/build/bin/haus-ref --json-suite ../../test-suite/json json-suite.haus
       - name: Package suite
         working-directory: spec/lean
         run: .lake/build/bin/haus-ref --packages ../../test-suite/packages/cases.haus
@@ -297,9 +297,9 @@ jobs:
         run: pnpm --filter @haus-fmt/money --filter @haus-fmt/geo lint
       - name: Lean schema types are up to date
         run: |
-          node spec/lean/scripts/schema-types.ts > spec/lean/schema-suite.json
-          node spec/lean/scripts/schema-types.ts test-suite/json > spec/lean/json-suite.json
-          git diff --exit-code spec/lean/schema-suite.json spec/lean/json-suite.json
+          node spec/lean/scripts/schema-types.ts --haus > spec/lean/schema-suite.haus
+          node spec/lean/scripts/schema-types.ts --haus test-suite/json > spec/lean/json-suite.haus
+          git diff --exit-code spec/lean/schema-suite.haus spec/lean/json-suite.haus
       - name: The skill's cheat sheet is up to date
         run: node claude-plugin/scripts/sync.ts --check
 

@@ -1,4 +1,4 @@
-import Haus.Packages.Done
+import Haus.Packages.Together
 
 /-!
 # Order independence (R3, security review F4)
@@ -11,7 +11,10 @@ finished before it (`Ref`). The run in another order, from a state `Below`
 finished, so its files are within the limit of `S`; a target on its stack
 was finished in `S` after every target it loads, so no cycle is met and its
 fuel doesn't run out; and its classes are those of `S`'s packages, so
-`duplicate-package` can't occur.
+`duplicate-package` can't occur. Only a limit of all the build's files
+together could still end it (`Stopped`), and none does: it counts nothing
+that the first run didn't count (`CntE.not_refused`,
+`Haus.Packages.Together`).
 -/
 
 namespace Haus.Packages
@@ -292,9 +295,12 @@ end
 section Sim
 variable {env : Env} {w : Walk} {fin : List Target}
 
-theorem Pure.atV {α : Type} {x : M α} {v : Option α} {a : α} {κ : Core} {E : St → Prop} (h : Pure env x v)
-    (hv : v = some a) : Triple env (At env κ) x (fun r s => At env κ s ∧ r = a) E :=
-  Pure.atB (hv ▸ h)
+/-- The build ended over a limit of all its files together, having started only targets of `fin`. -/
+def Stopped (fin : List Target) (s : St) : Prop := s.refused.isSome ∧ ∀ T ∈ startedOf s.core, T ∈ fin
+
+theorem Pure.atV {α : Type} {x : M α} {v : Option α} {a : α} {κ : Core} (h : Pure env x v) (hv : v = some a)
+    (hs : ∀ T ∈ startedOf κ, T ∈ fin) : Triple env (At env κ) x (fun r s => At env κ s ∧ r = a) (Stopped fin) :=
+  Pure.atB (hv ▸ h) fun _ h hr => ⟨hr, h.2 ▸ hs⟩
 
 /-- What `resolveImport` gives in the run in another order: the class with the package's name. -/
 def ImpRes (κ : Core) (imp : Import) (r : Option Nat) : Prop :=
@@ -307,7 +313,7 @@ def LoadSim (env : Env) (w : Walk) (fin : List Target) (r0 : Nat) (loadFn : Targ
   ∀ T κ, T ∈ fin → fin.idxOf T < r0 → Below env.view w fin 0 κ → (∀ T', Loading' κ T' → fin.idxOf T < fin.idxOf T') →
     Triple env (At env κ) (loadFn T)
       (fun r s => Tr env.view s ∧ Below env.view w fin 0 s.core ∧ Frame κ s.core ∧ RetB env.view T r s.core)
-      (fun _ => False)
+      (Stopped fin)
 
 theorem candV_ne_nil {V : View} {name : String} {cands : List (Path × String)}
     (h : candV V name = some cands) : cands ≠ [] := by
@@ -328,7 +334,7 @@ theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {
     (hb : Below env.view w fin 0 κ) (hl : ∀ T', Loading' κ T' → r0 ≤ fin.idxOf T') :
     Triple env (At env κ) (resolveImport loadFn importer imp)
       (fun r s => Tr env.view s ∧ Below env.view w fin 0 s.core ∧ Frame κ s.core ∧ ImpRes s.core imp r)
-      (fun _ => False) := by
+      (Stopped fin) := by
   unfold resolveImport
   unfold ImpOk at himp
   split
@@ -341,6 +347,8 @@ theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {
     rename_i p
     obtain ⟨real, hres, hin, hend, hkind, hP, ts, hts, hn⟩ := himp
     apply Triple.bind_ask
+    apply Triple.bind_look
+    refine Triple.bind (Pure.atV Pure.listDirs rfl hb.started) fun _ => Triple.pre_and fun _ => ?_
     apply Triple.bind_look
     split
     · rename_i e he
@@ -363,12 +371,12 @@ theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {
     obtain ⟨-, hb', hf', hret⟩ := hs₀
     generalize s₀.core = κ' at *
     have ht : r.types = ts := by rw [hret.1] at hts; cases hts; rfl
-    refine Triple.bind (Pure.atV Pure.checkNames (by rw [ht, if_pos' hn])) fun _ => ?_
+    refine Triple.bind (Pure.atV Pure.checkNames (by rw [ht, if_pos' hn]) hb'.started) fun _ => ?_
     exact Triple.pure fun s hs => ⟨hs.1.1, hs.1.2 ▸ hb', hs.1.2 ▸ hf', by unfold ImpRes; rw [heq]⟩
   · rename_i name major heq
     rw [heq] at himp
     obtain ⟨cands, hc, hcands⟩ := himp
-    refine Triple.bind (Pure.atV Pure.candidates hc) fun cands' => Triple.pre_and fun e => ?_
+    refine Triple.bind (Pure.atV Pure.candidates hc hb.started) fun cands' => Triple.pre_and fun e => ?_
     subst cands'
     dsimp only
     refine Triple.bind (Triple.mono (Triple.forIn (b := none) (fun rest b s => Tr env.view s ∧
@@ -384,7 +392,7 @@ theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {
       obtain ⟨dir, shown⟩ := c
       obtain ⟨m, hm, hmn, hmaj, hP, ts, hts, hn⟩ := hcands (dir, shown) (hpre ▸ by simp)
       dsimp only
-      refine Triple.bind (Pure.atV Pure.manifestOf hm) fun mo => Triple.pre_and fun e => ?_
+      refine Triple.bind (Pure.atV Pure.manifestOf hm hb'.started) fun mo => Triple.pre_and fun e => ?_
       subst e
       dsimp only
       split
@@ -400,7 +408,7 @@ theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {
                 pure (ForInStep.yield r.cls)
               else do
                 checkNames imp r.types name
-                pure (ForInStep.yield b)) Q (fun _ => False) := by
+                pure (ForInStep.yield b)) Q (Stopped fin) := by
         intro Q hQ
         refine Triple.bind (hload _ κ' hP.1 hP.2 hb' fun T' h => Nat.lt_of_lt_of_le hP.2 (hl T' (hf'.loading T' h)))
           fun r => ?_
@@ -418,10 +426,10 @@ theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {
           rw [hs.2]
           exact ⟨hb'', hf'.trans hf'', pre ++ [(dir, shown)], by rw [← hpre]; simp, hb2⟩
         split
-        · exact Triple.bind (Pure.atV Pure.checkNames (by rw [ht, if_pos' hn])) fun _ =>
+        · exact Triple.bind (Pure.atV Pure.checkNames (by rw [ht, if_pos' hn]) hb''.started) fun _ =>
             Triple.pure fun s hs => post _ s hs.1 (Or.inr ⟨k, cl, hk, hcl, hcln⟩)
         · rename_i hbn
-          refine Triple.bind (Pure.atV Pure.checkNames (by rw [ht, if_pos' hn])) fun _ =>
+          refine Triple.bind (Pure.atV Pure.checkNames (by rw [ht, if_pos' hn]) hb''.started) fun _ =>
             Triple.pure fun s hs => post _ s hs.1 (Or.inr ?_)
           rcases hcls with ⟨-, rfl⟩ | ⟨j, c, rfl, hj, hjn⟩
           · simp at hbn
@@ -493,13 +501,13 @@ theorem load_sim (hr : Ref env.view fin) : ∀ n, LoadSim env w fin n (load w n)
         · left; rw [← e]; rfl
         · right; exact e
       apply Triple.bind_cfg
-      refine Triple.bind (Pure.atV Pure.openFile hbs) fun bytes => Triple.pre_and fun e => ?_
-      subst bytes
       refine Triple.bind (countFile_atB (hb1.count_lt hr)) fun _ => ?_
       have hb2 := hb1.countUp
-      refine Triple.bind (Pure.atV Pure.decodeScan hsc) fun sc' => Triple.pre_and fun e => ?_
+      refine Triple.bind (Pure.atV Pure.openFile hbs hb2.started) fun bytes => Triple.pre_and fun e => ?_
+      subst bytes
+      refine Triple.bind (Pure.atV Pure.decodeScan hsc hb2.started) fun sc' => Triple.pre_and fun e => ?_
       subst sc'
-      refine Triple.bind (Pure.atV Pure.noteImports rfl) fun _ => Triple.pre_and fun _ => ?_
+      refine Triple.bind (Pure.atV Pure.noteImports rfl hb2.started) fun _ => Triple.pre_and fun _ => ?_
       refine Triple.bind (Triple.mono (Triple.forIn (b := PUnit.unit) (fun rest _ s => Tr env.view s ∧
         (Below env.view w fin 0 s.core ∧ Frame (κ.markFile p).countUp s.core)) ?_ fun _ _ h => h)
         (fun s hs => ⟨hs.1, by rw [hs.2]; exact ⟨hb2, Frame.refl _⟩⟩)
@@ -558,20 +566,20 @@ theorem load_sim (hr : Ref env.view fin) : ∀ n, LoadSim env w fin n (load w n)
         · left; rw [← e]; rfl
         · right; exact e
       apply Triple.bind_cfg
-      refine Triple.bind (Pure.atV Pure.manifestOf hm) fun mo => Triple.pre_and fun e => ?_
+      refine Triple.bind (Pure.atV Pure.manifestOf hm hb1.started) fun mo => Triple.pre_and fun e => ?_
       subst e
       dsimp only
-      refine Triple.bind (Pure.atV Pure.copyNpm hnpm) fun npm' => Triple.pre_and fun e => ?_
+      refine Triple.bind (Pure.atV Pure.copyNpm hnpm hb1.started) fun npm' => Triple.pre_and fun e => ?_
       subst npm'
       refine Triple.bind (checkVersion_atB hver) fun _ => ?_
-      refine Triple.bind (Pure.atV Pure.openPackageFile hbo) fun bo => Triple.pre_and fun e => ?_
-      subst e
-      dsimp only
       refine Triple.bind (countFile_atB (hb1.count_lt hr)) fun _ => ?_
       have hb2 := hb1.countUp
-      refine Triple.bind (Pure.atV Pure.decodeScan hsc) fun sc' => Triple.pre_and fun e => ?_
+      refine Triple.bind (Pure.atV Pure.openPackageFile hbo hb2.started) fun bo => Triple.pre_and fun e => ?_
+      subst e
+      dsimp only
+      refine Triple.bind (Pure.atV Pure.decodeScan hsc hb2.started) fun sc' => Triple.pre_and fun e => ?_
       subst sc'
-      refine Triple.bind (Pure.atV Pure.noteImports rfl) fun _ => Triple.pre_and fun _ => ?_
+      refine Triple.bind (Pure.atV Pure.noteImports rfl hb2.started) fun _ => Triple.pre_and fun _ => ?_
       refine Triple.bind (checkNoFiles_atB hnf) fun _ => ?_
       refine Triple.bind (Triple.mono (Triple.forIn (b := []) (fun rest b s => Tr env.view s ∧
         (Below env.view w fin 0 s.core ∧ Frame (κ.markCopy dir).countUp s.core ∧
@@ -649,9 +657,6 @@ end Sim
 
 /-! ## Two whole runs -/
 
-/-- The core of the state a run starts from. -/
-def Core.empty : Core := ⟨[], [], .empty, 0, []⟩
-
 theorem Good.empty {V : View} : Good V 0 Core.empty :=
   ⟨List.nodup_nil, (fun _ h => nomatch h), by simp [startedOf, Core.empty], (fun _ h => nomatch h),
     fun _ _ h => by simp [Core.empty] at h, fun _ _ h => by simp [Core.empty] at h, (fun _ h => nomatch h),
@@ -692,9 +697,13 @@ same state succeeds too, and every package it makes is one of the first
 run's, with the same version.
 -/
 theorem load_walk {env : Env} {w₁ w₂ : Walk} {T₀ : Target} {s₁ : St} {r : Loaded} {S : St}
-    (htr : Tr env.view s₁) (hcore : s₁.core = Core.empty) (hcount : S.count ≤ env.config.limits.files)
+    (hpre : Cnt env (· ∈ s₁.items) (fun _ => False) (· ∈ s₁.items) s₁) (hcore : s₁.core = Core.empty) (hcount : S.count ≤ env.config.limits.files)
     (hA : go (load w₁ (env.config.limits.files + 1) T₀) env s₁ = (.ok r, S)) :
     ∃ r' S', go (load w₂ (env.config.limits.files + 1) T₀) env s₁ = (.ok r', S') ∧ ClassesIn S' S := by
+  have htr := hpre.tr
+  have hcA := load_cnt (w := w₁) (env.config.limits.files + 1) T₀ _ _ s₁ hpre
+  rw [hA] at hcA
+  have hcB := load_cnt (w := w₂) (env.config.limits.files + 1) T₀ _ _ s₁ hpre
   have hA' := load_good (w := w₁) (env.config.limits.files + 1) T₀ s₁.core s₁ ⟨htr, hcore ▸ Good.empty, Grows.refl _⟩
   rw [hA] at hA'
   obtain ⟨⟨-, hgS, -⟩, hret⟩ := hA'
@@ -706,12 +715,16 @@ theorem load_walk {env : Env} {w₁ w₂ : Walk} {T₀ : Target} {s₁ : St} {r 
     omega
   have hB := load_sim (w := w₂) hr (env.config.limits.files + 1) T₀ s₁.core hret.1 hidx (hcore ▸ Below.empty)
     (fun T' h => by rw [hcore] at h; cases T' <;> simp [Loading', Core.empty] at h) s₁ ⟨htr, rfl⟩
-  revert hB
+  revert hB hcB
   rcases go (load w₂ (env.config.limits.files + 1) T₀) env s₁ with ⟨rb, S'⟩
   cases rb with
-  | error e => exact False.elim
+  | error e =>
+    -- It counted nothing that the first run didn't.
+    intro hcB ⟨h1, h2⟩
+    rw [hcB.not_refused hcA h2] at h1
+    cases h1
   | ok r' =>
-    rintro ⟨-, hbS', -, -⟩
+    rintro - ⟨-, hbS', -, -⟩
     refine ⟨r', S', rfl, fun c hc => ?_⟩
     obtain ⟨d, hd, hcd, -⟩ := hbS'.classes c hc
     obtain ⟨cS, hcS, hS⟩ := hgS.finCls d hd
@@ -729,8 +742,9 @@ theorem runIn_walk {t : Tree} {c : Config} {root : Path} {w₁ w₂ : Walk} (h :
   unfold runIn main at *
   simp only [go_bind] at h hc1 ⊢
   have hgiven := givenPackages_at (env := { tree := t, config := c }) (κ := ({} : St).core) {} ⟨Tr.empty, rfl⟩
+  have hpre := givenPackages_pre (env := { tree := t, config := c }) {} Pre.empty
   rcases hg : go givenPackages { tree := t, config := c } {} with ⟨rg, s₁⟩
-  rw [hg] at hgiven
+  rw [hg] at hgiven hpre
   try rw [hg] at h
   try rw [hg] at hc1
   try rw [hg]
@@ -761,8 +775,10 @@ theorem runIn_walk {t : Tree} {c : Config} {root : Path} {w₁ w₂ : Walk} (h :
       -- The first target and the packages given while it loads: the same in both orders.
       have hE := entryTarget_at (env := { tree := t, config := c, given := g, broken := b }) (κ := sb.core)
         (real := real) (base := base) (gs := g) sb ⟨Tr.of_view htr rfl rfl, rfl⟩
+      have hP := entryTarget_pre (env := { tree := t, config := c, given := g, broken := b }) (real := real) (base := base) (gs := g) sb
+        (Pre.given_env hpre (congrArg Core.finished hcore))
       rcases he : go (entryTarget real base g) { tree := t, config := c, given := g, broken := b } sb with ⟨re, s₂⟩
-      rw [he] at hE
+      rw [he] at hE hP
       simp only [he] at h hc1 ⊢
       cases re with
       | error e => simp at h
@@ -778,7 +794,7 @@ theorem runIn_walk {t : Tree} {c : Config} {root : Path} {w₁ w₂ : Walk} (h :
         | ok r =>
           try simp only at hc1
           obtain ⟨r', S', hB, hin⟩ := load_walk (env := { tree := t, config := c, given := entry.2, broken := b, base })
-            (w₂ := w₂) (Tr.of_view htr₂ rfl rfl) (hcore₂.trans hcore) hc1 hl
+            (w₂ := w₂) (Pre.load hP (congrArg Core.finished (hcore₂.trans hcore))) (hcore₂.trans hcore) hc1 hl
           rw [hB]
           exact ⟨rfl, hin⟩
 

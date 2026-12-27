@@ -79,6 +79,13 @@ imports reach the same packages").
 keeps the paths it opened, and doesn't open one twice: the caches are kept
 by kind, and one file can be of two kinds (a root that is a `package.json`).
 
+**The limits** (§13.3, "Files and limits") are checked before the work they
+guard. A schema file is counted before it is opened (`countFile`: at most 256,
+standard modules not among them). A text is counted when its own size is known
+to be within its limit and before it is read (`openFile`), a directory when it
+is listed (`listDir`), each once (`count`): at most 16 MiB of texts and
+1,048,576 entries together, those of the packages built in left out.
+
 Recursion: `load` takes fuel, `Limits.files` plus one. Each call on the
 stack has counted its schema file (`countFile`) before it loads the file's
 imports, so `too-many-files` ends a run before the fuel runs out.
@@ -101,6 +108,10 @@ structure Limits where
   packageJson : Nat := 1024 * 1024
   folderEntries : Nat := 4096
   files : Nat := 256
+  /-- All the texts of a build together: schema files, manifests and `package.json` files, those built in left out. -/
+  texts : Nat := 16 * 1024 * 1024
+  /-- The entries of all directories listed to check how names are spelled, together; a folder of packages has its own limit. -/
+  dirEntries : Nat := 1024 * 1024
   deriving Repr, Inhabited
 
 structure Config where
@@ -114,6 +125,8 @@ structure Config where
   real path.
   -/
   root : Option Path := none
+  /-- The directories of the packages built in: their texts and entries count nothing (§13.3, "Files and limits"). -/
+  builtIn : Path → Bool := fun _ => false
 
 /--
 The order in which a schema file's imports are walked, as a function of its
@@ -223,6 +236,26 @@ inductive Target where
 /-- `l` with `T` at its end, unless `T` is in it already. -/
 def addNew (l : List Target) (T : Target) : List Target := if T ∈ l then l else l ++ [T]
 
+/-- What a build counts against the limits of all its files together (§13.3, "Files and limits"), each once. -/
+inductive Counted where
+  /-- A text, by its file: its bytes. -/
+  | text (p : Path)
+  /-- A directory listed: its entries. -/
+  | dir (d : Path)
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Whether two are counted together, against one limit. -/
+def Counted.with : Counted → Counted → Bool
+  | .text _, .text _ | .dir _, .dir _ => true
+  | _, _ => false
+
+def Counted.limit (l : Limits) : Counted → Nat
+  | .text _ => l.texts
+  | .dir _ => l.dirEntries
+
+/-- What is counted with `i` in `l`, all together. -/
+def together (l : List (Counted × Nat)) (i : Counted) : Nat := ((l.filter fun x => i.with x.1).map (·.2)).sum
+
 structure St where
   /-- Every file opened (and read, unless too large), by real path, in order. -/
   reads : List Path := []
@@ -230,6 +263,10 @@ structure St where
   files : List (Path × Option (List String)) := []
   /-- Package copies, by their directory's real path. -/
   copies : List (Path × Loading) := []
+  /-- The texts read and the directories listed, each once, with their bytes or entries. -/
+  counted : List (Counted × Nat) := []
+  /-- The text or directory over a limit of the whole build, which was not read or listed: the build ends there. -/
+  refused : Option (Counted × Nat) := none
   manifests : List (Path × Manifest) := []
   /-- `package.json` files read, by real path, and what they say (`none`: not valid JSON). -/
   npm : List (Path × Option NpmInfo) := []
@@ -264,12 +301,48 @@ def ask {β} (f : Env → β) : M β := do return f (← read)
 def cfg : M Config := ask (·.config)
 
 /--
-Opens the regular file at the real path `p`, records it, checks its size on
-the opened file (else `tooLarge size`), and reads it. The one way the
-resolver reads a file. A file opened before is not opened again: a binding
-keeps what it read, and the model's tree doesn't change.
+Counts `n` bytes or entries for `i`, once, before `i` is read or listed. When
+the build would have more than the limit together, it is `too-many-files`
+and the build ends (`refused`): no lenient step goes on after it
+(`endIfRefused`).
 -/
-def openFile (p : Path) (limit : Nat) (tooLarge : Nat → Err) : M (List UInt8) := do
+def count (i : Counted) (n : Nat) : M Unit := do
+  let s ← get
+  if i ∈ s.counted.map (·.1) then pure ()
+  else
+    let limit := i.limit (← cfg).limits
+    if together s.counted i + n > limit then
+      modify fun s => { s with refused := some (i, n) }
+      fail .tooManyFiles (match i with
+        | .text p => s!"with {showPath p}, the files of this build have more than {limit} bytes together; it is not read"
+        | .dir d => s!"with {showPath d}, the directories to look names up in have more than {limit} entries together")
+    else modify fun s => { s with counted := (i, n) :: s.counted }
+
+/-- Ends a build that is over a limit of all its files together with its error `e`, where any other error is no error. -/
+def endIfRefused (e : Err) : M Unit := do
+  if (← get).refused.isSome then throw e
+
+/--
+Lists the directory `d` to check how names are spelled in it: its entries
+count, once. A directory that isn't there has none.
+-/
+def listDir (d : Path) : M Unit := do
+  let n ← look fun t => (t.list d).length
+  count (.dir d) (if (← cfg).builtIn d then 0 else n)
+
+def listDirs : List Path → M Unit
+  | [] => pure ()
+  | d :: ds => do
+    listDir d
+    listDirs ds
+
+/--
+Opens the regular file at the real path `p`, records it, and checks its size
+on the opened file (else `tooLarge size`). The bytes it gives are read by
+`openFile` only, once they are counted. A file opened before is not opened
+again: a binding keeps what it read, and the model's tree doesn't change.
+-/
+def openSized (p : Path) (limit : Nat) (tooLarge : Nat → Err) : M (List UInt8) := do
   match (← read).tree.at? p with
   | some (.file bs) =>
     if p ∉ (← get).reads then modify fun s => { s with reads := s.reads ++ [p] }
@@ -277,15 +350,26 @@ def openFile (p : Path) (limit : Nat) (tooLarge : Nat → Err) : M (List UInt8) 
     pure bs
   | _ => fail .outOfFuel s!"internal: {showPath p} is not a regular file"
 
+/--
+Reads the regular file at the real path `p`: opened (`openSized`), within its
+own limit, and then within that of all the build's texts together. The one
+way the resolver reads a file.
+-/
+def openFile (p : Path) (limit : Nat) (tooLarge : Nat → Err) : M (List UInt8) := do
+  let bs ← openSized p limit tooLarge
+  count (.text p) (if (← cfg).builtIn p.dropLast then 0 else bs.length)
+  pure bs
+
 def utf8 (bs : List UInt8) : Option Text := (String.fromUTF8? ⟨bs.toArray⟩).map (·.toList)
 
 /--
 One of a package's own files, `name` in its directory `dir` (a real path):
 opened without following a link, which must be a regular file (else
 `package-path`) of at most `limit` bytes (else `tooLarge`), checked before
-it is read. `none` if there is none.
+it is read. `none` if there is none: the directory is listed for its names.
 -/
 def openPackageFile (dir : Path) (name : String) (limit : Nat) (tooLarge : Code) (owner : String) : M (Option (List UInt8)) := do
+  listDir dir
   match ← look (·.childKind? dir name) with
   | none => pure none
   | some .file =>
@@ -427,6 +511,11 @@ def inPackage (t : Tree) (base p : Path) : Option Stop :=
     if !t.listable d then some (.unchecked d)
     else if (t.childKind? d "package.haus").isSome then some (.pkg d) else none
 
+/-- The directories that `inPackage` lists: those from `p`'s up to the root `base`, no further than the first that has a `package.haus`. -/
+def stopDirs (t : Tree) (base p : Path) : List Path :=
+  let up := (ancestors p.dropLast).filter base.isPrefixOf
+  up.take ((up.findIdx fun d => (t.childKind? d "package.haus").isSome) + 1)
+
 /-- What loading gives: the types defined, and for a package, its class. -/
 structure Loaded where
   types : List String
@@ -473,6 +562,26 @@ def fileTarget (t : Tree) (base p : Path) (path : String) : Except FileFault Pat
   if !base.isPrefixOf start then .error .above
   else walkNames t start ((fileComps path).dropWhile fun c => c == "." || c == "..")
 
+/-- The directories that `walkNames` lists, in order: no further than the first name that leads to no directory. -/
+def walkDirs (t : Tree) (d : Path) : List String → List Path
+  | [] => []
+  | n :: rest => d :: match t.childKind? d n with
+    | some .dir => walkDirs t (d ++ [n]) rest
+    | _ => []
+
+/--
+The directories a build lists for the relative import `path` of the file `p`,
+in order: those of the walk down its names (none for one that goes above the
+root), and, when it leads to a file, those looked in for a package.
+-/
+def fileDirs (t : Tree) (base p : Path) (path : String) : List Path :=
+  let start := p.dropLast.take (p.dropLast.length - upCount (splitPath path))
+  if !base.isPrefixOf start then []
+  else walkDirs t start ((fileComps path).dropWhile fun c => c == "." || c == "..") ++
+    match fileTarget t base p path with
+    | .ok real => stopDirs t base real
+    | .error _ => []
+
 def FileFault.code : FileFault → Code
   | .above => .importOutsideRoot
   | .link _ | .missing _ => .importNotFound
@@ -513,6 +622,8 @@ def resolveImport (loadFn : Target → M Loaded) (importer : Importer) (imp : Im
     | .pkg _ name => fail .packagePath s!"the schema of {name} imports the file {msgText path}; a package imports only packages, by name"
     | .app p =>
       let base ← ask (·.base)
+      -- What is listed comes before any error of the walk and of the check for a package.
+      listDirs (← look (fileDirs · base p path))
       match ← look (fileTarget · base p path) with
       | .error f => fail f.code (f.message p base path)
       | .ok real =>
@@ -544,6 +655,7 @@ def resolveImport (loadFn : Target → M Loaded) (importer : Importer) (imp : Im
 
 /-! ## Loading -/
 
+/-- Counts a schema file, the root included, before it is opened. Standard modules are no files of the build: no import of one comes here. -/
 def countFile (what : String) : M Unit := do
   let limit := (← cfg).limits.files
   let n := (← get).count
@@ -598,10 +710,13 @@ def classify (c : Class) : M Nat := do
 A package's own `package.json`, read leniently: one that can't be read (a
 symbolic link, not a regular file, too large) is ignored, as one that isn't
 JSON is (§13.3, "Package versions": beside a package, it only catches a
-version that differs).
+version that differs). Over the limit of all the build's texts, it ends the
+build as any file does.
 -/
 def lenientNpm (dir : Path) (owner : String) : M (Option NpmInfo) :=
-  tryCatch (packageJsonOf dir owner) fun _ => pure none
+  tryCatch (packageJsonOf dir owner) fun e => do
+    endIfRefused e
+    pure none
 
 /--
 A copy's `package.json`: the version its package manager gives it, read
@@ -636,9 +751,9 @@ def load (w : Walk) : Nat → Target → M Loaded
     modify fun s => { s with files := (p, none) :: s.files }
     let config ← cfg
     let limit := config.limits.schemaFile
+    countFile (showPath p)
     let bytes ← openFile p limit fun size =>
       ⟨.fileTooLarge, s!"{showPath p} has {size} bytes, more than {limit}; it is not read"⟩
-    countFile (showPath p)
     let s ← decodeScan bytes (showPath p)
     noteImports s.imports.length
     for imp in w.order s.imports do
@@ -657,9 +772,9 @@ def load (w : Walk) : Nat → Target → M Loaded
     let owner := s!"{m.name} ({showPath dir})"
     let npm ← copyNpm config dir owner
     checkVersion config m npm owner
+    countFile s!"the schema.haus of {owner}"
     let some bytes ← openPackageFile dir "schema.haus" config.limits.schemaFile .fileTooLarge owner
       | fail .importNotFound s!"{owner} has no schema.haus"
-    countFile s!"the schema.haus of {owner}"
     let s ← decodeScan bytes s!"the schema.haus of {owner}"
     noteImports s.imports.length
     checkNoFiles m s
@@ -674,11 +789,12 @@ def load (w : Walk) : Nat → Target → M Loaded
 /-! ## The explicit packages, and the whole -/
 
 /--
-The version check of a package in a folder (§13.3), when versions are
-checked: its `package.json`, read leniently, gives no other version than its
-manifest `m`. If it does, the subdirectory is skipped.
+The version check of a package given (§13.3, packages.md §2), when versions
+are checked: its `package.json`, read leniently, gives no other version than
+its manifest `m`. If it does, a folder's subdirectory is skipped, and a package
+given by its directory is an error, whether an import reaches it or not.
 -/
-def folderVersion (config : Config) (m : Manifest) (sub : Path) (shown : String) : M Unit := do
+def givenVersion (config : Config) (m : Manifest) (sub : Path) (shown : String) : M Unit := do
   if config.checkVersions then checkVersion config m (← lenientNpm sub shown) shown
 
 /--
@@ -687,6 +803,8 @@ A subdirectory of a folder whose manifest can't be read or breaks the rules,
 or (when versions are checked) whose `package.json` gives another version,
 is skipped, not rejected: it is named in `broken`, by the last name of the
 folder's real path and its own (`schemas/broken`), however the folder was given.
+The entries of a folder have their own limit; those of its subdirectories,
+listed for their `package.haus`, count together (`listDir`).
 -/
 def givenPackages : M (List Given × List String) := do
   let config ← cfg
@@ -698,6 +816,7 @@ def givenPackages : M (List Given × List String) := do
       | .error _ => fail .importNotFound s!"the package directory {showPath d} given doesn't exist"
     let some m ← manifestOf real (showPath d)
       | fail .importNotFound s!"the package directory {showPath d} given has no package.haus"
+    givenVersion config m real (showPath d)
     given := given ++ [{ dir := real, shown := showPath d, name := m.name, byDir := true }]
   for f in config.mode.folders do
     let real ← match ← look (·.realPath f) with
@@ -709,12 +828,16 @@ def givenPackages : M (List Given × List String) := do
     for n in names.mergeSort (· ≤ ·) do
       let shown := showPath (real.getLast?.toList ++ [n])
       let .ok sub ← look (·.realPath (real ++ [n])) | continue
-      if !(← look (·.isDir sub)) || (← look (·.childKind? sub "package.haus")).isNone then continue
+      if !(← look (·.isDir sub)) then continue
+      listDir sub
+      if (← look (·.childKind? sub "package.haus")).isNone then continue
       try
         if let some m ← manifestOf sub shown then
-          folderVersion config m sub shown
+          givenVersion config m sub shown
           given := given ++ [{ dir := sub, shown, name := m.name, byDir := false }]
-      catch _ => broken := broken ++ [shown]
+      catch e =>
+        endIfRefused e
+        broken := broken ++ [shown]
   return (given, broken)
 
 /-- The packages reached, as `name@version`, sorted. -/
@@ -784,6 +907,9 @@ def entryPkgDir (t : Tree) (real : Path) : Option Path :=
   if real.getLast? == some "schema.haus" && (t.childKind? real.dropLast "package.haus").isSome then some real.dropLast
   else none
 
+/-- The directory listed to see whether the entry file is a package's: that of a file named `schema.haus`. -/
+def entryDirs (real : Path) : List Path := if real.getLast? == some "schema.haus" then [real.dropLast] else []
+
 /-- How messages name the entry file's package: its directory's path from the parent of the root `base`. -/
 def entryShown (base dir : Path) : String := showPath (base.getLast?.toList ++ dir.drop base.length)
 
@@ -824,6 +950,7 @@ given by its directory (`withEntry`), shown by its directory's path from
 the parent of the root `base`.
 -/
 def entryTarget (real base : Path) (gs : List Given) : M (Target × List Given) := do
+  listDirs (entryDirs real)
   match ← look (entryPkgDir · real) with
   | none => pure (.file real, gs)
   | some dir =>

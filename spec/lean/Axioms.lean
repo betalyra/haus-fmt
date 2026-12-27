@@ -28,6 +28,10 @@ elab "#rests_on_lean " names:ident* : command => do
 #rests_on_lean
   Haus.parse_correct Haus.RoundTrip.parse_canonical Haus.RoundTrip.canonical_eq_iff Haus.Linear.parseC_cost
 
+-- Writing with a schema: no field that a closed record doesn't list, and a decoded value as it is.
+#rests_on_lean
+  Haus.Schema.decode_listed Haus.Schema.listed_closed Haus.Schema.encodeWith_closed Haus.Schema.schemaBased_round_trip
+
 -- The compiled schema: loading.
 #rests_on_lean
   Haus.Compiled.parse_parsed Haus.Compiled.parse_weighs
@@ -35,6 +39,7 @@ elab "#rests_on_lean " names:ident* : command => do
   Haus.Compiled.loadChars_costs Haus.Compiled.loadFn_costs Haus.Compiled.loadPat_costs Haus.Compiled.loadDefs_text
   Haus.Compiled.valueLoop_same Haus.Compiled.useChecks_runs Haus.Compiled.loadPat_fits Haus.Compiled.loadRule_runs Haus.Compiled.loadRules_runs
   Haus.Compiled.loadUnits_runs Haus.Compiled.loadUnits_linear Haus.Compiled.loadUnits_constant Haus.Compiled.loadText_linear
+  Haus.Compiled.loadText_too_large
 
 -- The compiled schema: everything written counts, and what is built was counted.
 #rests_on_lean
@@ -45,4 +50,9 @@ elab "#rests_on_lean " names:ident* : command => do
 -- The compiled schema: what its rules mean, and what checking takes.
 #rests_on_lean
   Haus.Compiled.loadRules_counts Haus.Compiled.loadRules_means Haus.Compiled.loadRules_decides
-  Haus.Compiled.stdOk Haus.Compiled.Schema.decode_within Haus.Compiled.decode_text_within Haus.Packages.loadAll_within
+  Haus.Compiled.takes_nests Haus.Compiled.stdOk Haus.Compiled.Schema.decode_within Haus.Compiled.decode_text_within Haus.Packages.loadAll_within
+
+-- Resolving imports: within the limits of all a build's files, the same in every order, with more folders or an error, blind to other files.
+#rests_on_lean
+  Haus.Packages.texts_le Haus.Packages.entries_le Haus.Packages.count_le Haus.Packages.reads_nodup Haus.Packages.reads_allowed
+  Haus.Packages.resolveIn_walk Haus.Packages.resolveIn_walk_error Haus.Packages.resolveIn_addFolders Haus.Packages.resolveIn_other_files
