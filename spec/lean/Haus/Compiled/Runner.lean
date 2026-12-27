@@ -22,7 +22,7 @@ structure Batch where
   schema : Schema
   deriving Inhabited
 
-/-- What a runner calls an error of reading the file: comments, blanks and strings are `schema-syntax` too. -/
+/-- What a runner calls an error of reading the file: comments, blanks, strings and a text over the limit are `schema-syntax` too. -/
 def runnerCode (c : Code) : Code :=
   match c with
   | .numberTooLong | .ruleTooLarge | .typeTooDeep | .versionDirective => c
@@ -49,7 +49,7 @@ def unresolved : Nat → SUnit → Option Err → SUnit × Option Err
             (first <|> some e)
 
 def runnerLoad (text : Text) : Except Code Batch :=
-  match parse text with
+  match readText text with
   | .error e => .error (runnerCode e.code)
   | .ok file =>
     let file := { file with imports := #[] }

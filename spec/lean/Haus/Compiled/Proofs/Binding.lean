@@ -325,6 +325,27 @@ theorem fill_subs {take : Nat → Option Take} (ht : ∀ k t, take k = some t �
     rfl
 end
 
+mutual
+/-- What a binder takes nests as many binders as are written in it: reaching each is an operation that loading counted (rules.md §7.4). -/
+theorem takes_nests {take : Nat → Option Take} (ht : ∀ k t, take k = some t → ∃ dst reads, t = .name dst reads) : ∀ (b : Binder) (k : Nat),
+    (b.takes take k).1.nests = b.nested
+  | .mk _ subs, k => by simpa only [Binder.takes, Binder.nested] using subs_nests ht subs 0 k
+theorem subs_nests {take : Nat → Option Take} (ht : ∀ k t, take k = some t → ∃ dst reads, t = .name dst reads) : ∀ (ss : List Sub) (i k : Nat),
+    (subsTakes take ss i k).1.nests = subsNested ss
+  | [], i, k => by simp only [subsTakes, subsNested, Takes.nests]
+  | .skip :: ss, i, k => by simpa only [subsTakes, subsNested] using subs_nests ht ss (i + 1) k
+  | .name _ :: ss, i, k => by
+    have ih := subs_nests ht ss (i + 1) (k + 1)
+    simp only [subsTakes, subsNested]
+    cases h : take k with
+    | none => exact ih
+    | some t =>
+      obtain ⟨dst, reads, rfl⟩ := ht k t h
+      simp only [Takes.nests, Take.nests, ih, Nat.zero_add]
+  | .bind b :: ss, i, k => by
+    simp only [subsTakes, subsNested, Takes.nests, Take.nests, takes_nests ht b k, subs_nests ht ss (i + 1) _]
+end
+
 /-- Where the names went: each in its own place, and the other places as they were. -/
 theorem putNames_ok {take : Nat → Option Take} {get : List Nat → Typed} : ∀ (ps : List (List Nat)) (k : Nat) (vs : Array V),
     (∀ i j dst r r', k ≤ i → i < k + ps.length → k ≤ j → j < k + ps.length → take i = some (.name dst r) → take j = some (.name dst r') → i = j) →

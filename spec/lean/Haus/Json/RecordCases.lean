@@ -145,6 +145,15 @@ theorem decode_variant_congr {env : Env} {cl : Bool} {cs cs' : List Case}
   case variant tag args => simp only [hidden, caseOf?_congr h tag]
   all_goals rfl
 
+/-- The fields that are written only depend on the resolved cases. -/
+theorem listed_variant_congr {env : Env} {cl : Bool} {cs cs' : List Case}
+    (h : cs.map (Case.resolve env) = cs'.map (Case.resolve env)) :
+    ∀ x : Typed, listed env (.variant cl cs) x = listed env (.variant cl cs') x
+  | .secret x => by simp only [listed, whnf_variant, listed_variant_congr h x, secretError, Ty.name]
+  | .case tag args => by simp only [listed, whnf_variant, caseOf?_congr h tag]
+  | .str _ | .bytes _ | .int _ | .float _ _ | .decimal _ | .time _ _ | .uuid _ | .any _ | .arr _ | .map _ | .record _
+  | .unknown _ _ => by simp only [listed, whnf_variant]
+
 /-- Writing a value of a variant that isn't a `Maybe` only sees its resolved cases. -/
 theorem toJsonC_variant_congr {env : Env} {F : Nat} {b : Bool} {o : String} {cl : Bool} {cs cs' : List Case}
     (h : cs.map (Case.resolve env) = cs'.map (Case.resolve env))

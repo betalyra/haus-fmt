@@ -36,14 +36,6 @@ namespace Haus.Packages
 
 /-! ## Reachability: every target a run finishes is reached from the root -/
 
-/-- `T`'s schema, as `load` reads it: who imports, and its imports. -/
-def Scan (V : View) : Target → Importer → List Import → Prop
-  | .file p, importer, imps => ∃ bs sc, fileBytes V.tree p V.limits.schemaFile = some bs ∧ decodeV bs = some sc ∧
-      importer = .app p ∧ imps = sc.imports
-  | .copy d, importer, imps => ∃ m bs sc, manifestV V d = some (some m) ∧
-      pkgFile V.tree d "schema.haus" V.limits.schemaFile = some (some bs) ∧ decodeV bs = some sc ∧
-      importer = .pkg d m.name ∧ imps = sc.imports
-
 /-- A target that the import `imp` of `importer` loads: the file it names, or a candidate. -/
 def Res (V : View) (importer : Importer) (imp : Import) (T : Target) : Prop :=
   match imp.module, importer with
@@ -115,6 +107,8 @@ theorem resolveImport_reach {loadFn : Target → M Loaded} {importer : Importer}
     · exact Triple.fail fun _ _ => True.intro
     rename_i p
     apply Triple.bind_ask
+    apply Triple.bind_look
+    refine Triple.bind (RI.pure Pure.listDirs) fun _ => Triple.pre_and fun _ => ?_
     apply Triple.bind_look
     split
     · exact Triple.fail fun _ _ => True.intro
@@ -191,8 +185,8 @@ theorem load_reach {w : Walk} : ∀ n T, Reach env.view T₀ T →
     · exact Triple.fail fun _ _ => True.intro
     refine Triple.bind_modify' (fun s h => ⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩) ?_
     apply Triple.bind_cfg
-    refine Triple.bind (RI.pure Pure.openFile) fun bytes => Triple.pre_and fun hb => ?_
     refine Triple.bind RI.countFile fun _ => ?_
+    refine Triple.bind (RI.pure Pure.openFile) fun bytes => Triple.pre_and fun hb => ?_
     refine Triple.bind (RI.pure Pure.decodeScan) fun sc => Triple.pre_and fun hsc => ?_
     refine Triple.bind (RI.pure Pure.noteImports) fun _ => Triple.pre_and fun _ => ?_
     refine Triple.bind (Triple.forIn (b := PUnit.unit) (fun _ _ => RI env T₀) ?_ fun _ _ h => h) fun _ => ?_
@@ -218,12 +212,12 @@ theorem load_reach {w : Walk} : ∀ n T, Reach env.view T₀ T →
     dsimp only
     refine Triple.bind (RI.pure Pure.copyNpm) fun npm => Triple.pre_and fun hnpm => ?_
     refine Triple.bind RI.checkVersion fun _ => ?_
+    refine Triple.bind RI.countFile fun _ => ?_
     refine Triple.bind (RI.pure Pure.openPackageFile) fun bo => Triple.pre_and fun hbo => ?_
     cases bo with
     | none => exact Triple.fail fun _ _ => True.intro
     | some bytes =>
     dsimp only
-    refine Triple.bind RI.countFile fun _ => ?_
     refine Triple.bind (RI.pure Pure.decodeScan) fun sc => Triple.pre_and fun hsc => ?_
     refine Triple.bind (RI.pure Pure.noteImports) fun _ => Triple.pre_and fun _ => ?_
     refine Triple.bind RI.checkNoFiles fun _ => ?_
@@ -624,6 +618,7 @@ theorem givenPackages_ok {env : Env} {κ : Core} :
         · rename_i m
           have hent : PkgEntry env.view d { dir := r, shown := showPath d, name := m.name, byDir := true } :=
             ⟨r, m, hr, hm, rfl⟩
+          refine Triple.bind (Triple.mono givenVersion_iff (fun _ h => h) (fun _ _ h => h.1) (fun _ _ => True.intro)) fun _ => ?_
           refine Triple.pure fun s hs => ⟨hs, fun g hg => ?_, pre ++ [d], by rw [← hpre]; simp, fun d' hd' g hg => ?_⟩
           · rcases List.mem_append.mp hg with hg | hg
             · exact hsound g hg
@@ -694,21 +689,30 @@ theorem givenPackages_ok {env : Env} {κ : Core} :
             split
             · rename_i sub hsub
               apply Triple.bind_look
+              split
+              · rename_i hskip
+                refine Triple.pure fun s hs =>
+                  ⟨hs, step bn.1 (fun g hg => ?_) (fun _ h => h) (fun g _ h => absurd ‹_› h)⟩
+                obtain ⟨sub', m, hsub', hdir, -⟩ := hg
+                rw [Env.view_tree, hsub] at hsub'
+                cases hsub'
+                change env.tree.isDir sub = true at hdir
+                simp [hdir] at hskip
+              rename_i hisdir
+              refine Triple.bind (Pure.atA Pure.listDir) fun _ => Triple.pre_and fun _ => ?_
               apply Triple.bind_look
               split
               · rename_i hskip
                 refine Triple.pure fun s hs =>
                   ⟨hs, step bn.1 (fun g hg => ?_) (fun _ h => h) (fun g _ h => absurd ‹_› h)⟩
-                obtain ⟨sub', m, hsub', hdir, hk, -⟩ := hg
+                obtain ⟨sub', m, hsub', -, hk, -⟩ := hg
                 rw [Env.view_tree, hsub] at hsub'
                 cases hsub'
-                change env.tree.isDir sub = true at hdir
                 change (env.tree.childKind? sub "package.haus").isSome = true at hk
-                rw [hdir] at hskip
                 cases h : env.tree.childKind? sub "package.haus" <;> simp_all
               · rename_i hkeep
-                refine Triple.bind (Triple.tryCatch (R := fun s => At env κ s ∧ ∀ m,
-                    manifestV env.view sub = some (some m) → ¬VersionOk env.view m (lenientNpmV env.view sub))
+                refine Triple.bind (Triple.tryCatch (R := fun s => At env κ s ∧ ((∀ m,
+                    manifestV env.view sub = some (some m) → ¬VersionOk env.view m (lenientNpmV env.view sub)) ∨ s.refused.isSome))
                   (Q := fun p s => At env κ s ∧ ((∀ g ∈ p.2.1, (g.byDir = true ∧ ∃ d ∈ env.config.mode.packages,
                       PkgEntry env.view d g) ∨ (g.byDir = false ∧ ∃ f ∈ env.config.mode.folders, FolderEntry env.view f g)) ∧
                     (∀ d ∈ env.config.mode.packages, ∀ g, PkgEntry env.view d g → g ∈ p.2.1) ∧
@@ -722,12 +726,12 @@ theorem givenPackages_ok {env : Env} {κ : Core} :
                     cases h : env.tree.childKind? sub "package.haus" <;> simp_all
                   refine Triple.bind (Triple.mono (Pure.manifestOf (env := env) (dir := sub)
                     (shown := showPath (r.getLast?.toList ++ [n])) κ) (fun _ h => h) (fun _ _ h => h)
-                    (fun _ h => ⟨h.1, fun m hm' => by rw [h.2] at hm'; cases hm'⟩))
+                    (fun _ h => ⟨h.1, h.2.imp (fun h m hm' => by rw [h] at hm'; cases hm') id⟩))
                     fun mo => Triple.pre_and fun hm => ?_
                   split
                   · rename_i m
-                    refine Triple.bind (Triple.mono folderVersion_iff (fun _ h => h) (fun _ _ h => h)
-                      (fun _ h => ⟨h.1, fun m' hm' => by rw [hm] at hm'; cases hm'; exact h.2⟩))
+                    refine Triple.bind (Triple.mono givenVersion_iff (fun _ h => h) (fun _ _ h => h)
+                      (fun _ h => ⟨h.1, h.2.imp (fun h m' hm' => by rw [hm] at hm'; cases hm'; exact h) id⟩))
                       fun _ => Triple.pre_and fun hv => ?_
                     have hown : FolderAt env.view r n ⟨sub, showPath (r.getLast?.toList ++ [n]), m.name, false⟩ :=
                       ⟨sub, m, hsub, hdir, hk, hm, hv, rfl⟩
@@ -747,7 +751,10 @@ theorem givenPackages_ok {env : Env} {κ : Core} :
                     rw [hm] at hm'
                     cases hm'
                     exact absurd rfl (hnone m)
-                · refine Triple.pure fun s hs => ⟨hs.1, step bn.1 (fun g hg => ?_) (fun _ h => h)
+                · refine Triple.bind (R := fun _ s => At env κ s ∧ ∀ m, manifestV env.view sub = some (some m) →
+                      ¬VersionOk env.view m (lenientNpmV env.view sub)) (Triple.mono Triple.endIfRefused (fun _ h => h)
+                    (fun _ s h => ⟨h.1.1, h.1.2.resolve_right h.2⟩) fun _ _ => True.intro) fun _ => ?_
+                  refine Triple.pure fun s hs => ⟨hs.1, step bn.1 (fun g hg => ?_) (fun _ h => h)
                     (fun g _ h => absurd ‹_› h)⟩
                   obtain ⟨sub', m, hsub', -, -, hm', hv, -⟩ := hg
                   rw [Env.view_tree, hsub] at hsub'

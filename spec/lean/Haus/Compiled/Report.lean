@@ -89,4 +89,19 @@ private def both (caps ops : Nat) : String :=
 #guard both 31 0 == "32 94" && both 32 0 == "rule-too-large"
 #guard both 31 96 == "96 94" && both 31 97 == "rule-too-large"
 
+/-- The operations of the type `T2`, whose clause binds `n` in `binder`, and the steps that checking `T2(T1(T0(n), 7))` takes. -/
+private def nested (binder cond : String) : String :=
+  let text := "type T0 = closed < T0 Int32 >\ntype T1 = closed < T1 T0 Int32 >\ntype T2 = closed < T2 T1 >\n  by \"x\"\n  where " ++ binder ++ ": " ++ cond ++
+    "\n  ok T2(T1(T0(1), 7))\n  bad T2(T1(T0(0), 7))\n"
+  match loadText text.toList with
+  | .error e => e.code.name
+  | .ok S => match S.rules.toList with
+    | [(_, r)] => s!"{r.ops} {match r.check "T2" [.case "T1" [.case "T0" [.int 1], .int 7]] { values := 5, chars := 9 } with | .ok none m => toString m.steps | _ => "?"}"
+    | _ => "?"
+
+-- Each nested binder is an operation and a step of checking, once for the clause; a name is none, read or not.
+#guard nested "T2(T1(T0(n), _))" "n > 0" == "3 3"
+#guard nested "T2(T1(T0(n), m))" "n > 0" == "3 3"
+#guard nested "T2(T1(T0(n), m))" "n > 0, m > n" == "4 4"
+
 end Haus.Compiled

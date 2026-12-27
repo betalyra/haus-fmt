@@ -170,12 +170,15 @@ theorem check_meets (r : TRule) (tag : String) (args : List Typed) : Meets (r.ch
     · exact runItems_meets _ _ _
   have h2 : Meets (match r.cases.get? tag with
       | none => (return none : DM (Option String))
-      | some c => if args.isEmpty && c.names != 0 then return some noMatch else c.run r.sets (fill c.takes args.toArray c.init)) 0 0 := by
+      | some c => c.check r.sets args) 0 0 := by
     split
     · exact .pure _
-    · split
-      · exact .pure _
-      · exact runItems_meets _ _ _
+    · unfold RClause.check
+      split
+      · split
+        · exact .pure _
+        · exact runItems_meets _ _ _
+      · exact (Meets.spend _).then0 fun _ => runItems_meets _ _ _
   unfold TRule.check
   cases r.tag with
   | none => exact h2

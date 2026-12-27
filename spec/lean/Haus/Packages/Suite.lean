@@ -232,6 +232,51 @@ private def common : Value := pkg "vendor/common" "@acme/common" "1.0.0" "type A
   (mode := { folders := [["vendor"]] }) (limits := { folderEntries := 1 }) == "too-many-files"
 -- A manifest of more than 64 KiB.
 #guard codeOf [app "import @acme/common@1 (Address)\ntype Root = Address", common] (limits := { manifest := 10 }) == "package-manifest"
+-- A standard module is none of the files.
+#guard codeOf [app "import std/time (Date)\nimport std/uuid (Uuid)\ntype Root = { at: Date, id: Uuid }"] (mode := {}) (limits := { files := 1 }) == "ok []"
+
+/-- `codeOf` for `app/app.schema.haus`, which imports `./sub/x`, in a tree where every text is ASCII; with the files opened. -/
+private def twoFiles (x : List UInt8) (limits : Limits) (extra : List (Path × Entry) := []) : String × Nat :=
+  let es := [(["app"], .dir), (["app", "app.schema.haus"], .file (bytesOf twoFilesApp)), (["app", "sub"], .dir), (["app", "sub", "x.schema.haus"], .file x)]
+  let o := resolveIn ⟨es ++ extra⟩ { mode := {}, limits } ["app", "app.schema.haus"]
+  (match o.result with | .ok ps => s!"ok {ps}" | .error e => e.code.name, o.reads.length)
+where twoFilesApp : String := "import ./sub/x (X)\ntype Root = X"
+
+private def x : List UInt8 := bytesOf "type X = Int"
+/-- Not UTF-8: a file that is read is `invalid-utf8`. -/
+private def notText : List UInt8 := List.replicate x.length 255
+
+-- One schema file too many is not opened, and one text too many is not read: the code shows it.
+#guard twoFiles notText {} == ("invalid-utf8", 2)
+#guard twoFiles notText { files := 1 } == ("too-many-files", 1)
+#guard twoFiles x { texts := 32 + 12 } == ("ok []", 2) && twoFiles notText { texts := 32 + 11 } == ("too-many-files", 2)
+-- A file over both limits is too large itself.
+#guard (twoFiles (List.replicate 33 32) { schemaFile := 32, texts := 32 }).1 == "file-too-large"
+-- The entries of the directories listed, `app` (2) and `app/sub` (1), each once: the walk lists both, then the check for a package again.
+#guard (twoFiles x { dirEntries := 3 }).1 == "ok []" && twoFiles notText { dirEntries := 2 } == ("too-many-files", 1)
+#guard (twoFiles x { dirEntries := 3 } [(["app", "sub", "y"], .other)]).1 == "too-many-files"
+
+/-- `app` importing `@acme/common` from the folder `vendor`, where its `package.json` gives another version: the code, and what is over the limit. -/
+private def inFolder (limits : Limits) (over : String := "") : String :=
+  match [app "import @acme/common@1 (Address)\ntype Root = Address", common,
+      .variant "Npm" [.str "vendor/common", .record [("version", .str "2.0.0")]]].foldlM addFile [] with
+  | .error e => e
+  | .ok es => match (resolveIn ⟨es⟩ { mode := { folders := [["vendor"]] }, limits } ["app", "app.schema.haus"]).result with
+    | .ok ps => s!"ok {ps}"
+    | .error e => if over.isEmpty || contains e.message over then e.code.name else e.message
+
+-- No lenient step goes on over a limit of the whole build: the manifest (37 bytes) and its `package.json` (19) end it, as the entry file does.
+#guard inFolder {} == "import-not-found"
+#guard inFolder { texts := 36 } "with vendor/common/package.haus" == "too-many-files"
+#guard inFolder { texts := 37 + 18 } "with vendor/common/package.json" == "too-many-files"
+#guard inFolder { texts := 37 + 19 } "with app/app.schema.haus" == "too-many-files"
+-- The folder has its own limit; its subdirectory, of three entries, counts.
+#guard inFolder { dirEntries := 3 } == "import-not-found" && inFolder { dirEntries := 2 } "with vendor/common" == "too-many-files"
+-- What is built in counts nothing.
+#guard match (compile ⟨[(["a.schema.haus"], .file (bytesOf "import @haus-fmt/net (Ip)\ntype A = Ip"))]⟩ { mode := {}, limits := { texts := 37, dirEntries := 0 } } ["a.schema.haus"]).result with
+  | .ok ps => ps.length == 1
+  | .error _ => false
+
 -- A relative import of a file next to a package directory, whose name starts like it: not in the package.
 #guard codeOf [app "import ../vendor/common-extra/x (X)\ntype Root = X", common, f "vendor/common-extra/x.schema.haus" "type X = Int"] (root := some []) == "ok []"
 -- The root (§13.3): by default the entry file's directory; `..` above it is rejected before anything is looked at.

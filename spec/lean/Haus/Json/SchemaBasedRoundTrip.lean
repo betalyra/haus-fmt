@@ -985,7 +985,7 @@ theorem schemaBased_round_trip_fuel {env : Env} {F : Nat} {o : String} {t : Ty} 
 theorem schemaBased_round_trip {env : Env} {t : Ty} {v : Value} {x : Typed} {j : JSON}
     (h : decode env t v = .ok x) (hv : v.wf = true) (hj : toJson env t x = .ok j) :
     fromJson env t j = .ok x :=
-  schemaBased_round_trip_fuel h hv hj
+  schemaBased_round_trip_fuel h hv (toJson_decoded h ▸ hj)
 
 /--
 **Writing fails only where §16.3 says**: the only error writing a decoded
@@ -994,7 +994,7 @@ which has no schema-based form. So the round trip is not vacuous.
 -/
 theorem toJson_error {env : Env} {t : Ty} {v : Value} {x : Typed} {e : Error}
     (h : decode env t v = .ok x) (he : toJson env t x = .error e) : e.reason = reservedFieldReason :=
-  (decode_sound h).writeErr he
+  (decode_sound h).writeErr (toJson_decoded h ▸ he)
 
 /--
 **Schema-based JSON is injective** (§16.3): two values decoded with the type `t`

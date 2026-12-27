@@ -96,9 +96,47 @@ macro "tdone" : tactic => `(tactic| repeat tstep)
 section
 variable {env : Env} {root : Path} {j : Nat} {w : Walk}
 
-theorem openFile_spec {p : Path} {limit : Nat} {tl : Nat → Err} (hp : Allowed env.tree root p) :
-    Triple env (K env root j) (openFile p limit tl) (fun bs s => K env root j s ∧ bs.length ≤ limit) (K env root j) := by
-  unfold openFile
+/-- Counting changes nothing but what is counted and refused. -/
+theorem count_frame {P : St → Prop} (hP : ∀ s c r, P s → P { s with counted := c, refused := r }) {i : Counted} {n : Nat} :
+    Triple env P (count i n) (fun _ => P) P := by
+  unfold count
+  apply Triple.bind_get'
+  intro s₀ _
+  split
+  · exact Triple.pure fun _ h => h
+  · apply Triple.bind_cfg
+    dsimp only
+    split
+    · exact Triple.bind_modify' (fun s h => hP s s.counted _ h) (Triple.fail fun _ h => h)
+    · exact Triple.modify fun s h => hP s _ s.refused h
+
+theorem listDir_frame {P : St → Prop} (hP : ∀ s c r, P s → P { s with counted := c, refused := r }) {d : Path} :
+    Triple env P (listDir d) (fun _ => P) P := by
+  unfold listDir
+  apply Triple.bind_look
+  apply Triple.bind_cfg
+  exact count_frame hP
+
+theorem listDirs_frame {P : St → Prop} (hP : ∀ s c r, P s → P { s with counted := c, refused := r }) :
+    ∀ ds : List Path, Triple env P (listDirs ds) (fun _ => P) P
+  | [] => Triple.pure fun _ h => h
+  | _ :: ds => Triple.bind (listDir_frame hP) fun _ => listDirs_frame hP ds
+
+theorem K.count {s : St} (c : List (Counted × Nat)) (r : Option (Counted × Nat)) (h : K env root j s) :
+    K env root j { s with counted := c, refused := r } := K.congr h rfl rfl rfl rfl rfl rfl rfl
+
+theorem listDir_spec {d : Path} : Triple env (K env root j) (listDir d) (fun _ => K env root j) (K env root j) :=
+  listDir_frame fun _ => K.count
+
+theorem listDirs_spec {ds : List Path} : Triple env (K env root j) (listDirs ds) (fun _ => K env root j) (K env root j) :=
+  listDirs_frame (fun _ => K.count) ds
+
+theorem endIfRefused_spec {P : St → Prop} {e : Err} : Triple env P (endIfRefused e) (fun _ => P) P := by
+  unfold endIfRefused; tdone
+
+theorem openSized_spec {p : Path} {limit : Nat} {tl : Nat → Err} (hp : Allowed env.tree root p) :
+    Triple env (K env root j) (openSized p limit tl) (fun bs s => K env root j s ∧ bs.length ≤ limit) (K env root j) := by
+  unfold openSized
   apply Triple.bind_read
   split
   · rename_i bs _
@@ -126,12 +164,55 @@ theorem openFile_spec {p : Path} {limit : Nat} {tl : Nat → Err} (hp : Allowed 
     · exact last _ fun _ h => h.1
   · exact Triple.fail fun _ h => h
 
+theorem openFile_spec {p : Path} {limit : Nat} {tl : Nat → Err} (hp : Allowed env.tree root p) :
+    Triple env (K env root j) (openFile p limit tl) (fun bs s => K env root j s ∧ bs.length ≤ limit) (K env root j) := by
+  unfold openFile
+  refine Triple.bind (openSized_spec hp) fun bs => ?_
+  apply Triple.pre_and; intro hbs
+  apply Triple.bind_cfg
+  exact Triple.bind (count_frame fun _ => K.count) fun _ => Triple.pure fun _ h => ⟨h, hbs⟩
+
+/-- Reading a file loads no schema file and scans none. -/
+theorem openFile_counted {p : Path} {limit : Nat} {tl : Nat → Err} :
+    Triple env (fun s => s.scanned < s.count) (openFile p limit tl) (fun _ s => s.scanned < s.count) (fun _ => True) := by
+  unfold openFile openSized
+  refine Triple.bind (R := fun _ s => s.scanned < s.count) ?_ fun bs => ?_
+  · apply Triple.bind_read
+    split
+    · apply Triple.bind_get'; intro _ _
+      dsimp only
+      split
+      · refine Triple.bind_modify (fun s => s.scanned < s.count) (fun _ h => h) ?_
+        split
+        · exact Triple.bind_throw fun _ _ => True.intro
+        · exact Triple.pure fun _ h => h
+      · split
+        · exact Triple.bind_throw fun _ _ => True.intro
+        · exact Triple.pure fun _ h => h
+    · exact Triple.fail fun _ _ => True.intro
+  · apply Triple.bind_cfg
+    exact Triple.bind (Triple.mono (count_frame (P := fun s => s.scanned < s.count) fun _ _ _ h => h) (fun _ h => h) (fun _ _ h => h)
+      fun _ _ => True.intro) fun _ => Triple.pure fun _ h => h
+
+theorem openPackageFile_counted {dir : Path} {name : String} {limit : Nat} {code : Code} {owner : String} :
+    Triple env (fun s => s.scanned < s.count) (openPackageFile dir name limit code owner) (fun _ s => s.scanned < s.count) (fun _ => True) := by
+  unfold openPackageFile
+  refine Triple.bind (Triple.mono (listDir_frame (P := fun s => s.scanned < s.count) fun _ _ _ h => h) (fun _ h => h) (fun _ _ h => h)
+    fun _ _ => True.intro) fun _ => ?_
+  apply Triple.bind_look
+  split
+  · exact Triple.pure fun _ h => h
+  · exact Triple.bind openFile_counted fun _ => Triple.pure fun _ h => h
+  · exact Triple.fail fun _ _ => True.intro
+  · exact Triple.fail fun _ _ => True.intro
+
 theorem openPackageFile_spec {dir : Path} {name : String} {limit : Nat} {code : Code} {owner : String}
     (hname : name = "package.haus" ∨ name = "schema.haus" ∨ name = "package.json")
     (hdir : name = "package.haus" ∨ PkgDir env.tree dir) :
     Triple env (K env root j) (openPackageFile dir name limit code owner)
       (fun r s => K env root j s ∧ (r.isSome → env.tree.childKind? dir name = some .file)) (K env root j) := by
   unfold openPackageFile
+  refine Triple.bind listDir_spec fun _ => ?_
   apply Triple.bind_look
   split
   · exact Triple.pure fun s hs => ⟨hs, by simp⟩
@@ -142,6 +223,19 @@ theorem openPackageFile_spec {dir : Path} {name : String} {limit : Nat} {code : 
     · exact Or.inl ⟨dir, name, rfl, hname, heq, h⟩
   · exact Triple.fail fun _ h => h
   · exact Triple.fail fun _ h => h
+
+/-- A schema file is counted before it is read, and scanned after it. -/
+theorem openFile_after {p : Path} {limit : Nat} {tl : Nat → Err} (hp : Allowed env.tree root p) :
+    Triple env (fun s => K env root j s ∧ s.scanned < s.count) (openFile p limit tl)
+      (fun _ s => K env root j s ∧ s.scanned < s.count) (K env root j) :=
+  Triple.mono (Triple.and (openFile_spec hp) openFile_counted) (fun _ h => h) (fun _ _ h => ⟨h.1.1, h.2⟩) (fun _ h => h)
+
+theorem openPackageFile_after {dir : Path} {name : String} {limit : Nat} {code : Code} {owner : String}
+    (hname : name = "package.haus" ∨ name = "schema.haus" ∨ name = "package.json")
+    (hdir : name = "package.haus" ∨ PkgDir env.tree dir) :
+    Triple env (fun s => K env root j s ∧ s.scanned < s.count) (openPackageFile dir name limit code owner)
+      (fun _ s => K env root j s ∧ s.scanned < s.count) (K env root j) :=
+  Triple.mono (Triple.and (openPackageFile_spec hname hdir) openPackageFile_counted) (fun _ h => h) (fun _ _ h => ⟨h.1.1, h.2⟩) (fun _ h => h)
 
 theorem manifestOf_spec {dir : Path} {shown : String} :
     Triple env (K env root j) (manifestOf dir shown)
@@ -227,6 +321,8 @@ theorem resolveImport_spec {loadFn : Target → M Loaded} {importer : Importer} 
     · rename_i p
       apply Triple.bind_ask
       apply Triple.bind_look
+      refine Triple.bind listDirs_spec fun _ => ?_
+      apply Triple.bind_look
       split
       · tdone
       rename_i real _
@@ -291,7 +387,7 @@ theorem classify_spec {c : Class} :
 theorem lenientNpm_spec {dir : Path} {owner : String} (hd : PkgDir env.tree dir) :
     Triple env (K env root j) (lenientNpm dir owner) (fun _ => K env root j) (K env root j) := by
   unfold lenientNpm
-  exact Triple.tryCatch (packageJsonOf_spec hd) fun _ => Triple.pure fun _ h => h
+  exact Triple.tryCatch (packageJsonOf_spec hd) fun _ => Triple.bind endIfRefused_spec fun _ => Triple.pure fun _ h => h
 
 theorem copyNpm_spec {config : Config} {dir : Path} {owner : String} (hd : PkgDir env.tree dir) :
     Triple env (K env root j) (copyNpm config dir owner) (fun _ => K env root j) (K env root j) := by
@@ -304,9 +400,9 @@ theorem checkVersion_spec {P : St → Prop} {config : Config} {m : Manifest} {np
     Triple env P (checkVersion config m npm owner) (fun _ => P) P := by
   unfold checkVersion; tdone
 
-theorem folderVersion_spec {config : Config} {m : Manifest} {sub : Path} {shown : String} (hd : PkgDir env.tree sub) :
-    Triple env (K env root j) (folderVersion config m sub shown) (fun _ => K env root j) (K env root j) := by
-  unfold folderVersion
+theorem givenVersion_spec {config : Config} {m : Manifest} {sub : Path} {shown : String} (hd : PkgDir env.tree sub) :
+    Triple env (K env root j) (givenVersion config m sub shown) (fun _ => K env root j) (K env root j) := by
+  unfold givenVersion
   split
   · exact Triple.bind (lenientNpm_spec hd) fun _ => checkVersion_spec
   · exact Triple.pure fun _ h => h
@@ -328,9 +424,8 @@ theorem load_spec : ∀ (n : Nat) (T : Target) (j : Nat), GoodTarget env root T 
     · tdone
     tmod
     apply Triple.bind_cfg
-    refine Triple.bind (openFile_spec (Or.inr hT)) fun bytes => ?_
-    apply Triple.pre_and; intro _
     refine Triple.bind countFile_spec fun _ => ?_
+    refine Triple.bind (openFile_after (Or.inr hT)) fun bytes => ?_
     refine Triple.bind (decodeScan_spec fun _ h => h.1) fun sc => ?_
     refine Triple.bind (Triple.mono noteImports_spec (fun _ h => h)
       (fun _ _ h => by rwa [← (w.perm _).length_eq] at h) (fun _ h => h)) fun _ => ?_
@@ -363,8 +458,9 @@ theorem load_spec : ∀ (n : Nat) (T : Target) (j : Nat), GoodTarget env root T 
         | with_reducible refine Triple.bind (Triple.mono checkNoFiles_spec (fun _ h => h) (fun _ _ h => h)
             (fun _ h => K.weaken h)) fun _ => ?_
         | tstep
-        | (with_reducible refine (Triple.bind (openPackageFile_spec (Or.inr (Or.inl rfl)) (Or.inr hdir)) fun _ => ?_)
-           apply Triple.pre_and; intro _)
+        | with_reducible refine (Triple.bind (openPackageFile_after (Or.inr (Or.inl rfl)) (Or.inr hdir)) fun _ => ?_)
+        | with_reducible exact Triple.bind_fail fun _ h => h.1
+        | with_reducible exact Triple.fail fun _ h => h.1
         | with_reducible refine Triple.bind countFile_spec fun _ => ?_
         | with_reducible refine (Triple.bind (decodeScan_spec (P := fun s => K env root j s ∧ s.scanned < s.count)
             fun _ h => h.1) fun _ => ?_)
@@ -388,6 +484,7 @@ theorem givenPackages_spec :
   · intro d rest b _
     repeat (first
       | with_reducible refine (Triple.bind manifestOf_spec fun _ => ?_)
+      | with_reducible refine (Triple.bind (givenVersion_spec (‹Option.isSome (some _) = true → PkgDir _ _› rfl)) fun _ => ?_)
       | (apply Triple.pre_and; intro _)
       | tstep)
   · dsimp only
@@ -396,9 +493,11 @@ theorem givenPackages_spec :
       repeat (first
         | with_reducible refine (Triple.bind (Triple.forIn (fun _ _ => K env root j) ?_ fun _ _ h => h) fun _ => ?_)
         | (intro n rest b _)
+        | with_reducible refine (Triple.bind listDir_spec fun _ => ?_)
+        | with_reducible refine (Triple.bind endIfRefused_spec fun _ => ?_)
         | refine (Triple.bind (R := fun _ => K env root j) (Triple.tryCatch (R := K env root j) ?_ fun _ => ?_) fun _ => ?_)
         | with_reducible refine (Triple.bind manifestOf_spec fun _ => ?_)
-        | with_reducible refine (Triple.bind (folderVersion_spec (‹Option.isSome (some _) = true → PkgDir _ _› rfl))
+        | with_reducible refine (Triple.bind (givenVersion_spec (‹Option.isSome (some _) = true → PkgDir _ _› rfl))
             fun _ => ?_)
         | (apply Triple.pre_and; intro _)
         | tstep)
@@ -436,6 +535,7 @@ theorem entryTarget_spec {real base : Path} {gs : List Given} :
     Triple env (K env root j) (entryTarget real base gs)
       (fun r s => K env root j s ∧ (r.1 = .file real ∨ ∃ d, r.1 = .copy d)) (K env root j) := by
   unfold entryTarget
+  refine Triple.bind listDirs_spec fun _ => ?_
   apply Triple.bind_look
   split
   · exact Triple.pure fun _ h => ⟨h, Or.inl rfl⟩

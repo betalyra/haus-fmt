@@ -59,6 +59,7 @@ import Haus.Schema.Rules
 import Haus.Schema.Correct
 import Haus.Schema.RoundTrip
 import Haus.Schema.Codec
+import Haus.Schema.Listed
 import Haus.Schema.Secrets
 import Haus.SchemaFile.Syntax
 import Haus.SchemaFile.Parse
@@ -113,6 +114,7 @@ import Haus.Packages.Order
 import Haus.Packages.Closed
 import Haus.Packages.Steps
 import Haus.Packages.Done
+import Haus.Packages.Together
 import Haus.Packages.Walk
 import Haus.Packages.Folders
 import Haus.Packages.Official

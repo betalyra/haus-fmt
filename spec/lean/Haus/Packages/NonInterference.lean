@@ -12,7 +12,7 @@ changing the bytes of any file that is not one the resolver may read
 changes nothing (`resolveIn_other_files`).
 
 The resolver sees the tree only through `look`, which tells kinds, names,
-links and real paths, never bytes (`Same.look_*`), and `openFile`, which
+links and real paths, never bytes (`Same.look_*`), and `openSized`, which
 records what it opens; so the proof goes a construct at a time (`NI`).
 -/
 
@@ -197,9 +197,20 @@ theorem walkNames (h : Same D t t') (d : Path) (names : List String) :
   | cons n rest ih =>
     simp only [Haus.Packages.walkNames, h.childKind, ih]
 
+theorem walkDirs (h : Same D t t') (d : Path) (names : List String) :
+    Haus.Packages.walkDirs t d names = Haus.Packages.walkDirs t' d names := by
+  induction names generalizing d with
+  | nil => rfl
+  | cons n rest ih => simp only [Haus.Packages.walkDirs, h.childKind, ih]
+
 theorem fileTarget (h : Same D t t') (base p : Path) (path : String) :
     Haus.Packages.fileTarget t base p path = Haus.Packages.fileTarget t' base p path := by
   unfold Haus.Packages.fileTarget; simp only [h.walkNames]
+
+theorem fileDirs (h : Same D t t') (base p : Path) (path : String) :
+    Haus.Packages.fileDirs t base p path = Haus.Packages.fileDirs t' base p path := by
+  unfold Haus.Packages.fileDirs Haus.Packages.stopDirs
+  simp only [h.walkDirs, h.fileTarget, h.childKind]
 
 theorem entryPkgDir (h : Same D t t') (real : Path) :
     Haus.Packages.entryPkgDir t real = Haus.Packages.entryPkgDir t' real := by
@@ -314,9 +325,9 @@ theorem map {x : M α} {f : α → β} (hx : NI D x) : NI D (f <$> x) := by
 
 end NI
 
-theorem openFile_reads {env : Env} {s : St} {p : Path} {limit : Nat} {tl : Nat → Err} {bs : List UInt8}
-    (h : env.tree.at? p = some (.file bs)) : p ∈ (go (openFile p limit tl) env s).2.reads := by
-  unfold openFile
+theorem openSized_reads {env : Env} {s : St} {p : Path} {limit : Nat} {tl : Nat → Err} {bs : List UInt8}
+    (h : env.tree.at? p = some (.file bs)) : p ∈ (go (openSized p limit tl) env s).2.reads := by
+  unfold openSized
   simp only [go_bind, go_read, h, go_get]
   by_cases hp : p ∈ s.reads
   · simp only [hp, not_true_eq_false, ↓reduceIte]
@@ -324,10 +335,10 @@ theorem openFile_reads {env : Env} {s : St} {p : Path} {limit : Nat} {tl : Nat �
   · simp only [hp, not_false_eq_true, ↓reduceIte, go_bind, go_modify]
     split <;> simp_all [go_map]
 
-theorem openFile_mono {env : Env} {s : St} {p : Path} {limit : Nat} {tl : Nat → Err} :
-    ∀ q ∈ s.reads, q ∈ (go (openFile p limit tl) env s).2.reads := by
+theorem openSized_mono {env : Env} {s : St} {p : Path} {limit : Nat} {tl : Nat → Err} :
+    ∀ q ∈ s.reads, q ∈ (go (openSized p limit tl) env s).2.reads := by
   intro q hq
-  unfold openFile
+  unfold openSized
   simp only [go_bind, go_read]
   split
   · simp only [go_bind, go_get]
@@ -336,11 +347,11 @@ theorem openFile_mono {env : Env} {s : St} {p : Path} {limit : Nat} {tl : Nat �
     · split <;> simp_all [go_map]
   · simpa using hq
 
-theorem NI.openFile {D : Path → Prop} {p : Path} {limit : Nat} {tl : Nat → Err} : NI D (openFile p limit tl) := by
+theorem NI.openSized {D : Path → Prop} {p : Path} {limit : Nat} {tl : Nat → Err} : NI D (openSized p limit tl) := by
   intro env t' s h
-  refine ⟨openFile_mono, fun hr => ?_⟩
+  refine ⟨openSized_mono, fun hr => ?_⟩
   rcases h.at? p with e | ⟨hd, ⟨bs, hbs⟩, -⟩
-  · unfold Haus.Packages.openFile
+  · unfold Haus.Packages.openSized
     simp only [go_bind, go_read]
     rw [show ({ env with tree := t' } : Env).tree.at? p = env.tree.at? p from e.symm]
     split
@@ -349,7 +360,7 @@ theorem NI.openFile {D : Path → Prop} {p : Path} {limit : Nat} {tl : Nat → E
       · simp only [go_bind, go_modify]; split <;> simp [go_map]
       · split <;> simp [go_map]
     · rfl
-  · exact absurd hd (hr p (openFile_reads hbs))
+  · exact absurd hd (hr p (openSized_reads hbs))
 
 /-- What `look` asks is the same on both trees. -/
 macro "look_ok" : tactic => `(tactic| first
@@ -361,6 +372,8 @@ macro "look_ok" : tactic => `(tactic| first
   | exact fun _ _ h => h.resolve _ _ _
   | exact fun _ _ h => h.inPackage _ _
   | exact fun _ _ h => h.fileTarget _ _ _
+  | exact fun _ _ h => h.fileDirs _ _ _
+  | exact fun _ _ h => congrArg List.length (h.list _)
   | exact fun _ _ h => h.baseRes _ _ _
   | exact fun _ _ h => h.entryPkgDir _
   | exact fun _ _ h => congrArg (· + 1) h.length)
@@ -372,7 +385,7 @@ macro "nistep" : tactic => `(tactic| first
   | with_reducible exact NI.fail
   | with_reducible exact NI.cfg
   | with_reducible exact NI.ask fun _ _ => rfl
-  | with_reducible exact NI.openFile
+  | with_reducible exact NI.openSized
   | (with_reducible apply NI.modify; intro _; rfl)
   | (with_reducible apply NI.look; look_ok)
   | with_reducible refine NI.bind ?_ fun _ => ?_
@@ -392,8 +405,33 @@ macro "ni" : tactic => `(tactic| repeat nistep)
 section
 variable {D : Path → Prop}
 
+theorem NI.count {i : Counted} {n : Nat} : NI D (count i n) := by unfold Haus.Packages.count; ni
+
+theorem NI.listDir {d : Path} : NI D (listDir d) := by
+  unfold Haus.Packages.listDir
+  repeat (first
+    | with_reducible exact NI.count
+    | nistep)
+
+theorem NI.listDirs : ∀ {ds : List Path}, NI D (listDirs ds)
+  | [] => NI.pure
+  | _ :: _ => NI.bind NI.listDir fun _ => NI.listDirs
+
+theorem NI.endIfRefused {e : Err} : NI D (endIfRefused e) := by unfold Haus.Packages.endIfRefused; ni
+
+theorem NI.openFile {p : Path} {limit : Nat} {tl : Nat → Err} : NI D (openFile p limit tl) := by
+  unfold Haus.Packages.openFile
+  repeat (first
+    | with_reducible exact NI.count
+    | nistep)
+
 theorem NI.openPackageFile {dir : Path} {name : String} {limit : Nat} {code : Code} {owner : String} :
-    NI D (openPackageFile dir name limit code owner) := by unfold Haus.Packages.openPackageFile; ni
+    NI D (openPackageFile dir name limit code owner) := by
+  unfold Haus.Packages.openPackageFile
+  repeat (first
+    | with_reducible exact NI.listDir
+    | with_reducible exact NI.openFile
+    | nistep)
 
 theorem NI.manifestOf {dir : Path} {shown : String} : NI D (manifestOf dir shown) := by
   unfold Haus.Packages.manifestOf
@@ -411,6 +449,7 @@ theorem NI.lenientNpm {dir : Path} {owner : String} : NI D (lenientNpm dir owner
   unfold Haus.Packages.lenientNpm
   repeat (first
     | with_reducible exact NI.packageJsonOf
+    | with_reducible exact NI.endIfRefused
     | nistep)
 
 theorem NI.copyNpm {config : Config} {dir : Path} {owner : String} : NI D (copyNpm config dir owner) := by
@@ -422,9 +461,9 @@ theorem NI.copyNpm {config : Config} {dir : Path} {owner : String} : NI D (copyN
 theorem NI.checkVersion {config : Config} {m : Manifest} {npm : Option NpmInfo} {owner : String} :
     NI D (checkVersion config m npm owner) := by unfold Haus.Packages.checkVersion; ni
 
-theorem NI.folderVersion {config : Config} {m : Manifest} {sub : Path} {shown : String} :
-    NI D (folderVersion config m sub shown) := by
-  unfold Haus.Packages.folderVersion
+theorem NI.givenVersion {config : Config} {m : Manifest} {sub : Path} {shown : String} :
+    NI D (givenVersion config m sub shown) := by
+  unfold Haus.Packages.givenVersion
   repeat (first
     | with_reducible exact NI.lenientNpm
     | with_reducible exact NI.checkVersion
@@ -453,6 +492,7 @@ theorem NI.resolveImport {loadFn : Target → M Loaded} {importer : Importer} {i
   unfold Haus.Packages.resolveImport
   repeat (first
     | with_reducible exact NI.candidates
+    | with_reducible exact NI.listDirs
     | with_reducible exact NI.manifestOf
     | with_reducible exact NI.checkNames
     | with_reducible exact hload _
@@ -467,6 +507,7 @@ theorem NI.load {w : Walk} : ∀ n T, NI D (load w n T)
       | with_reducible exact NI.countFile
       | with_reducible exact NI.decodeScan
       | with_reducible exact NI.noteImports
+      | with_reducible exact NI.openFile
       | nistep)
   | n + 1, .copy dir => by
     unfold Haus.Packages.load
@@ -488,7 +529,9 @@ theorem NI.givenPackages : NI D givenPackages := by
   unfold Haus.Packages.givenPackages
   repeat (first
     | with_reducible exact NI.manifestOf
-    | with_reducible exact NI.folderVersion
+    | with_reducible exact NI.givenVersion
+    | with_reducible exact NI.listDir
+    | with_reducible exact NI.endIfRefused
     | nistep)
 
 theorem NI.checkEntryCopies {dir : Path} {shown : String} {m : Manifest} {gs : List Given} :
@@ -504,6 +547,7 @@ theorem NI.entryTarget {real base : Path} {gs : List Given} : NI D (entryTarget 
   repeat (first
     | with_reducible exact NI.manifestOf
     | with_reducible exact NI.checkEntryCopies
+    | with_reducible exact NI.listDirs
     | nistep)
 
 theorem NI.main {root : Path} {w : Walk} : NI D (main root w) := by
