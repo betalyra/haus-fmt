@@ -1,5 +1,5 @@
 import { quoteText, unpairedSurrogate } from "./chars.js"
-import { checkWellFormed, errorCode, HausSyntaxError, locate, START, type Origin } from "./errors.js"
+import { checkWellFormed, decodingUtf8, errorCode, HausSyntaxError, locate, START, type Origin } from "./errors.js"
 import { Parser, textTooLong, withDefaults, type Limits } from "./parser.js"
 import type { Value } from "./value.js"
 
@@ -422,7 +422,7 @@ export async function* texts(source: ChunkSource): AsyncGenerator<string, void, 
     }
     let text: string
     try {
-      text = decoder.decode(chunk, { stream: true })
+      text = decodingUtf8(() => decoder.decode(chunk, { stream: true }))
     } catch (error) {
       yield textBeforeError(concat(held, chunk))
       throw error
@@ -430,7 +430,7 @@ export async function* texts(source: ChunkSource): AsyncGenerator<string, void, 
     held = unfinished(concat(held, chunk.subarray(-3)))
     yield text
   }
-  yield decoder.decode()
+  yield decodingUtf8(() => decoder.decode())
 }
 
 const concat = (a: Uint8Array, b: Uint8Array): Uint8Array => {
@@ -469,18 +469,22 @@ const textBeforeError = (bytes: Uint8Array): string => {
   return decoded(fits)!
 }
 
-/** The chunks of a source, whatever its kind. */
+/** The chunks of a source, whatever its kind. A web stream that isn't read to its end is cancelled, as `for await` does: it may hold a connection. */
 export async function* chunks(source: ChunkSource): AsyncGenerator<string | Uint8Array> {
   if (typeof ReadableStream !== "undefined" && source instanceof ReadableStream) {
     // Not every browser supports async iteration of ReadableStream yet.
     const r = source.getReader()
+    let ended = false
     try {
       for (;;) {
         const { done, value } = await r.read()
+        ended = done
         if (done) return
         yield value
       }
     } finally {
+      // Not waited for: the error or the values read so far are there already.
+      if (!ended) r.cancel().catch(() => {})
       r.releaseLock()
     }
   }

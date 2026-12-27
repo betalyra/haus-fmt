@@ -11,7 +11,7 @@
  * the error with its path (errors.ts gives Effect's issues their codes).
  */
 import {
-  checkStdTime, DEFAULT_LIMITS, equals, floatValue as coreFloatValue, longerWritten, MAX_DEPTH, numberLimitIssue, payloadHint, quoteKey, quoteNames, quoteText, reaching, specialFloat, toFloat, uncheckedArr, uncheckedBytes, uncheckedNum,
+  canonical, checkStdTime, DEFAULT_LIMITS, equals, floatValue as coreFloatValue, longerWritten, MAX_DEPTH, numberLimitIssue, payloadHint, quoteKey, quoteNames, quoteText, reaching, specialFloat, toFloat, uncheckedArr, uncheckedBytes, uncheckedNum,
   uncheckedRec, uncheckedStr, uncheckedVariant, unpairedSurrogate, type CasePayload, type ErrorCode, type FloatType, type HVariant, type StdTimeType, type Value,
 } from "@haus-fmt/haus/internal"
 import { h } from "@haus-fmt/haus/internal"
@@ -481,8 +481,7 @@ const guideOf = (ast: AST, value: object): Guide | ReadonlyArray<Guide> | undefi
     case "Union": {
       const tag = (value as { readonly _tag?: unknown })._tag
       const out: Guide[] = []
-      for (const member of ast.types) {
-        if (typeof tag === "string" && Option.getOrElse(tagOf(member), () => tag) !== tag) continue
+      for (const member of typeof tag === "string" ? membersFor(ast, tag) : ast.types) {
         const g = guideOf(member, value)
         if (isGuides(g)) out.push(...g)
         else if (g !== undefined) out.push(g)
@@ -492,6 +491,33 @@ const guideOf = (ast: AST, value: object): Guide | ReadonlyArray<Guide> | undefi
     default:
       return undefined
   }
+}
+
+/** The members of each union that may hold an object: those with a tag by it, and the others, with their places. */
+const guidedMembers = new WeakMap<SchemaAST.Union, { readonly byTag: ReadonlyMap<string, ReadonlyArray<Member>>; readonly untagged: ReadonlyArray<Member> }>()
+interface Member {
+  readonly at: number
+  readonly ast: AST
+}
+
+/** The members of a union that may hold an object with this tag, in their order: found without going through the others. */
+const membersFor = (ast: SchemaAST.Union, tag: string): ReadonlyArray<AST> => {
+  let known = guidedMembers.get(ast)
+  if (known === undefined) {
+    const byTag = new Map<string, Member[]>()
+    const untagged: Member[] = []
+    ast.types.forEach((member, i) => {
+      if (member._tag === "Literal") return // no object
+      const own = Option.getOrUndefined(tagOf(member))
+      const list = own === undefined ? untagged : byTag.get(own) ?? []
+      list.push({ at: i, ast: member })
+      if (own !== undefined) byTag.set(own, list)
+    })
+    guidedMembers.set(ast, (known = { byTag, untagged }))
+  }
+  const tagged = known.byTag.get(tag) ?? []
+  const found = known.untagged.length === 0 ? tagged : [...tagged, ...known.untagged].sort((a, b) => a.at - b.at)
+  return found.map((m) => m.ast)
 }
 
 const isGuides = (g: Guide | ReadonlyArray<Guide> | undefined): g is ReadonlyArray<Guide> => Array.isArray(g)
@@ -539,18 +565,52 @@ const declarationEdges = (ast: SchemaAST.Declaration, o: object): ReadonlyArray<
   }
 }
 
-/** The fields of each closed record, by its node. */
-const listedFields = new WeakMap<SchemaAST.Objects, ReadonlySet<PropertyKey>>()
+/** A struct's fields by name, each with its place among them, and its tag. */
+interface Fields {
+  readonly places: ReadonlyMap<PropertyKey, number>
+  readonly tag: string | undefined
+}
+const fieldsOfStruct = new WeakMap<SchemaAST.Objects, Fields>()
+const structFields = (ast: SchemaAST.Objects): Fields => {
+  let known = fieldsOfStruct.get(ast)
+  if (known === undefined) {
+    known = { places: new Map(ast.propertySignatures.map((p, i) => [typeof p.name === "number" ? String(p.name) : p.name, i])), tag: Option.getOrUndefined(tagOf(ast)) }
+    fieldsOfStruct.set(ast, known)
+  }
+  return known
+}
+
+/** Fields that are looked up one by one, whatever the object holds. */
+const FEW_FIELDS = 64
+
+/**
+ * The places of the fields that `o` has, in the schema's order; undefined where asking for each of the schema's
+ * `count` fields takes no longer. So an object costs what it holds, not what its schema lists (spec §15).
+ * `inherited`: also those of its classes (a getter), as Effect reads them.
+ */
+const heldPlaces = (o: object, places: ReadonlyMap<PropertyKey, number>, count: number, inherited: boolean): ReadonlyArray<number> | undefined => {
+  if (count <= FEW_FIELDS) return undefined
+  const held = new Set<number>()
+  let keys = 0
+  for (let from: object | null = o; from !== null && from !== Object.prototype; from = inherited ? Object.getPrototypeOf(from) as object | null : null) {
+    const own = Reflect.ownKeys(from)
+    if ((keys += own.length) * 2 >= count) return undefined
+    for (const key of own) {
+      const place = places.get(key)
+      if (place !== undefined) held.add(place)
+    }
+  }
+  return [...held].sort((a, b) => a - b)
+}
 
 /** A property of `o` with a value that a closed record (or record case, `_tag` its tag) doesn't list, or undefined. */
 const unlistedField = (guide: Exclude<Guide, typeof GENERIC>, o: object): string | undefined => {
   if (guide._tag !== "Objects" || guide.annotations?.[CLOSED] !== true) return undefined
   const obj = o as Record<string, unknown>
   // Not of this case at all: Effect's encoder says so.
-  if (Option.exists(tagOf(guide), (tag) => obj["_tag"] !== tag)) return undefined
-  let names = listedFields.get(guide)
-  if (names === undefined) listedFields.set(guide, (names = new Set(guide.propertySignatures.map((p) => p.name))))
-  return Object.keys(obj).find((k) => !names.has(k) && obj[k] !== undefined)
+  const { places, tag } = structFields(guide)
+  if (tag !== undefined && obj["_tag"] !== tag) return undefined
+  return Object.keys(obj).find((k) => !places.has(k) && obj[k] !== undefined)
 }
 
 /** A child still to walk by another guide (a union's other members). */
@@ -568,7 +628,7 @@ interface Frame {
   readonly key: Key | undefined
   /** Levels from the root, this object's included. */
   readonly depth: number
-  /** The children: an array's by index, an object's by key (`keys`, own keys without the schema; `props`, a struct's fields) or listed (`edges`), in that order. */
+  /** The children: an array's by index, an object's by key (`keys`, own keys without the schema; `props`, a struct's fields that it may have) or listed (`edges`), in that order. */
   readonly keys: ReadonlyArray<string> | undefined
   readonly props: ReadonlyArray<SchemaAST.PropertySignature> | undefined
   readonly edges: ReadonlyArray<Edge> | undefined
@@ -678,9 +738,10 @@ export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits, revealSe
       else count = (keys = Object.keys(node)).length
     } else if (guide._tag === "Arrays") count = Array.isArray(node) ? node.length : 0
     else if (guide._tag === "Objects") {
-      props = guide.propertySignatures
+      const all = guide.propertySignatures
+      const declared = structFields(guide).places
+      props = heldPlaces(node, declared, all.length, true)?.map((i) => all[i]!) ?? all
       if (guide.indexSignatures.length > 0) {
-        const declared = new Set<PropertyKey>(props.map((p) => p.name))
         edges = Object.keys(node).flatMap((k) =>
           declared.has(k) ? [] : guide.indexSignatures.map((is): Edge => ({ value: (node as Record<string, unknown>)[k], key: k, ast: is.type })))
       }
@@ -861,6 +922,54 @@ const partsOf = (ast: AST): ReadonlyArray<AST> => {
 /** Whether a secret stands in a schema, at any depth. */
 export const holdsSecret: (ast: AST) => boolean = reaching<AST>(isRedacted, partsOf)
 
+/** The schemas a schema is made of, and those it is decoded from. */
+const partsAndSources = (ast: AST): ReadonlyArray<AST> => [...partsOf(ast), ...(ast.encoding ?? []).map((link) => link.to)]
+
+/** Whether `ast` is a secret made of a plain value (`Schema.RedactedFromValue`): its encoded side, which the converters read, is none. */
+const isMadeSecret = (ast: AST): boolean => ast.encoding !== undefined && isRedacted(ast) && !holdsSecret(SchemaAST.toEncoded(ast))
+
+const reachesMadeSecret: (ast: AST) => boolean = reaching<AST>(isMadeSecret, partsAndSources)
+
+/** The schemas that a value at one of `asts` may be read by: references followed, unions' members, an Option's content, what each is decoded from. */
+const readers = (asts: ReadonlyArray<AST>): ReadonlySet<AST> => {
+  const out = new Set(asts)
+  for (const ast of out) {
+    const more = ast._tag === "Suspend" || ast._tag === "Union" || (ast._tag === "Declaration" && !isRedacted(ast)) ? partsAndSources(ast) : (ast.encoding ?? []).map((link) => link.to)
+    for (const next of more) out.add(next)
+  }
+  return out
+}
+
+/** The schemas at `key` of a value read by `ast`; an argument's place (JSON's, a number) may be any of the case's fields. */
+const partsAt = (ast: AST, key: Key): ReadonlyArray<AST> => {
+  if (ast._tag === "Arrays") return partsOf(ast)
+  if (ast._tag !== "Objects") return []
+  const own = ast.propertySignatures.find((p) => p.name === key)
+  return own !== undefined ? [own.type] : typeof key === "number" ? partsOf(ast).flatMap((p) => [p, ...partsOf(p)]) : ast.indexSignatures.map((i) => i.type)
+}
+
+/** Errors about a value's size, which show nothing of it. */
+const LIMIT_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>(["nesting-too-deep", "text-too-long", "step-budget", "cyclic-value"])
+
+/**
+ * `e`, an error of converting a value that `schema` decodes, without the
+ * value where that is a secret made of a plain one (`Schema.RedactedFromValue`):
+ * the converters read the encoded side, where nothing says that it is one.
+ * Inside the secret it is `invalid-secret` at its place, around it only the
+ * type expected is named (spec §15).
+ */
+export const concealed = <E extends { readonly path: ReadonlyArray<Key>; readonly code: ErrorCode; readonly expected?: string | undefined }>(schema: AST, e: E): E | ConversionError => {
+  if (LIMIT_CODES.has(e.code) || !reachesMadeSecret(schema)) return e
+  let at = readers([schema])
+  for (let i = 0; ; i++) {
+    const secret = [...at].find(isMadeSecret)
+    if (secret !== undefined) return new ConversionError(secretMessage(secret), "invalid-secret", e.path.slice(0, i))
+    if (i === e.path.length) break
+    at = readers([...at].flatMap((ast) => partsAt(ast, e.path[i]!)))
+  }
+  return e.expected !== undefined && [...at].some(reachesMadeSecret) ? new ConversionError(`expected ${e.expected} ${NOT_SHOWN}`, e.code, e.path) : e
+}
+
 /** Why an encoder writes no secret (spec §15, "Encoding a secret"). */
 export const SECRET_REFUSED = "a secret is written only with revealSecrets: true (spec §15)"
 
@@ -1025,6 +1134,9 @@ function compileObject(ast: SchemaAST.Objects): Converter {
     Option.getOrUndefined,
   )
 
+  // Effect asks for a field with `in`: a schema's field `constructor` or `toString` must not find what every object inherits.
+  const plain = !ast.propertySignatures.some((p) => p.name in Object.prototype)
+
   const shown = Option.match(tag, { onNone: () => "", onSome: quoteText })
   /** A record case as the data writes it, for messages: `Circle { r: … }`, at most 10 fields. */
   const recordForm = (): string => `${shown} { ${[...positional.slice(0, 10).map((n) => `${quoteKey(n)}: …`), ...(positional.length > 10 ? ["…"] : [])].join(", ")} }`
@@ -1051,7 +1163,8 @@ function compileObject(ast: SchemaAST.Objects): Converter {
   }
 
   return (v) => {
-    const out: Record<string, unknown> = Option.match(tag, { onNone: () => ({}), onSome: (t) => ({ _tag: t }) })
+    const out: Record<string, unknown> = plain ? {} : Object.create(null) as Record<string, unknown>
+    if (Option.isSome(tag)) out["_tag"] = tag.value
     for (const [key, field] of fieldsOf(v)) {
       // A payload field `_tag` that the case doesn't list (its own `_tag` is the tag): an unlisted
       // field like any other, ignored by an open record. A plain record's or a map's `_tag` is data.
@@ -1079,8 +1192,9 @@ function compileUnion(ast: SchemaAST.Union): Converter {
   const types = members(ast)
   // Variants are routed by tag: tagged-struct members and literals written as tags (`EUR`, `True`).
   const byTag = new Map<string, Converter>()
-  // Literals written as other values (`"a b"`, `1`), with that value.
+  // Literals written as other values (`"a b"`, `1`), with that value: found by it, never by trying each (spec §15).
   const literals: Array<readonly [Value, unknown]> = []
+  const byLiteral = new Map<string, unknown>()
   for (const m of types) {
     Option.match(tagOf(m), {
       onSome: (t) => byTag.set(t, compile(m)),
@@ -1088,7 +1202,10 @@ function compileUnion(ast: SchemaAST.Union): Converter {
         if (m._tag !== "Literal") return
         const written = literalValue(m.literal)
         if (written.kind === "variant") byTag.set(written.tag, compile(m))
-        else literals.push([written, m.literal])
+        else {
+          literals.push([written, m.literal])
+          if (!byLiteral.has(literalKey(written))) byLiteral.set(literalKey(written), m.literal)
+        }
       },
     })
   }
@@ -1097,15 +1214,19 @@ function compileUnion(ast: SchemaAST.Union): Converter {
   const anyTag = types.find((m) => m._tag === "String" && m.annotations?.[BARE_TAG] === true)
   // Other members (Option, Boolean, string-encoded scalars, …), by value kind.
   const others = types.filter((m) => Option.isNone(tagOf(m)) && m._tag !== "Literal" && m !== anyTag)
+  // Beside a member that says nothing of its values (`Unknown`, `object`, a program's own declaration), what one of
+  // Effect's types doesn't take is that member's.
+  const lenient = others.some((m) => m._tag === "Any" || m._tag === "Unknown" || m._tag === "ObjectKeyword" || (m._tag === "Declaration" && !isEffectType(m)))
+  const member = (m: AST): Converter => (lenient && m._tag === "Declaration" && isScalarType(m) ? orElse(compile(m), generic) : compile(m))
   const forKind = (kinds: ReadonlyArray<AST["_tag"]>) =>
-    Arr.findFirst(others, (m) => kinds.includes(resolve(m)._tag)).pipe(Option.map(compile))
+    Arr.findFirst(others, (m) => kinds.includes(resolve(m)._tag)).pipe(Option.map(member))
   const byKind = {
     string: forKind(["String", "TemplateLiteral"]),
     number: forKind(["Number", "BigInt", "Declaration", "String"]),
     bytes: forKind(["Declaration"]),
     array: forKind(["Arrays"]),
     record: forKind(["Objects"]),
-    variant: Arr.head(others).pipe(Option.map(compile)),
+    variant: Arr.head(others).pipe(Option.map(member)),
   }
   // A value no member takes: Effect's Any / Unknown take anything, otherwise it is an error.
   const tags = [...byTag.keys()].filter((t) => t !== UNKNOWN_TAG)
@@ -1130,10 +1251,16 @@ function compileUnion(ast: SchemaAST.Union): Converter {
       // Closed: no member takes this tag.
       return mismatch(none ? "no tag (a closed variant with no tags)" : expected, v, tags.length > 0 || none ? "unknown-tag" : "type-mismatch")
     }
-    for (const [written, literal] of literals) if (equals(v, written)) return literal
+    if (byLiteral.size > 0 && (v.kind === "string" || v.kind === "number")) {
+      const literal = byLiteral.get(literalKey(v))
+      if (literal !== undefined) return literal
+    }
     return Option.match(byKind[v.kind], { onSome: (convert) => convert(v), onNone: () => otherwise(v) })
   }
 }
+
+/** A string or a number as a key: the same for equal values (spec §2) only. */
+const literalKey = (v: Value): string => (v.kind === "string" ? `"${v.value}` : canonical(v))
 
 /** A std/time string that follows the profile (spec/std/time.md); anything else is an error, whatever the host type accepts. */
 const stdTime = (type: StdTimeType, s: string): string => {
@@ -1147,20 +1274,20 @@ function compileDeclaration(ast: SchemaAST.Declaration): Converter {
   const id = Option.getOrUndefined(declarationId(ast))
   switch (id) {
     case "effect/schema/Uint8Array":
-      return (v) => (v.kind === "bytes" ? v.bytes : generic(v))
+      return (v) => (v.kind === "bytes" ? v.bytes : mismatch("a byte string", v))
     case "effect/schema/BigDecimal":
       // Exact: never goes through a JS number.
-      return (v) => (v.kind === "number" && !/[xb]/.test(v.text) ? BigDecimal.fromStringUnsafe(v.text) : generic(v))
+      return (v) => (v.kind === "number" && !/[xb]/.test(v.text) ? BigDecimal.fromStringUnsafe(v.text) : mismatch("a number (BigDecimal)", v))
     case "effect/schema/DateTimeUtc":
       return (v) =>
         Option.match(scalarString(v, "Instant"), {
-          onNone: () => generic(v),
+          onNone: () => mismatch('Instant("…")', v),
           onSome: (s) => Option.getOrElse(DateTime.make(stdTime("Instant", s)), () => s),
         })
     case "effect/schema/DateTimeZoned":
       return (v) =>
         Option.match(scalarString(v, "ZonedDateTime"), {
-          onNone: () => generic(v),
+          onNone: () => mismatch('ZonedDateTime("…")', v),
           onSome: (s) => Option.getOrElse(DateTime.makeZonedFromString(stdTime("ZonedDateTime", s)), () => s),
         })
     case "effect/schema/Option": {
@@ -1192,7 +1319,28 @@ function compileDeclaration(ast: SchemaAST.Declaration): Converter {
       }
     }
     default:
+      // Effect's other types (Duration, Chunk, HashMap, …) have no haus value. Effect knows its own by a key
+      // (`"~effect/time/Duration"`), which a record of the data can have too: never handed to it.
+      if (isEffectType(ast)) return (v) => mismatch(`a value of ${String(id).slice(EFFECT_TYPE.length)}, which haus data can't hold`, v)
       return generic
+  }
+}
+
+/** How the ids of the types Effect declares start. */
+const EFFECT_TYPE = "effect/schema/"
+
+const isEffectType = (ast: SchemaAST.Declaration): boolean => String(Option.getOrUndefined(declarationId(ast))).startsWith(EFFECT_TYPE)
+
+/** One of Effect's types but `Option` and `Redacted`, which hold a value of the schema's. */
+const isScalarType = (ast: SchemaAST.Declaration): boolean => isEffectType(ast) && !isRedacted(ast) && !Option.contains(declarationId(ast), "effect/schema/Option")
+
+/** `convert`, and `other` for a value of another kind. */
+const orElse = (convert: Converter, other: Converter): Converter => (v) => {
+  try {
+    return convert(v)
+  } catch (e) {
+    if (e instanceof ConversionError && e.code === "type-mismatch") return other(v)
+    throw e
   }
 }
 
@@ -1313,7 +1461,9 @@ const encodeGenericNode = (js: unknown): Value => {
     }
     return vArr(items)
   }
-  if (Option.isOption(js)) {
+  // Effect knows its own types by a key that a plain object of decoded data can have too.
+  const host = !isPlain(js as object)
+  if (host && Option.isOption(js)) {
     if (Option.isNone(js)) return vVariant("None")
     try {
       return vVariant("Some", [encodeGeneric(js.value)])
@@ -1321,8 +1471,8 @@ const encodeGenericNode = (js: unknown): Value => {
       throw within(e, "value")
     }
   }
-  if (BigDecimal.isBigDecimal(js)) return decimalValue(decimalText(js))
-  if (DateTime.isDateTime(js)) return dateTimeValue(js)
+  if (host && BigDecimal.isBigDecimal(js)) return decimalValue(decimalText(js))
+  if (host && DateTime.isDateTime(js)) return dateTimeValue(js)
   const tag = (js as { _tag?: unknown })._tag
   const tagged = typeof tag === "string" && TAG_NAME.test(tag)
   const fields = new Map<string, Value>()
@@ -1462,7 +1612,7 @@ function encodeObject(ast: SchemaAST.Objects): Encoder {
   const props = ast.propertySignatures
     .filter((p) => isField(String(p.name)))
     .map((p) => ({ name: String(p.name), encode: compileEncoder(p.type) }))
-  const declared = new Set(props.map((p) => p.name))
+  const declared = new Map(props.map((p, i) => [p.name, i] as const))
   const rest = Arr.head(ast.indexSignatures).pipe(Option.map((i) => compileEncoder(i.type)))
   const valuesProp = props.find((p) => p.name === "values")
   const valueProp = props.find((p) => p.name === "value")
@@ -1480,7 +1630,8 @@ function encodeObject(ast: SchemaAST.Objects): Encoder {
       const payload = valueProp === undefined ? undefined : at("value", () => valueProp.encode(obj["value"]))
       return payload?.kind === "record" ? vVariant(tag, [payload]) : fail(`'${quoteText(tag)}' takes a record payload, its value`, "cannot-encode")
     }
-    const present: { name: string; encode: Encoder }[] = props.filter((p) => Object.hasOwn(obj, p.name) && obj[p.name] !== undefined)
+    const listed = heldPlaces(obj, declared, props.length, false)?.map((i) => props[i]!) ?? props
+    const present: { name: string; encode: Encoder }[] = listed.filter((p) => Object.hasOwn(obj, p.name) && obj[p.name] !== undefined)
     if (Option.isSome(rest)) {
       for (const key of Object.keys(obj)) {
         if (!declared.has(key) && isField(key) && obj[key] !== undefined) present.push({ name: key, encode: rest.value })
@@ -1619,15 +1770,16 @@ function encodeUnion(ast: SchemaAST.Union): Encoder {
   const types = members(ast)
   const byTag = new Map<string, Encoder>()
   for (const m of types) Option.match(tagOf(m), { onSome: (t) => byTag.set(t, compileEncoder(m)), onNone: () => undefined })
-  const literals = types.filter((m): m is SchemaAST.Literal => m._tag === "Literal")
+  const literals = new Set<unknown>(types.flatMap((m) => (m._tag === "Literal" ? [m.literal] : [])))
+  const others = types.filter((m) => m._tag !== "Literal" && Option.isNone(tagOf(m)))
   return (js) => {
     const tag = typeof js === "object" && js !== null ? (js as { _tag?: unknown })._tag : undefined
     if (typeof tag === "string") {
       const byTagEncoder = byTag.get(tag)
       if (byTagEncoder) return byTagEncoder(js)
     }
-    if (literals.some((l) => l.literal === js)) return literalValue(js)
-    const member = types.find((m) => fits(js, m))
+    if (literals.has(js)) return literalValue(js)
+    const member = others.find((m) => fits(js, m))
     return member ? compileEncoder(member)(js) : encodeGeneric(js)
   }
 }
@@ -1688,7 +1840,9 @@ const containerKind = (m: AST): string | undefined => {
  * trying its members in turn; when two members can both start matching the
  * same nested value (two untagged structs, two array types), a recursive
  * schema makes that exponential in the nesting depth: a small hostile input
- * can keep a server busy for hours. Members told apart by a `_tag` are fine.
+ * can keep a server busy for hours. Members told apart by a `_tag` are fine;
+ * a struct without one takes the tagged structs' objects and Options too (it
+ * ignores what it doesn't list).
  */
 export const checkSchema = (root: AST): void => {
   // Each schema once, those met on the way included: a loop, however long a chain of references is.
@@ -1704,6 +1858,8 @@ export const checkSchema = (root: AST): void => {
         if (kind !== undefined) kinds.set(kind, (kinds.get(kind) ?? 0) + 1)
       }
       for (const [kind, n] of kinds) if (n > 1) ambiguous.add(`${n} members of kind ${kind}`)
+      const tagged = [...kinds.keys()].find((kind) => (kind.startsWith("variant ") && kind !== `variant ${UNKNOWN_TAG}`) || kind === "declaration effect/schema/Option")
+      if (tagged !== undefined && kinds.has("record")) ambiguous.add(`a record beside ${tagged}`)
     }
     for (const part of partsOf(ast)) seen.add(part)
   }

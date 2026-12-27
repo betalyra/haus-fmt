@@ -229,6 +229,7 @@ function sizeOf(ast: PatAst, defs: Defs): Size {
       return { ...s, nodes: 1 + s.nodes }
     }
     case "rep": {
+      if (ast.reversed) invalid("a count p*n..m has its larger end first")
       const s = sizeOf(ast.p, defs)
       const copies = Math.max(1, ast.max ?? ast.min + 1) // `p*0` counts like `p*1`
       const own = ast.star ? 1 : ast.max === undefined ? 2 : 1 + Math.max(0, ast.max - ast.min)
@@ -279,10 +280,8 @@ function* resolve(ast: PatAst, scope: Scope, m: Match, place: Place, defs: Defs)
       return ast.k === "seq" ? sequence(items) : alternative(items)
     }
     case "opt": return opt(yield* sub(resolve(ast.p, scope, m, { ...place, absent: true }, defs)))
-    case "rep": {
-      if (ast.max !== undefined && ast.max < ast.min) invalid(`*${ast.min}..${ast.max} counts down`)
+    case "rep":
       return rep(yield* sub(resolve(ast.p, scope, m, { ...place, repeated: true }, defs)), ast.min, ast.max)
-    }
     case "ref": {
       const set = CLASSES[ast.name] ?? defs.classes.get(ast.name)
       if (set !== undefined) return charClass(set)

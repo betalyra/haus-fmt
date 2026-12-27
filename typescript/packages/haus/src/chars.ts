@@ -157,6 +157,12 @@ export function quoteText(text: string, max = 40): string {
   return pieces.join("")
 }
 
+/** How much of a file's path a message shows, in characters (spec §9.2). */
+export const SHOWN_PATH = 256
+
+/** The path of a file in a message: escaped, at most `SHOWN_PATH` characters. */
+export const quotePath = (path: string): string => quoteText(path, SHOWN_PATH)
+
 /** Names from the input as a message lists them: each quoted, at most `max` of them, the rest as `…`. */
 export const quoteNames = (names: readonly string[], separator = ", ", max = 10): string =>
   [...names.slice(0, max).map((n) => quoteText(n)), ...(names.length > max ? ["…"] : [])].join(separator)

@@ -120,6 +120,8 @@ export class At {
     private readonly parent: At | undefined,
     private readonly key: string | number | undefined,
     readonly depth: number,
+    /** The place of a tag's only argument (`argument`). */
+    private readonly shared = false,
   ) {}
 
   /** @internal */
@@ -139,6 +141,17 @@ export class At {
   child(key: string | number): At {
     if (this.depth >= this.ctx.maxDepth) this.reject("nesting-too-deep", `nesting deeper than ${this.ctx.maxDepth} levels`, { key })
     return new At(this.ctx, this, key, this.depth + 1)
+  }
+
+  /** The position of a tag's only argument: a child, but a record there is `Tag { … }`, on the tag's own level (`record`). */
+  argument(key: string | number): At {
+    if (this.depth >= this.ctx.maxDepth) this.reject("nesting-too-deep", `nesting deeper than ${this.ctx.maxDepth} levels`, { key })
+    return new At(this.ctx, this, key, this.depth + 1, true)
+  }
+
+  /** The place of the record that is here, for its fields: as a tag's only argument it shares the tag's level (spec §7.3). */
+  record(): At {
+    return this.shared ? new At(this.ctx, this.parent, this.key, this.depth - 1) : this
   }
 
   /**
@@ -300,7 +313,7 @@ export const encodeShared = (schema: object, a: unknown, at: At, ctx: Context, e
   let bySchema = ctx.encoded.get(a)
   const known = bySchema?.get(schema)
   if (known !== undefined) {
-    if (at.depth + known.depth > ctx.maxDepth) at.reject("nesting-too-deep", `nesting deeper than ${ctx.maxDepth} levels`)
+    if (placeOf(known, at).depth + known.depth > ctx.maxDepth) at.reject("nesting-too-deep", `nesting deeper than ${ctx.maxDepth} levels`)
     return known
   }
   const v = encode()
@@ -308,6 +321,9 @@ export const encodeShared = (schema: object, a: unknown, at: At, ctx: Context, e
   bySchema.set(schema, v)
   return v
 }
+
+/** Where `v` is, at `at`, for the levels it adds. */
+const placeOf = (v: Value, at: At): At => (v.kind === "record" ? at.record() : at)
 
 /** A container, as the parser counts levels: an array, a record, or a variant with arguments (empty or not). */
 const isContainer = (v: Value): boolean => v.kind === "array" || v.kind === "record" || (v.kind === "variant" && v.args.length > 0)
@@ -861,6 +877,7 @@ const taggedString = <A>(tag: string, format: RegExp, convert: (s: string) => A 
   }, (a, p) => {
     const text = toText(a)
     if (typeof text !== "string" || !format.test(text) || convert(text) === undefined) return invalid(`a valid ${tag}`, text, p)
+    p.open() // `Date("…")`: a payload is a level
     return uncheckedVariant(tag, [uncheckedStr(text)])
   }, { kind: "time", tag }, { kind: "tagged", tag, format, convert, toText: toText as (a: never) => string })
 
@@ -945,13 +962,15 @@ export { array_ as Array }
 const map_ = <A>(value: Schema<A>): Schema<ReadonlyMap<string, A>> => {
   const self: Schema<ReadonlyMap<string, A>> = make<ReadonlyMap<string, A>>(
     cutType(`Map ${value.expected}`),
-    (v, p) => {
+    (v, at) => {
+      const p = at.record()
       if (v.kind !== "record") return mismatchOf(self, `Map ${value.expected} (a record)`, v, p)
       const out = new Map<string, A>()
       for (const [k, x] of v.fields) out.set(k, value.decode(x, p.child(k)))
       return out
     },
-    (m, p) => {
+    (m, at) => {
+      const p = at.record()
       if (!(m instanceof Map)) return invalidOf(self, "a Map", m, p)
       p.open()
       return p.enter(m, () => uncheckedRec(new Map([...m].map(([k, x]) => {
@@ -992,14 +1011,14 @@ const maybe_ = <A>(inner: Schema<A>): Schema<Maybe<A>> => {
     cutType(`Maybe ${inner.expected}`),
     (v, p) => {
       if (v.kind === "variant" && v.tag === "None" && v.args.length === 0) return none
-      if (v.kind === "variant" && v.tag === "Some" && v.args.length === 1) return { _tag: "Some", value: inner.decode(v.args[0]!, p.child(0)) }
+      if (v.kind === "variant" && v.tag === "Some" && v.args.length === 1) return { _tag: "Some", value: inner.decode(v.args[0]!, p.argument(0)) }
       const expected = `None | Some(${inner.expected})`
       return mismatchOf(self, expected, v, p, caseCode(v, MAYBE_TAGS), () => notCase(expected, v, p, MAYBE_TAGS, (tag) => (tag === "Some" ? argsOf([inner], (s) => s.expected) : { kind: "none" })))
     },
     (a, p) => {
       if (!isMaybe(a)) return invalidOf(self, `a Maybe ({ _tag: "None" } or { _tag: "Some", value })`, a, p)
       if (a._tag === "None") return uncheckedVariant("None")
-      return p.enter(a, () => uncheckedVariant("Some", [inner.encode((a as { readonly value: A }).value, p.child(0))]))
+      return p.enter(a, () => uncheckedVariant("Some", [inner.encode((a as { readonly value: A }).value, p.argument(0))]))
     },
     { kind: "maybe", item: jsonType(inner) },
     { kind: "maybe", inner, none },
@@ -1146,11 +1165,11 @@ const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}
     encodeRecord,
     decode: (v, at) => {
       at.step()
-      return v.kind === "record" ? decodeRecord(v, at) : mismatchOf(self, "record", v, at)
+      return v.kind === "record" ? decodeRecord(v, at.record()) : mismatchOf(self, "record", v, at)
     },
     encode: (a, at) => {
       at.step()
-      return encodeShared(self, a, at, at.context, () => encodeRecord(a, at))
+      return encodeShared(self, a, at, at.context, () => encodeRecord(a, at.record()))
     },
   }
   return shaped(self, { kind: "record", entries, closed: options.closed ?? false })
@@ -1226,6 +1245,9 @@ const nestsPayload = (c: RecordSchema<any>): boolean => c.keys.includes("_tag")
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const recordType = (c: RecordSchema<any>): string => c.expected.replace(/ \| _ \}$/, " }")
 
+/** The place of argument `i` of a tag's `n`. */
+const argumentAt = (at: At, i: number, n: number): At => (n === 1 ? at.argument(i) : at.child(i))
+
 /** A variant's payload as an error describes it: `no payload`, `1 argument (a number)`, `a record`. */
 const payloadFound = (v: HVariant): string =>
   v.args.length === 0 ? "no payload"
@@ -1283,10 +1305,10 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
     }
     if (isTuple(c)) {
       arity(c.items.length, `${c.items.length} argument(s)`, () => argsOf(c.items, (s) => s.expected))
-      return { _tag: v.tag, values: c.items.map((s, i) => s.decode(v.args[i]!, at.child(i))) } as A
+      return { _tag: v.tag, values: c.items.map((s, i) => s.decode(v.args[i]!, argumentAt(at, i, c.items.length))) } as A
     }
     arity(1, "one argument", () => argsOf([c as AnySchema], (s) => s.expected))
-    return { _tag: v.tag, value: (c as AnySchema).decode(v.args[0]!, at.child(0)) } as A
+    return { _tag: v.tag, value: (c as AnySchema).decode(v.args[0]!, at.argument(0)) } as A
   }, (a, at) => {
     const obj = a as { _tag?: unknown; tag?: unknown; value?: unknown; values?: unknown }
     if (typeof obj !== "object" || obj === null || typeof obj._tag !== "string") return invalidOf(self, "an object with a _tag", a, at)
@@ -1312,9 +1334,9 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
       if (isTuple(c)) {
         const values = obj.values
         if (!Array.isArray(values) || values.length !== c.items.length) return invalid(`${c.items.length} values`, values, at)
-        return uncheckedVariant(tag, c.items.map((s, i) => s.encode(values[i], at.child(i))))
+        return uncheckedVariant(tag, c.items.map((s, i) => s.encode(values[i], argumentAt(at, i, c.items.length))))
       }
-      return uncheckedVariant(tag, [(c as AnySchema).encode(obj.value, at.child(0))])
+      return uncheckedVariant(tag, [(c as AnySchema).encode(obj.value, at.argument(0))])
     })
   }, json, { kind: "variant", open, cases: () => new Map(written.map(([tag, c]) => [tag, caseShape(c)])) })
   return self
@@ -1366,8 +1388,9 @@ const jsonCase = (c: Case): JsonCase => {
 export const checkedValue = (raw: unknown, at: At): Value => {
   at.step()
   if (!isValue(raw)) return invalid("a haus value", raw, at)
-  if (at.depth + raw.depth > at.maxDepth) at.reject("nesting-too-deep", `value nested deeper than ${at.maxDepth} levels`)
-  checkParts(raw, at, new Map())
+  const place = placeOf(raw, at)
+  if (place.depth + raw.depth > at.maxDepth) at.reject("nesting-too-deep", `value nested deeper than ${at.maxDepth} levels`)
+  checkParts(raw, place, new Map())
   return raw
 }
 

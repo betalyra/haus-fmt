@@ -83,8 +83,26 @@ same losses.
 ## Streams
 
 ```ts
-const events = Haus.decodeStream(Event)(response.body!)    // Stream<Event, HausError>
+const events = Haus.decodeStream(Event)(response.body!)    // Stream<Event, HausError | HausSourceError>
 const text = Haus.encodeStream(Event)(events)               // Stream<string>, one value per chunk
+```
+
+The source, an Effect `Stream` or a web `ReadableStream`, is closed when the
+decoding ends, however it ends: at an error, when enough is taken, or when it
+is interrupted while a client stalls.
+
+A web stream or an async iterable that fails (a client gone, a connection
+reset) is a `HausSourceError`, with the source's own error as its `cause`; it
+has no `code`, since nothing is wrong with the data. An Effect `Stream` fails
+with its own error type. Either comes after the values that were complete
+before it; a value that was still open is dropped.
+
+A stream may end without a comma after its last value, so one that is cut off
+can look whole: `12` of `123`. For network streams, ask for the last comma (in
+JSON Lines, the last line feed), and a cut stream fails with `stream-truncated`:
+
+```ts
+Haus.decodeStream(Event)(response.body!, { requireTerminator: true })
 ```
 
 ## JSON
@@ -98,7 +116,7 @@ const json = yield* Haus.toJson(Order)(order)     // '{"id":"1042","total":"19.9
 const back = yield* Haus.fromJson(Order)(json)    // HausParseError (not I-JSON) | HausSchemaError (doesn't fit), with paths
 
 const lines = Haus.encodeJsonLines(Event)(events)            // Stream<string>, one JSON text per line
-const decoded = Haus.decodeJsonLines(Event)(response.body!)  // Stream<Event, HausError>, as lines arrive
+const decoded = Haus.decodeJsonLines(Event)(response.body!)  // Stream<Event, HausError | HausSourceError>, as lines arrive
 ```
 
 | Effect schema | JSON |
@@ -392,3 +410,7 @@ yield* Haus.encode(Config)(config)                           // fails: cannot-en
 yield* Haus.encode(Config)(config, { revealSecrets: true })  // writes the key in full
 yield* Haus.toJson(Config)(config, { revealSecrets: true })
 ```
+
+`Schema.RedactedFromValue(A)` in a schema of your own is not a haus `Secret`:
+its encoded side is a plain value. Errors of decoding don't show it either, but
+encoding writes it, without `revealSecrets`. For a secret, use `Schema.Redacted(A)`.

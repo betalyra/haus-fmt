@@ -539,13 +539,27 @@ export const encodeTooDeep = (path: Path = []) => (reason: string): HausEncodeEr
 export const limitsError = (message: string): RangeError & { readonly code: ErrorCode } =>
   Object.assign(new RangeError(message), { code: "unsupported-depth" as const })
 
+/** The errors of the platform's UTF-8 decoder that this package met. */
+const notUtf8 = new WeakSet<object>()
+
+/** `f`, which decodes UTF-8 with a fatal TextDecoder: its TypeError is `invalid-utf8` for `errorCode`, on every platform. */
+export const decodingUtf8 = <A>(f: () => A): A => {
+  try {
+    return f()
+  } catch (e) {
+    if (e instanceof TypeError) notUtf8.add(e)
+    throw e
+  }
+}
+
 /** The code of an error thrown by this package (spec §17), or undefined for any other value. */
 export function errorCode(e: unknown): ErrorCode | undefined {
   if (e instanceof HausSyntaxError || isValueDecodeError(e) || e instanceof HausEncodeError || e instanceof HausPackageError) return e.code
   const code = e instanceof RangeError ? (e as { code?: unknown }).code : undefined
   if (isErrorCode(code)) return code
-  // The platform's UTF-8 decoder (TextDecoder with fatal: true), as used by parseStream.
-  if (e instanceof TypeError && (e as { code?: unknown }).code === "ERR_ENCODING_INVALID_ENCODED_DATA") return "invalid-utf8"
+  // The platform's UTF-8 decoder (TextDecoder with fatal: true): Node's error has a code, those of browsers and Deno
+  // only a message, so parseStream notes the ones it met.
+  if (e instanceof TypeError && ((e as { code?: unknown }).code === "ERR_ENCODING_INVALID_ENCODED_DATA" || notUtf8.has(e))) return "invalid-utf8"
   return undefined
 }
 

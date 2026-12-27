@@ -8,10 +8,10 @@
  * given the code the core would report for the same value (see `issueError`).
  */
 import {
-  causeMessage, ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausSyntaxError, messageKey, messagePath, parseAll, type ErrorCode, type ErrorJson,
+  causeMessage, ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausSyntaxError, messageKey, messagePath, parseAll, quoteText, type ErrorCode, type ErrorJson,
   type HausError as CoreHausError, type Path, type Position, type Value,
 } from "@haus-fmt/haus/internal"
-import { Data, Option, Schema, SchemaAST } from "effect"
+import { Data, Option, Schema, SchemaAST, SchemaIssue } from "effect"
 import { ConversionError, holdsSecret, isRedacted, NOT_SHOWN, SECRET_REFUSED, secretMessage } from "./convert.js"
 
 /** The error codes of spec §17. */
@@ -282,6 +282,33 @@ export class HausConfigError extends Schema.TaggedError<HausConfigError, { reado
   message: Schema.String,
 }) {}
 
+/**
+ * The source of a stream failed while it was read (a client gone, a
+ * connection reset): a web `ReadableStream` or an async iterable, whose errors
+ * have no type. An Effect Stream fails with its own error instead. `cause`
+ * is the source's error, kept as it is; the message shows at most 256
+ * characters of its own, escaped. Nothing is wrong with the data, so it has no code of the catalogue.
+ */
+export class HausSourceError extends Data.TaggedError("HausSourceError")<{ readonly message: string; readonly cause: unknown }> {
+  /** Its tag and message. The cause is a host value: no member. */
+  override toJSON(): { readonly _tag: "HausSourceError"; readonly message: string } {
+    return { _tag: this._tag, message: this.message }
+  }
+}
+
+/** The error of a source that failed with `cause`. */
+export const sourceError = (cause: unknown): HausSourceError =>
+  new HausSourceError({ message: `the source failed: ${quoteText(messageOf(cause), 256)}`, cause })
+
+/** `causeMessage`, for whatever a source throws: an object without a text form too. */
+const messageOf = (cause: unknown): string => {
+  try {
+    return causeMessage(cause)
+  } catch {
+    return "an unknown error"
+  }
+}
+
 /** An error of the core's read or compile step as this package's: a schema file's at its place, a configuration mistake as such. */
 export const compileErrorOf = (e: CoreHausError): HausCompileError | HausConfigError =>
   e instanceof CoreConfigError ? new HausConfigError({ message: e.reason })
@@ -294,7 +321,7 @@ export const compileErrorOf = (e: CoreHausError): HausCompileError | HausConfigE
  *   { code, message, line?, column?, path?, expected?, found?, hint, docs }
  *
  * For the errors of this package (`HausError`, `HausCompileError`) and of the
- * core; undefined for anything else (`HausConfigError` has no code).
+ * core; undefined for anything else (`HausConfigError` and `HausSourceError` have no code).
  */
 export const errorJson = (e: unknown): ErrorJson | undefined =>
   e instanceof HausParseError || e instanceof HausSchemaError || e instanceof HausLimitsError || e instanceof HausCompileError || e instanceof HausRuleRejected || e instanceof HausCodecRejected ? e.toJSON() : coreErrorJson(e)
@@ -366,7 +393,8 @@ const parsePlace = (place: string): Path | undefined => {
     let j = 2
     while (j < rest.length && rest[j] !== `"`) j += rest[j] === "\\" ? 2 : 1
     if (rest[j + 1] !== "]") return undefined
-    const [key] = parseAll(rest.slice(1, j + 1))
+    // Escaped, a key can be longer than the text it was read from.
+    const [key] = parseAll(rest.slice(1, j + 1), { maxTextLength: Infinity })
     if (key?.kind !== "string") return undefined
     out.push(key.value)
     i += j + 2
@@ -629,6 +657,16 @@ const aroundSecret = (issue: unknown): boolean => {
   return of !== undefined && holdsSecret(of)
 }
 
+const issuesOf = SchemaIssue.makeFormatterStandardSchemaV1()
+
+/** Effect's messages at the place of the first issue, without the place, in which Effect writes keys of the data whole and unescaped (spec §9.2). */
+export const issueMessage = (issue: SchemaIssue.Issue): string => {
+  const { issues } = issuesOf(issue)
+  const path = issues[0]?.path ?? []
+  const here = issues.filter((i) => (i.path ?? []).length === path.length && path.every((key, k) => i.path![k] === key))
+  return [...new Set(here.map((i) => i.message))].slice(0, 10).join("\n")
+}
+
 /** Effect's message up to the value: `Expected { … }, got `. */
 const EXPECTED = /^Expected [^\n]*?(?=, got )/
 
@@ -638,7 +676,7 @@ const EXPECTED = /^Expected [^\n]*?(?=, got )/
  * Anything inside a Secret is `invalid-secret`, at the secret's place; when
  * `refusing`, an encoder without `revealSecrets`, `cannot-encode`.
  */
-export const issueError = (e: { readonly message: string; readonly issue: unknown }, source: Source, mode: "decode" | "encode", refusing = false): HausSchemaError | HausCodecRejected =>
+export const issueError = (e: { readonly issue: SchemaIssue.Issue }, source: Source, mode: "decode" | "encode", refusing = false): HausSchemaError | HausCodecRejected =>
   Option.match(secretIssue(e.issue), {
     onSome: ({ path, message }) => (refusing ? located(SECRET_REFUSED, "cannot-encode", path, source) : located(message, "invalid-secret", path, source)),
     onNone: () => {
@@ -649,10 +687,8 @@ export const issueError = (e: { readonly message: string; readonly issue: unknow
         return new HausCodecRejected({ message, type, path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "codec-rejected")), cause, code: "codec-rejected", hint: errorHint("codec-rejected") })
       }
       const { code, path } = classify(e.issue)
-      const message = code !== "missing-field" && aroundSecret(e.issue) ? `${EXPECTED.exec(e.message)?.[0] ?? "Unexpected value"} ${NOT_SHOWN}` : e.message
-      // As Effect wrote it, the keys whole.
-      const at = path.length === 0 ? "" : `\n  at ${path.map((k) => `[${JSON.stringify(k)}]`).join("")}`
-      const reason = at !== "" && message.endsWith(at) ? message.slice(0, -at.length) : message
+      const message = issueMessage(e.issue)
+      const reason = code !== "missing-field" && aroundSecret(e.issue) ? `${EXPECTED.exec(message)?.[0] ?? "Unexpected value"} ${NOT_SHOWN}` : message
       // Encoding, only what `listedOnly` finds has a code of its own (spec §15).
       return located(reason, mode === "encode" && code !== "unknown-field" && code !== "invalid-secret" ? "cannot-encode" : code, path, source)
     },

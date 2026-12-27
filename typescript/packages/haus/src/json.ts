@@ -64,12 +64,28 @@ export const jsonObject = (entries: Iterable<readonly [string, Json]>): JsonObje
  * whitespace don't matter, numbers compare by their text.
  */
 export const equalsJson = (a: Json, b: Json): boolean => {
-  if (a === null || typeof a !== "object") return a === b
-  if (a instanceof JsonNumber) return b instanceof JsonNumber && a.text === b.text
-  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => equalsJson(x, (b as readonly Json[])[i]!))
-  if (b === null || typeof b !== "object" || Array.isArray(b) || b instanceof JsonNumber) return false
-  const ka = Object.keys(a)
-  return ka.length === Object.keys(b).length && ka.every((k) => Object.hasOwn(b, k) && equalsJson((a as JsonObject)[k]!, (b as JsonObject)[k]!))
+  // The pairs still to compare: JSON can be nested deeper than the stack is.
+  const left: (readonly [Json, Json])[] = [[a, b]]
+  for (let pair = left.pop(); pair !== undefined; pair = left.pop()) {
+    const [x, y] = pair
+    if (x === null || typeof x !== "object" || y === null || typeof y !== "object") {
+      if (x !== y) return false
+    } else if (x instanceof JsonNumber || y instanceof JsonNumber) {
+      if (!(x instanceof JsonNumber && y instanceof JsonNumber && x.text === y.text)) return false
+    } else if (Array.isArray(x) || Array.isArray(y)) {
+      if (!(Array.isArray(x) && Array.isArray(y)) || x.length !== y.length) return false
+      for (let i = 0; i < x.length; i++) left.push([x[i] as Json, y[i] as Json])
+    } else {
+      const [p, q] = [x as JsonObject, y as JsonObject]
+      const keys = Object.keys(p)
+      if (keys.length !== Object.keys(q).length) return false
+      for (const k of keys) {
+        if (!Object.hasOwn(q, k)) return false
+        left.push([p[k]!, q[k]!])
+      }
+    }
+  }
+  return true
 }
 
 // ── reading ──────────────────────────────────────────────────

@@ -222,8 +222,8 @@ const concealed = <R>(t: Extract<JsonType, { readonly kind: "secret" }>, place: 
 
 /**
  * The schema-based JSON (spec §16.3) of a haus value of the type `type`: the
- * value a schema of that type encodes. Throws HausEncodeError where the value
- * doesn't fit the type, and for a record payload with a field named `_tag` or
+ * value a schema of that type encodes. Throws HausEncodeError, at the place in
+ * the haus value (`$[0]`), where the value doesn't fit the type, and for a record payload with a field named `_tag` or
  * `_args` (it has no schema-based form).
  */
 export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<Limits> = {}, place: Place = Place.root()): Json => {
@@ -287,8 +287,8 @@ export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<
         const [some] = v.kind === "variant" && v.tag === "Some" && v.args.length === 1 ? v.args : []
         const none = v.kind === "variant" && v.tag === "None" && v.args.length === 0
         if (!none && some === undefined) return mismatch("None or Some(…)", v, at)
-        if (usesNull(t)) return some === undefined ? null : write(t.item, some, at, depth, hop())
-        return some === undefined ? jsonObject([["_tag", "None"]]) : jsonObject([["_tag", "Some"], ["value", write(t.item, some, at.child("value"), depth + 1, 0)]])
+        if (usesNull(t)) return some === undefined ? null : write(t.item, some, at.child(0), depth, hop())
+        return some === undefined ? jsonObject([["_tag", "None"]]) : jsonObject([["_tag", "Some"], ["value", write(t.item, some, at.child(0), depth + 1, 0)]])
       }
       case "variant":
         return v.kind === "variant" ? writeVariant(t, v, at, depth) : mismatch("a variant", v, at)
@@ -325,9 +325,8 @@ export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<
     }
     const { items } = c as Extract<JsonCase, { kind: "positional" }>
     if (v.args.length !== items.length) return fail(`'${quoteText(v.tag)}' takes ${items.length} argument(s), found ${v.args.length}`, at, "wrong-payload")
-    if (items.length === 1) return jsonObject([tag, ["value", write(items[0]!, v.args[0]!, at.child("value"), depth + 1, 0)]])
-    const values = at.child("values")
-    return jsonObject([tag, ["values", v.args.map((x, i) => write(items[i]!, x, values.child(i), depth + 2, 0))]])
+    if (items.length === 1) return jsonObject([tag, ["value", write(items[0]!, v.args[0]!, at.child(0), depth + 1, 0)]])
+    return jsonObject([tag, ["values", v.args.map((x, i) => write(items[i]!, x, at.child(i), depth + 2, 0))]])
   }
 
   // The engine's stack overflow is `nesting-too-deep` at `place` (spec §7).

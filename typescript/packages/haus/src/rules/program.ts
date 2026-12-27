@@ -9,7 +9,10 @@ import type { LoadCost } from "../load-cost.js"
 import { I64, isComparedOnly, isFloat, type Argument, type Capture, type Code, type ComparedOnly, type Fn, type Instruction, type Interval, type Kind, type Scope } from "./expr.js"
 import type { LiteralSet } from "./syntax.js"
 
-/** `len` of anything: at most the default text limit of core §7 (rules.md §6.5). */
+/**
+ * `len` of anything: at most the default text limit of core §7 (rules.md §6.5). Under a higher limit a length can be
+ * more, and no interval that is worked out from it holds: such an operation is `long`, its results checked.
+ */
 const LENGTHS: Interval = [0n, 16_777_216n]
 const NOTHING: Interval = [0n, 0n]
 
@@ -30,7 +33,11 @@ type Operation = (Leaf | Apply) & {
   readonly interval: Interval | undefined
   /** The argument whose characters it holds: a text or number argument itself, a text capture of it, `x ?? d` on one. */
   readonly of: number | undefined
+  /** An integer worked out from a `len`: it can leave its interval (`LENGTHS`), to any size. */
+  readonly long: boolean
 }
+/** What gives an integer of any size from integers of any size: not `mod`, whose result is below its literal. */
+const GROWS: ReadonlySet<string> = new Set(["+", "-", "*", "div", "neg", "if"])
 
 /** The operations a set lookup takes (rules.md §7.4): 1 + ⌈log₂ k⌉. */
 const lookups = (set: LiteralSet): number => 1 + Math.ceil(Math.log2(set.items.length))
@@ -77,7 +84,8 @@ export class Program {
       this.tooWide(`an intermediate value may leave 64 bits: ${interval[0]}..${interval[1]}`)
       interval = NOTHING // the rule is refused: no wider numbers are worked out from it
     }
-    const id = this.all.push({ ...x, on, kind, interval, of }) - 1
+    const long = kind === "int" && GROWS.has(x.o) && on.some((k) => this.all[k]!.o === "len" || this.all[k]!.long)
+    const id = this.all.push({ ...x, on, kind, interval, of, long }) - 1
     this.ids.set(key, id)
     return id
   }
@@ -252,21 +260,21 @@ export class Program {
   }
 
   /** The operands of a chain `a op b op c` whose steps nothing else takes, in order; undefined for another operation. */
-  private operands(x: Operation, single: (id: number) => boolean, same: (o: string) => boolean): { readonly first: number; readonly rest: readonly (readonly [string, number])[] } | undefined {
-    if (!same(x.o)) return undefined
+  private operands(x: Operation, single: (id: number) => boolean, same: (y: Operation) => boolean): { readonly first: number; readonly rest: readonly (readonly [string, number])[] } | undefined {
+    if (!same(x)) return undefined
     const rest: [string, number][] = []
     let first = -1
     for (let y = x; ; y = this.all[first]!) {
       rest.push([y.o, y.on[1]!])
       first = y.on[0]!
-      if (!single(first) || !same(this.all[first]!.o)) return { first, rest: rest.reverse() }
+      if (!single(first) || !same(this.all[first]!)) return { first, rest: rest.reverse() }
     }
   }
 
   /** A long `and`, `or` or sum as one closure: a loop over its operands. */
   private chain(x: Operation, single: (id: number) => boolean, go: (id: number) => Built, mode: Mode): Built | undefined {
     if (x.o === "and" || x.o === "or") {
-      const { first, rest } = this.operands(x, single, (o) => o === x.o)!
+      const { first, rest } = this.operands(x, single, (y) => y.o === x.o)!
       const ids = [first, ...rest.map(([, id]) => id)]
       const every = x.o === "and"
       const parts: Eval[] = []
@@ -289,10 +297,12 @@ export class Program {
       if (parts.length === 1) return { f: parts[0]! }
       return { f: allOf(parts, every) }
     }
-    if (mode !== FAST || (x.o !== "+" && x.o !== "-")) return undefined
-    const { first, rest } = this.operands(x, single, (o) => o === "+" || o === "-")!
-    const terms = [["+", first] as const, ...rest].map(([sign, id]) => this.term(id, single, sign === "-" ? -1 : 1))
-    if (isWide(x) || terms.some((t) => t === undefined)) return undefined
+    if (mode !== FAST) return undefined
+    // A sum that may leave ±2^53 is none of them, also inside one that comes back: its result is checked by itself.
+    const sum = this.operands(x, single, (y) => (y.o === "+" || y.o === "-") && !isWide(y))
+    if (sum === undefined) return undefined
+    const terms = [["+", sum.first] as const, ...sum.rest].map(([sign, id]) => this.term(id, single, sign === "-" ? -1 : 1))
+    if (terms.some((t) => t === undefined)) return undefined
     return { f: sumOf(terms as readonly Term[]) }
   }
 
@@ -338,7 +348,9 @@ type Built = { readonly c: Value } | { readonly f: Eval }
 type Mode = "fast" | "big"
 const [FAST, BIG]: readonly [Mode, Mode] = ["fast", "big"]
 const SAFE = BigInt(Number.MAX_SAFE_INTEGER)
-const isWide = (x: Operation): boolean => x.interval !== undefined && (x.interval[0] < -SAFE || x.interval[1] > SAFE)
+/** Whether an integer may leave ±(2^53 − 1). */
+const isWide = (x: Operation): boolean => x.long || (x.interval !== undefined && !(fits(x.interval[0]) && fits(x.interval[1])))
+const fits = (n: bigint): boolean => n >= -SAFE && n <= SAFE
 
 /** Thrown on an integer beyond ±(2^53 − 1). */
 const UNSAFE: unique symbol = Symbol("beyond 2^53")
@@ -443,9 +455,16 @@ const COMPARISONS: Record<string, (a: Ordered, b: Ordered) => boolean> = {
   "==": (a, b) => a === b, "!=": (a, b) => a !== b, "<": (a, b) => a < b, "<=": (a, b) => a <= b, ">": (a, b) => a > b, ">=": (a, b) => a >= b,
 }
 
-/** `f` of operands, worked out now when they are constants. */
+/** `f` of operands, worked out now when they are constants. One beyond 2^53 throws when a condition takes it, not now. */
 const map1 = (a: Built, f: (a: Value) => Value): Built => {
-  if ("c" in a) return { c: f(a.c) }
+  if ("c" in a) {
+    try {
+      return { c: f(a.c) }
+    } catch (e) {
+      if (e !== UNSAFE) throw e
+      return { f: () => { throw UNSAFE } }
+    }
+  }
   const g = a.f
   return { f: (env) => f(g(env)) }
 }
@@ -538,11 +557,13 @@ function operation(x: Operation, operands: readonly Built[], on: readonly Operat
         : big ? (s: string, from: number, to: number) => BigInt(s.slice(from, to))
         : isWide(x) ? (s: string, from: number, to: number) => safe(digitsValue(s, from, to))
         : digitsValue
+      // A default beyond 2^53 is exactly itself only as a BigInt: a condition that takes it throws here.
+      const inexact = x.o === "dflt" && x.v.k === "num" && !big && !fits(x.v.whole!)
       const d = x.o === "cap" ? undefined : x.v.k === "str" ? x.v.value : big ? x.v.whole : Number(x.v.whole)
       return {
         f: (env) => {
           const caps = env.caps[match]!
-          return caps[start]! >= 0 ? read(env.texts[match]!, caps[start]!, caps[end]!) : d
+          return caps[start]! >= 0 ? read(env.texts[match]!, caps[start]!, caps[end]!) : inexact ? safe(Infinity) : d
         },
       }
     }

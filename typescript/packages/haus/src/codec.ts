@@ -1047,8 +1047,9 @@ export class WriteCompiler {
       case "tagged": {
         const { tag, format, convert } = shape
         const toText = shape.toText as (a: unknown) => string
-        return (w, a, cx) => {
+        return (w, a, cx, depth) => {
           step(cx)
+          if (depth >= cx.maxDepth) fail() // `at.open()`
           const text = toText(a)
           w.s += typeof text === "string" && format.test(text) && convert(text) !== undefined ? `${tag}(${quote(text)})` : fail()
         }

@@ -223,7 +223,7 @@ describe("decodeStream", () => {
       if (error._tag === "HausSchemaError") expect(error.index).toBe(1)
     }))
 
-  it.effect("syntax errors are HausParseErrors; other exceptions of the source are defects", () =>
+  it.effect("syntax errors are HausParseErrors; what an iterable throws is a HausSourceError", () =>
     Effect.gen(function* () {
       const error = yield* Stream.runCollect(Haus.decodeStream(AppEvent)(["Heartbeat, {"])).pipe(Effect.flip)
       expect(error._tag).toBe("HausParseError")
@@ -232,8 +232,9 @@ describe("decodeStream", () => {
         yield "Heartbeat,"
         throw bug
       }
-      const exit = yield* Stream.runCollect(Haus.decodeStream(AppEvent)(broken())).pipe(Effect.exit)
-      expect(exit._tag === "Failure" && exit.cause.reasons.some((r) => r._tag === "Die" && r.defect === bug)).toBe(true)
+      const failed = yield* Stream.runCollect(Haus.decodeStream(AppEvent)(broken())).pipe(Effect.flip)
+      expect(failed).toMatchObject({ _tag: "HausSourceError", message: "the source failed: boom" })
+      expect(failed._tag === "HausSourceError" && failed.cause).toBe(bug)
     }))
 
   const bytes = (text: string, ...more: ReadonlyArray<number>) => Uint8Array.from([...new TextEncoder().encode(text), ...more])
@@ -258,7 +259,7 @@ describe("decodeStream", () => {
       expect(yield* events(Stream.make("1, \"x\", [2 3],"))).toEqual([1, "type-mismatch"])
       const lines: Array<number> = []
       const e = yield* Stream.runForEach(Haus.decodeJsonLines(Schema.Finite)([bytes("1\n2\n", 0xff)]), (n) => Effect.sync(() => lines.push(n))).pipe(Effect.flip)
-      expect([...lines, e.code]).toEqual([1, 2, "invalid-utf8"])
+      expect([...lines, "code" in e ? e.code : e]).toEqual([1, 2, "invalid-utf8"])
     }))
 
   it.live("a finished value comes as soon as its comma has arrived, from a source that then stays silent", () =>

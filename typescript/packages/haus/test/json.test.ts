@@ -430,5 +430,16 @@ describe("schema-based (spec §16.3), hand-written schemas", () => {
   it("compares as data", () => {
     expect(equalsJson(parseJson(`{"a": 1, "b": [2]}`), parseJson(`{"b":[2],"a":1}`))).toBe(true)
     expect(equalsJson(parseJson(`1.0`), parseJson(`1`))).toBe(false)
+    expect(equalsJson(parseJson(`1`), null)).toBe(false)
+    expect(equalsJson({ a: 1 } as never, [1] as never)).toBe(false)
+    expect(equalsJson(parseJson(`{"toString": 1}`), parseJson(`{"a": 1}`))).toBe(false)
+    // Deeper than the stack.
+    const deep = (inner: Json): Json => {
+      let j = inner
+      for (let i = 0; i < 100_000; i++) j = [j]
+      return j
+    }
+    expect(equalsJson(deep(null), deep(null))).toBe(true)
+    expect(equalsJson(deep(null), deep("a"))).toBe(false)
   })
 })

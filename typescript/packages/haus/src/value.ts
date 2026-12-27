@@ -25,7 +25,8 @@
 import { BARE_KEY, quotedLength, quoteText, TAG, unpairedSurrogate } from "./chars.js"
 import { HausEncodeError, type ErrorCode } from "./errors.js"
 import { canonicalNumber, literalLimitIssue, numberLimitIssue } from "./number.js"
-import { DEFAULT_LIMITS } from "./reader.js"
+import { withDefaults } from "./parser.js"
+import { DEFAULT_LIMITS, type Limits } from "./reader.js"
 import { attempt, Result } from "./result.js"
 
 /** The mark of a value the constructors built: an object literal is not a `Value`. Type-level only. */
@@ -335,18 +336,18 @@ export const isContainer = (v: Value): v is HArray | HRecord | HVariant =>
   v.kind === "array" || v.kind === "record" || (v.kind === "variant" && v.args.length > 0)
 
 // ── the constructors (spec §11, "Values built in code") ──────
-// These throw HausEncodeError; the `Value` namespace below gives Results.
+// These throw HausEncodeError; the `Value` namespace below gives Results. Each is made for limits (spec §7.2),
+// the default ones for the constructors exported.
 
 const NO_ARGS: readonly Value[] = Object.freeze([])
-const { maxDepth: MAX_DEPTH, maxTextLength: MAX_TEXT } = DEFAULT_LIMITS
 
 const rejected = (reason: string, code: ErrorCode): never => {
   throw new HausEncodeError(reason, [], code)
 }
 
 /** A value built here, within the text limit (spec §7.2, "Length"), and frozen, so that plain assignment can't change it. */
-const sealed = <V extends Value>(v: V): V => {
-  if (longerWritten(v, MAX_TEXT)) rejected(`the value is longer than ${MAX_TEXT} characters written out`, "text-too-long")
+const sealed = <V extends Value>(v: V, { maxTextLength }: Limits): V => {
+  if (longerWritten(v, maxTextLength)) rejected(`the value is longer than ${maxTextLength} characters written out`, "text-too-long")
   return Object.freeze(v)
 }
 
@@ -380,9 +381,9 @@ const values = (items: Iterable<Part>, what: "item" | "argument"): readonly Valu
 }
 
 /** A container built here, within the depth and text limits (spec §7). */
-const within = <V extends HArray | HRecord | HVariant>(v: V): V => {
-  if (v.depth > MAX_DEPTH) rejected(`value nested deeper than ${MAX_DEPTH} levels`, "nesting-too-deep")
-  return sealed(v)
+const within = <V extends HArray | HRecord | HVariant>(v: V, limits: Limits): V => {
+  if (v.depth > limits.maxDepth) rejected(`value nested deeper than ${limits.maxDepth} levels`, "nesting-too-deep")
+  return sealed(v, limits)
 }
 
 /**
@@ -394,32 +395,36 @@ const within = <V extends HArray | HRecord | HVariant>(v: V): V => {
  * beyond the number limits, on its normalized literal, `number-too-long` or
  * `exponent-too-large` (spec §7). Throws HausEncodeError.
  */
-export const num = (literal: string | number | bigint): HNumber => {
+const numWithin = (limits: Limits) => (literal: string | number | bigint): HNumber => {
   const source = typeof literal === "number" || typeof literal === "bigint" ? String(literal) : literal
   if (typeof source !== "string") return rejected(`the text of a number must be a string, not ${typeof literal}`, "cannot-encode")
-  const certain = literalLimitIssue(source, DEFAULT_LIMITS)
+  const certain = literalLimitIssue(source, limits)
   if (certain !== undefined) rejected(certain.reason, certain.code)
   const normalized = canonicalNumber(source) ?? rejected(`'${quoteText(source)}' is not a number literal`, "invalid-number")
-  const issue = numberLimitIssue(normalized, DEFAULT_LIMITS)
+  const issue = numberLimitIssue(normalized, limits)
   if (issue !== undefined) rejected(issue.reason, issue.code)
-  return sealed(new NumberNode(normalized))
+  return sealed(new NumberNode(normalized), limits)
 }
+export const num = numWithin(DEFAULT_LIMITS)
 
 /** A string. One with an unpaired surrogate has no UTF-8 form (spec §4): `cannot-encode`. Throws HausEncodeError. */
-export const str = (s: string): HString => sealed(new StringNode(text(s, "string")))
+const strWithin = (limits: Limits) => (s: string): HString => sealed(new StringNode(text(s, "string")), limits)
+export const str = strWithin(DEFAULT_LIMITS)
 
 /**
  * A byte string, `x"0b34ff"`: a copy of `data`, so changing `data` later
  * doesn't change the value. Anything but a Uint8Array is `cannot-encode`.
  * Throws HausEncodeError.
  */
-export const bytes = (data: Uint8Array): HBytes => {
+const bytesWithin = (limits: Limits) => (data: Uint8Array): HBytes => {
   if (!(data instanceof Uint8Array)) return rejected("a byte string must be a Uint8Array", "cannot-encode")
-  return sealed(new BytesNode(new Uint8Array(data)))
+  return sealed(new BytesNode(new Uint8Array(data)), limits)
 }
+export const bytes = bytesWithin(DEFAULT_LIMITS)
 
 /** An array of values, copied (and frozen). An item that isn't a value is `cannot-encode`. Throws HausEncodeError. */
-export const arr = (items: Iterable<Part>): HArray => within(new ArrayNode(values(items, "item")))
+const arrWithin = (limits: Limits) => (items: Iterable<Part>): HArray => within(new ArrayNode(values(items, "item")), limits)
+export const arr = arrWithin(DEFAULT_LIMITS)
 
 /**
  * A record, its fields in the order given: a `Map`, `[key, value]` pairs or
@@ -430,7 +435,7 @@ export const arr = (items: Iterable<Part>): HArray => within(new ArrayNode(value
  *   rec({ id: num("1"), name: str("Ada") })
  *   rec([["x-y", num("1")]])
  */
-export const rec = (fields: Iterable<readonly [string, Part]> | Readonly<Record<string, Part>>): HRecord => {
+const recWithin = (limits: Limits) => (fields: Iterable<readonly [string, Part]> | Readonly<Record<string, Part>>): HRecord => {
   if (typeof fields !== "object" || fields === null) return rejected("the fields of a record must be a Map, [key, value] pairs or an object", "cannot-encode")
   const entries = Symbol.iterator in fields ? (fields as Iterable<readonly [string, Part]>) : Object.entries(fields)
   const out = new Map<string, Value>()
@@ -442,8 +447,9 @@ export const rec = (fields: Iterable<readonly [string, Part]> | Readonly<Record<
     out.set(key, value)
     if (out.size === size) rejected(`duplicate key '${quoteText(key)}'`, "duplicate-key")
   }
-  return within(new RecordNode(out))
+  return within(new RecordNode(out), limits)
 }
+export const rec = recWithin(DEFAULT_LIMITS)
 
 /**
  * A variant: a tag (`[A-Z][A-Za-z0-9_]*`, spec §4) and its payload, none
@@ -454,14 +460,43 @@ export const rec = (fields: Iterable<readonly [string, Part]> | Readonly<Record<
  * checked before it is encoded, spec §11); a tag that isn't a string, or an argument that isn't a
  * value, is `cannot-encode`. Throws HausEncodeError.
  */
-export const variant = (tag: string, args: Iterable<Part> = NO_ARGS): HVariant => {
+const variantWithin = (limits: Limits) => (tag: string, args: Iterable<Part> = NO_ARGS): HVariant => {
   if (typeof tag !== "string") rejected(`a tag must be a string, not ${typeof tag}`, "cannot-encode")
   if (!TAG.test(tag)) rejected(`the tag '${quoteText(tag)}' is not [A-Z][A-Za-z0-9_]*`, "invalid-tag")
   const parts = args === NO_ARGS ? NO_ARGS : values(args, "argument")
-  return parts.length === 0 ? sealed(new VariantNode(tag, NO_ARGS)) : within(new VariantNode(tag, parts))
+  return parts.length === 0 ? sealed(new VariantNode(tag, NO_ARGS), limits) : within(new VariantNode(tag, parts), limits)
 }
+export const variant = variantWithin(DEFAULT_LIMITS)
 
 const isEncodeError = (e: unknown): e is HausEncodeError => e instanceof HausEncodeError
+
+/** The constructors of values built in code (spec §11), each giving a Result. */
+export interface ValueConstructors {
+  /** A number from a literal in any spelling (normalized), or a JS number or bigint by its text. */
+  readonly number: (literal: string | number | bigint) => Result<HNumber, HausEncodeError>
+  /** A string. */
+  readonly string: (s: string) => Result<HString, HausEncodeError>
+  /** A byte string, a copy of `data`. */
+  readonly bytes: (data: Uint8Array) => Result<HBytes, HausEncodeError>
+  /** An array. */
+  readonly array: (items: Iterable<Part>) => Result<HArray, HausEncodeError>
+  /** A record, from a Map, `[key, value]` pairs or a plain object. */
+  readonly record: (fields: Iterable<readonly [string, Part]> | Readonly<Record<string, Part>>) => Result<HRecord, HausEncodeError>
+  /** A variant: a tag and its arguments (one record for `Tag { … }`). */
+  readonly variant: (tag: string, args?: Iterable<Part>) => Result<HVariant, HausEncodeError>
+}
+
+const constructors = (limits: Limits): ValueConstructors => {
+  const [num, str, bytes, arr, rec, variant] = [numWithin(limits), strWithin(limits), bytesWithin(limits), arrWithin(limits), recWithin(limits), variantWithin(limits)]
+  return {
+    number: (literal) => attempt(() => num(literal), isEncodeError),
+    string: (s) => attempt(() => str(s), isEncodeError),
+    bytes: (data) => attempt(() => bytes(data), isEncodeError),
+    array: (items) => attempt(() => arr(items), isEncodeError),
+    record: (fields) => attempt(() => rec(fields), isEncodeError),
+    variant: (tag, args) => attempt(() => variant(tag, args), isEncodeError),
+  }
+}
 
 /**
  * The constructors of values built in code (spec §11), each giving a Result:
@@ -473,18 +508,15 @@ const isEncodeError = (e: unknown): e is HausEncodeError => e instanceof HausEnc
  *   Value.variant("lower")    // Failure: invalid-tag
  */
 export const Value = Object.freeze({
-  /** A number from a literal in any spelling (normalized), or a JS number or bigint by its text. */
-  number: (literal: string | number | bigint): Result<HNumber, HausEncodeError> => attempt(() => num(literal), isEncodeError),
-  /** A string. */
-  string: (s: string): Result<HString, HausEncodeError> => attempt(() => str(s), isEncodeError),
-  /** A byte string, a copy of `data`. */
-  bytes: (data: Uint8Array): Result<HBytes, HausEncodeError> => attempt(() => bytes(data), isEncodeError),
-  /** An array. */
-  array: (items: Iterable<Part>): Result<HArray, HausEncodeError> => attempt(() => arr(items), isEncodeError),
-  /** A record, from a Map, `[key, value]` pairs or a plain object. */
-  record: (fields: Iterable<readonly [string, Part]> | Readonly<Record<string, Part>>): Result<HRecord, HausEncodeError> => attempt(() => rec(fields), isEncodeError),
-  /** A variant: a tag and its arguments (one record for `Tag { … }`). */
-  variant: (tag: string, args?: Iterable<Part>): Result<HVariant, HausEncodeError> => attempt(() => variant(tag, args), isEncodeError),
+  ...constructors(DEFAULT_LIMITS),
+  /**
+   * The constructors with other limits than the default ones (spec §7.2), for values that readers with those limits
+   * accept. A part keeps the limits it was built with. A `maxDepth` above MAX_SUPPORTED_DEPTH is a RangeError.
+   *
+   *   const Large = Value.withLimits({ maxNumberLength: 5000 })
+   *   Large.number("1".repeat(2000))   // Success
+   */
+  withLimits: (limits: Partial<Limits>): ValueConstructors => Object.freeze(constructors(withDefaults(limits))),
   /** Whether `x` is a value built by these constructors or read by a reader. */
   is: isValue,
 })

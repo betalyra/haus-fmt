@@ -30,6 +30,26 @@ const ok = <A>(r: Result<A, HausError>): A => {
 }
 
 describe("readSources", () => {
+  it("a package.json that isn't UTF-8 gives no version, like one that isn't JSON (packages.md §4)", async () => {
+    const files = { "ids/package.haus": `{ name: "@acme/ids", version: "1.0.0" }`, "ids/schema.haus": "type Id = Int" }
+    for (const [json, fails] of [["{", false], [new Uint8Array([0x7b, 0xff, 0x7d]), false], [`{ "version": "2.0.0" }`, true]] as const) {
+      const root = tree(files)
+      writeFileSync(join(root, "ids/package.json"), json)
+      const read = await readPackage(join(root, "ids"))
+      expect(read._tag === "Failure" ? read.failure.code : undefined).toBe(fails ? "package-version" : undefined)
+      expect(ok(await readPackages(root)).packages).toHaveLength(fails ? 0 : 1)
+    }
+  })
+
+  it("a message shows at most 256 characters of a path (spec §9.2)", () => {
+    const names = Array.from({ length: 40 }, () => "directory").join("/")
+    const sources = ok(Sources.readSync("/a.schema.haus", Files.fromMap({ "a.schema.haus": `import ./${names}/x (X)\ntype Root = X` }), {}))
+    const compiled = Schema.compile(sources)
+    const message = compiled._tag === "Failure" ? compiled.failure.message : ""
+    expect(message).toContain(`${`${names}/x`.slice(0, 255)}…`)
+    expect(message).not.toContain(names)
+  })
+
   it("reads the entry file and its relative imports, each once, as plain data", async () => {
     const root = tree({
       "app/order.schema.haus": "import ./common (Address)\nimport ./more (Note)\ntype Root = { to: Address, note: Note }",

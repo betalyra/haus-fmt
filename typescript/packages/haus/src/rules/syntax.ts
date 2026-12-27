@@ -33,7 +33,7 @@ export type PatAst = (
   | { readonly k: "seq" | "alt"; readonly items: readonly PatAst[] }
   | { readonly k: "opt"; readonly p: PatAst }
   /** `star`: written `p*` (one node more than `p`), not `p*0..` (rules.md §7.3). */
-  | { readonly k: "rep"; readonly p: PatAst; readonly min: number; readonly max: number | undefined; readonly star?: true }
+  | { readonly k: "rep"; readonly p: PatAst; readonly min: number; readonly max: number | undefined; readonly star?: true; readonly reversed?: true }
   | { readonly k: "cap"; readonly name: string; readonly p: PatAst; readonly range: readonly [Expr, Expr] | undefined }
 ) & { readonly group?: true }
 
@@ -276,8 +276,9 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     if (t.end - t.at > MAX_NUMBER) fail("number-too-long", `a number of more than ${MAX_NUMBER} characters`, t.at)
     return take().v
   }
-  /** A count of a pattern. */
-  const nat = (): number => (peek().t === "num" && peek().v.includes(".") ? syntax("a count takes no fraction") : Number(number()))
+  const nat = (): bigint => (peek().t === "num" && peek().v.includes(".") ? syntax("a count takes no fraction") : BigInt(number()))
+  /** A count of a pattern as a number. One beyond 2^53 is as good as 2^53 − 1: either costs more than any schema may (`sizeOf`). */
+  const count = (n: bigint): number => Math.min(Number(n), Number.MAX_SAFE_INTEGER)
   /** The next token follows the last one without a blank. */
   const touching = () => lastEnd === peek().at
   /** One level of nesting: groups, captures, parentheses, call arguments, `not`, unary `-`, `if` (rules.md §7.6). */
@@ -310,9 +311,11 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     take()
     if (peek().t !== "num" || !touching()) return { k: "rep", p, min: 0, max: undefined, star: true }
     const min = nat()
-    if (!is("..") || !touching()) return { k: "rep", p, min, max: min }
+    if (!is("..") || !touching()) return { k: "rep", p, min: count(min), max: count(min) }
     take()
-    return { k: "rep", p, min, max: peek().t === "num" && touching() ? nat() : undefined }
+    if (peek().t !== "num" || !touching()) return { k: "rep", p, min: count(min), max: undefined }
+    const max = nat()
+    return { k: "rep", p, min: count(min), max: count(max), ...(max < min ? { reversed: true } : {}) }
   }
   /** `"a".."f"`, written without blanks, after its first string. */
   const range = (lo: string): { readonly k: "range"; readonly lo: string; readonly hi: string } => {

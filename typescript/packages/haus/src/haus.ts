@@ -31,7 +31,7 @@ import { parseStream as parseStreamThrowing, type ChunkSource, type StreamOption
 import type { Value } from "./value.js"
 
 export { pipe, Result, type Failure, type Success } from "./result.js"
-export { isValue, Value, type HArray, type HBytes, type HNumber, type HRecord, type HString, type HVariant, type Located, type Part } from "./value.js"
+export { isValue, Value, type HArray, type HBytes, type HNumber, type HRecord, type HString, type HVariant, type Located, type Part, type ValueConstructors } from "./value.js"
 export {
   ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausPackageError, HausRuleRejectedError, HausSyntaxError, isErrorCode, isHausError,
   type ErrorCategory, type ErrorCode, type ErrorJson, type HausError, type Path,

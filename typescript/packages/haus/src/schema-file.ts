@@ -42,7 +42,7 @@
  *
  * Errors are HausSchemaFileError, with the position in the schema file.
  */
-import { overBytes, quoteNames, quoteText, unpairedSurrogate } from "./chars.js"
+import { overBytes, quoteNames, quoteText, SHOWN_PATH, unpairedSurrogate } from "./chars.js"
 import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, locator, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
 import { LoadCost } from "./load-cost.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
@@ -681,8 +681,7 @@ const namesIn = (n: Node): readonly { readonly name: string; readonly pos: numbe
  * HausSchemaFileError when the file can't be parsed.
  */
 export function withoutAttributes(text: string): string {
-  const parser = new SchemaParser(text, failIn(text))
-  parser.parseFile()
+  const { parser } = parseText(text, failIn(text))
   let out = ""
   let from = 0
   for (const a of parser.attributes) {
@@ -708,7 +707,7 @@ export interface SchemaOutline {
 
 /** Parse a schema file without resolving it. Throws HausSchemaFileError when the file can't be parsed. */
 export function schemaOutline(text: string): SchemaOutline {
-  const { imports, types } = new SchemaParser(text, failIn(text)).parseFile()
+  const { imports, types } = parseText(text, failIn(text)).parsed
   return {
     imports,
     types: types.map((t) => ({ name: t.name, start: t.docStart })),
@@ -1025,9 +1024,6 @@ function loadFiles(text: string, options: ParseSchemaOptions): readonly Unit[] {
   run(load(text, options.key, options.id ?? TEXT_SCHEMA_ID, failIn(text), { root: true }))
   return loaded
 }
-
-/** The characters of a path that a message shows (spec §9.2). */
-const SHOWN_PATH = 256
 
 // ── the whole schema ─────────────────────────────────────────
 
