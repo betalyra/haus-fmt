@@ -403,13 +403,13 @@ priv fn decode_ty(
                     for f in fs {
                         ctx.count_steps(path.view_of(), f.key.len())
                         path.push(.Key(f.key.clone()))
-                        if find_record_field(rec, f.key, next) is .Some(fi) {
+                        if find_record_field(schema, rec, f.key, next) is .Some(fi) {
                             next = fi + 1
                             let cf = rec.fields[fi]
                             if !cf.optional {
                                 req_seen += 1
                             }
-                            if cf.deprecated.is_some() {
+                            if cf.deprecated {
                                 ctx.report_hint("deprecated", path.view_of())
                             }
                             match decode_ty(mut ctx, schema, rules, cf.ty, f.value, mut path) {
@@ -435,8 +435,8 @@ priv fn decode_ty(
                             let _ = present.insert(f.key.clone())
                         }
                         for cf in rec.fields {
-                            if !cf.optional && !present.contains(cf.key) {
-                                ctx.report_error("missing-field", path.view_of(), "the record has no field ${quote_text(cf.key)}", .None)
+                            if !cf.optional && !present.contains(schema.names[cf.key_id]) {
+                                ctx.report_error("missing-field", path.view_of(), "the record has no field ${quote_text(schema.names[cf.key_id])}", .None)
                                 if ctx.stopped || (ctx.hiding && ctx.hidden_failed) {
                                     return .None
                                 }
@@ -451,7 +451,7 @@ priv fn decode_ty(
                         ctx.report_error("type-mismatch", path.view_of(), "expected a variant, found ${found}", .None)
                         return .None
                     }
-                    let .Some(ci) = find_variant_case(var, tag) else {
+                    let .Some(ci) = find_variant_case(schema, var, tag) else {
                         if var.closed {
                             let msg = if ty.secret_inside {
                                 "the tag of the variant isn't one of its type's (it isn't shown)"
@@ -466,8 +466,8 @@ priv fn decode_ty(
                         }
                         return .Some(.Unknown { tag: tag.clone(), args: args.clone() })
                     }
-                    let cs = var.cases[ci]
-                    if cs.deprecated.is_some() {
+                    let cs = schema.cases[var.cases[ci]]
+                    if cs.deprecated {
                         ctx.report_hint("deprecated", path.view_of())
                     }
                     match cs.payload {
@@ -671,6 +671,24 @@ priv fn decode_builtin(
     }
 }
 
+/// Decode a value with the type `def_idx`, or an item of the stream it is,
+/// from `path` on: a type's own rule is checked too.
+priv fn decode_def(
+    mut ctx: DecodeCtx,
+    schema: CompiledSchema,
+    rules: Map<u64, CompiledRule>,
+    iid: u64,
+    is_stream: bool,
+    v: Value,
+    mut path: Vec<PathStep>,
+) -> Option<Decoded> {
+    if is_stream {
+        decode_ty(mut ctx, schema, rules, schema.insts[iid].body, v, mut path)
+    } else {
+        decode_named(mut ctx, schema, rules, iid, v, mut path)
+    }
+}
+
 /// Decode a single `Value` against definition `def_idx` in `schema` (spec §15).
 pub fn decode_value_with(
     schema: CompiledSchema,
@@ -700,12 +718,7 @@ pub fn decode_value_with(
         }
     }
     let path: Vec<PathStep> = []
-    let decoded = if def.is_stream {
-        decode_ty(mut ctx, schema, rules, schema.insts[iid].body, v, mut path)
-    } else {
-        decode_named(mut ctx, schema, rules, iid, v, mut path)
-    }
-    match decoded {
+    match decode_def(mut ctx, schema, rules, iid, def.is_stream, v, mut path) {
         .Some(d) => move d
         .None => fail first_decode_error(ctx)
     }
@@ -1002,13 +1015,13 @@ priv fn shown_at(schema: CompiledSchema, tid: u64, x: Decoded, path: [PathStep],
                 }
             }
             (.Record(rec), .Map(fs) | .Rec(fs), .Key(k)) => {
-                if find_record_field(rec, k, 0) is .Some(fi) && decoded_field(fs.view_of(), k) is .Some(i) {
+                if find_record_field(schema, rec, k, 0) is .Some(fi) && decoded_field(fs.view_of(), k) is .Some(i) {
                     return shown_at(schema, rec.fields[fi].ty, fs[i].value, path, n + 1)
                 }
             }
             (.Variant(var), .Case { tag, args, .. }, step) => {
-                if find_variant_case(var, tag) is .Some(ci) {
-                    match (var.cases[ci].payload, step) {
+                if find_variant_case(schema, var, tag) is .Some(ci) {
+                    match (schema.cases[var.cases[ci]].payload, step) {
                         (.Fields(rec_tid), .Key(_)) if args.len() == 1 => return shown_at(schema, rec_tid, args[0], path, n)
                         (.Args(tids), .Idx(i)) if i < tids.len() => return shown_at(schema, tids[i], args[i], path, n + 1)
                         _ => ()
@@ -1158,16 +1171,23 @@ pub fn secret_paths(x: Decoded) -> Vec<str> {
 
 // ── Document & Stream checking / decoding (spec §6, §14, §15) ──
 
-priv fn item_tid_of_def(schema: CompiledSchema, def_idx: u64) -> Result<u64, DecodeError> {
+priv fn inst_of_def(schema: CompiledSchema, def_idx: u64) -> Result<u64, DecodeError> {
     let def = schema.defs[def_idx]
     match def.own_inst {
-        .Some(iid) => .Ok(schema.insts[iid].body)
+        .Some(iid) => .Ok(iid)
         .None => .Err(DecodeError {
             code: "wrong-arity"
             path: "$"
             message: "${quote_text(def.name)} has parameters: only a type without parameters describes a value"
             detail: .None
         })
+    }
+}
+
+priv fn item_tid_of_def(schema: CompiledSchema, def_idx: u64) -> Result<u64, DecodeError> {
+    match inst_of_def(schema, def_idx) {
+        .Ok(iid) => .Ok(schema.insts[iid].body)
+        .Err(e) => .Err(e.clone())
     }
 }
 
@@ -1187,8 +1207,8 @@ pub fn decode_stream_chunks(
     opts: CheckOptions,
     lim: Limits,
 ) -> (Vec<Decoded>, Vec<CheckIssue>) {
-    let tid = match item_tid_of_def(schema, def_idx) {
-        .Ok(t) => t
+    let iid = match inst_of_def(schema, def_idx) {
+        .Ok(i) => i
         .Err(e) => return ([], [.Err(move e)])
     }
     let ctx = DecodeCtx.new(opts.first, opts.hints, true, opts.cut)
@@ -1217,7 +1237,7 @@ pub fn decode_stream_chunks(
             let path: Vec<PathStep> = [.Idx(item_idx)]
             if depth > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)
-            } else if decode_ty(mut ctx, schema, schema.rules, tid, v, mut path) is .Some(d) {
+            } else if decode_def(mut ctx, schema, schema.rules, iid, schema.defs[def_idx].is_stream, v, mut path) is .Some(d) {
                 decoded_out.push(move d)
             }
             item_idx += 1
@@ -1238,7 +1258,7 @@ pub fn decode_stream_chunks(
             let path: Vec<PathStep> = [.Idx(item_idx)]
             if depth > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)
-            } else if decode_ty(mut ctx, schema, schema.rules, tid, v, mut path) is .Some(d) {
+            } else if decode_def(mut ctx, schema, schema.rules, iid, schema.defs[def_idx].is_stream, v, mut path) is .Some(d) {
                 decoded_out.push(move d)
             }
             item_idx += 1
@@ -1273,8 +1293,8 @@ pub fn check_data_text(
         let (_, issues) = decode_stream_chunks(schema, def_idx, chunks.view_of(), opts, lim)
         return move issues
     }
-    let tid = match item_tid_of_def(schema, def_idx) {
-        .Ok(t) => t
+    let iid = match inst_of_def(schema, def_idx) {
+        .Ok(i) => i
         .Err(e) => return [.Err(move e)]
     }
     match try parse_all_bytes_with(data, lim) {
@@ -1290,7 +1310,7 @@ pub fn check_data_text(
             if depth > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)
             } else {
-                let _ = decode_ty(mut ctx, schema, schema.rules, tid, v, mut path)
+                let _ = decode_def(mut ctx, schema, schema.rules, iid, schema.defs[def_idx].is_stream, v, mut path)
             }
             if ctx.hints > MAX_CHECK_HINTS {
                 ctx.issues.push(.Stopped("${ctx.hints - MAX_CHECK_HINTS} more hints not shown"))

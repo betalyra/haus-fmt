@@ -699,38 +699,31 @@ priv fn write_comments(mut p: PrettyState, ind: u64, mut lines: BodyLines, tr: [
     blank
 }
 
-/// Whether a blank line stands before the first comment around a field's colon.
-priv fn starts_blank(f: CstField) -> bool {
-    let run: u64 = 0
+/// Write the comments around a field's colon on lines of their own, above the
+/// field, `blank`: whether a blank line stands above it. Whether there were any.
+priv fn write_moved_comments(mut p: PrettyState, ind: u64, mut lines: BodyLines, f: CstField, blank: bool) -> bool fails { Error } {
+    let any = false
+    let apart = blank
     for tr in [f.before_colon.view_of(), f.after_colon.view_of()] {
+        let run: u64 = 0
         for t in tr {
             match t {
                 .Nl => {
                     run += 1
                     if run >= 2 {
-                        return true
+                        apart = true
                     }
                 }
                 .Comma => run = 0
-                .Comment(_) => return false
-            }
-        }
-    }
-    false
-}
-
-/// Write the comments around a field's colon on lines of their own, above the
-/// field. Whether there were any.
-priv fn write_moved_comments(mut p: PrettyState, ind: u64, mut lines: BodyLines, f: CstField, blank: bool) -> bool fails { Error } {
-    let any = false
-    for tr in [f.before_colon.view_of(), f.after_colon.view_of()] {
-        for t in tr {
-            if t is .Comment(c) {
-                start_line(mut p, ind, mut lines, !any && (blank || starts_blank(f)))?
-                any = true
-                p.o.buf.push_str(c)
-                p.o.buf.push_byte('\n')
-                p.o.sync()?
+                .Comment(c) => {
+                    start_line(mut p, ind, mut lines, apart)?
+                    p.o.buf.push_str(c)
+                    p.o.buf.push_byte('\n')
+                    p.o.sync()?
+                    any = true
+                    apart = false
+                    run = 0
+                }
             }
         }
     }
