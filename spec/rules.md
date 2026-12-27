@@ -753,9 +753,10 @@ of core §7 (and does not grow with later minor versions, core §10), which no
 string, byte string, array or map within it exceeds. If a
 binding decodes with a higher configured text limit and a rule evaluates
 `len(x)` on something longer than 16,777,216, it MUST evaluate
-the expression with exact arithmetic that cannot overflow (such as
-arbitrary-precision or checked wider integers), and MUST NOT wrap, trap, or
-reject the value for its length.
+the expression with exact arithmetic of any size, and MUST NOT wrap, trap, or
+reject the value for its length. No fixed width is enough: the interval of
+`len(s) div 16777217` is `0..0`, so a rule that multiplies it by 2⁶³ − 1 again
+and again loads, and on a longer text its value has thousands of bits.
 An `Int64` binder name spans all 64 bits, so `g + 1`, `g - 1` and `-g` are
 `rule-invalid`; it can be compared, and `g div k`, `g mod k` and `g * 1`
 load.
@@ -1487,6 +1488,11 @@ Captures don't add work for each character: the tags of an edge are fixed
 the text counted in characters, to a list that paths share. The text and the
 length of each capture are read off the one accepted path at the end, one
 operation for each.
+<!-- rule: rules.check.captures-memory -->
+A matcher MUST NOT keep the entries of paths that have ended: beside the text
+and the tables above, what it holds is bounded by the pattern, or by a small
+constant for each character of the text, not by the number of live positions
+times the characters.
 
 <!-- rule: rules.check.decimal-comparison -->
 Comparing two `Decimal` or `Int` values, or one with a literal (§6.6), MUST
@@ -1615,6 +1621,11 @@ official package's examples. A binding's runtime compile reads them and
 checks them against the type's shape (§4.4), and doesn't run them: an
 interpreter's bug would otherwise stop every program that loads the package,
 instead of failing a test.
+
+<!-- rule: rules.tools.examples-capped -->
+Examples cost nothing against the load budget (§7.2), so a schema can hold a
+great many. A tool that runs them stops after 200 `rule-example` errors of a
+schema, as a check does (core §14), and SHOULD then say that it stopped.
 
 ## 11. Versions of a rule
 

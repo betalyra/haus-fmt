@@ -117,7 +117,8 @@ in a comment how they are built.
 | `values.batch` | 21 | 21 / 0 | 211 | whole values (`=` lines, Appendix A "Whole values"): nested binders, a recursive type, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
 | `clean-rooms.batch` | 44 | 20 / 24 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
 | `limits-extra.batch` | 9 | 5 / 4 | 5 | deep binders, 4097 runs, 33 parameters, hundreds of `is`, Decimals of extreme exponents |
-| **Total** | **853** | **398 / 455** | **1599** (496 `=`) | |
+| `boundaries.batch` | 45 | 38 / 7 | 108 | the edges of an implementation's fast path (§6.5, §7.2, §7.4, §9.6): numbers around 2^53, 2^62 and 2^63 as defaults, range ends and results, long texts of the schema on short values, a clause without operations beside a dear tag clause, twenty captures open at once |
+| **Total** | **898** | **436 / 462** | **1707** (511 `=`) | |
 
 ## Where the expected output comes from
 
