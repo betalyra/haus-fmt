@@ -193,7 +193,7 @@ value by value.
 | `files[].ok` | the file has no errors |
 | `files[].error` | why the file couldn't be read (then the exit code is 2) |
 | `files[].diagnostics[]` | the error form of spec §17, with `severity` first |
-| `files[].stopped` | `true` when the check stopped after 200 errors: the file may have more; absent otherwise |
+| `files[].stopped` | `true` when the check stopped after 200 errors, or after 200 wrong examples of a schema's rules: the file may have more; absent otherwise |
 | `files[].hintsNotShown` | how many hints past the first 200 aren't listed; absent when none |
 | `files[].warningsNotShown` | the same for warnings about a schema file |
 | `severity` | `"error"` (fails the check), `"warning"` (schema files) or `"hint"` (data files) |

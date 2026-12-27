@@ -326,6 +326,34 @@ Case {
   expect: Ok { packages: ["@acme/orders@1.0.0"], ids: [Id("Order", "@acme/orders@1#Order")] },
 },
 
+Case {
+  name: "entry-package-and-two-folder-copies",
+  about: "two copies in folders of packages that differ are compared before anything else: duplicate-package, also when the entry file's package has their name and replaces them",
+  files: [
+    Package("vendor/orders", "@acme/orders", "1.0.0", "type Order = { id: Int }"),
+    Package("schemas/orders", "@acme/orders", "1.1.0", "type Order = { id: Int, note: String }"),
+    Package("more/orders", "@acme/orders", "1.2.0", "type Order = { id: Int, text: String }"),
+  ],
+  root: "vendor/orders/schema.haus",
+  ecosystem: "core",
+  mode: Explicit { folders: ["schemas", "more"] },
+  expect: Err { code: "duplicate-package" },
+},
+
+Case {
+  name: "explicit-same-name-before-other-errors",
+  about: "the packages given are compared when the compile starts: a clash comes before an import that isn't found",
+  files: [
+    File("app/app.schema.haus", "import @acme/nowhere (Thing)\ntype Root = { thing: Thing }"),
+    Package("a/common", "@acme/common", "1.0.0", "type Address = { city: String }"),
+    Package("b/common", "@acme/common", "1.1.0", "type Address = { city: String }"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["a/common", "b/common"] },
+  expect: Err { code: "duplicate-package" },
+},
+
 // ── what a package may reach (§9.2) ─────────────────────────────────────────
 
 Case {
