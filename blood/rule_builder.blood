@@ -23,8 +23,8 @@ pub struct ProgValue {
 
 pub struct ProgBuilder {
     pub values: Vec<ProgValue>
-    pub operations: Map<str, u64>
-    pub calls: Map<str, u64>
+    pub operations: std.BTreeMap<str, u64>
+    pub calls: std.BTreeMap<str, u64>
     pub paid: bool
     pub later_err: Option<(str, SrcPos)>
 }
@@ -32,8 +32,8 @@ pub struct ProgBuilder {
 pub fn ProgBuilder.new() -> ProgBuilder {
     ProgBuilder {
         values: []
-        operations: Map.new()
-        calls: Map.new()
+        operations: std.BTreeMap.new()
+        calls: std.BTreeMap.new()
         paid: false
         later_err: .None
     }
@@ -83,7 +83,7 @@ pub fn ProgBuilder.add_captured(mut b: ProgBuilder, owner: i64, lo: i64, hi: i64
 
 pub fn ProgBuilder.of_literal(mut b: ProgBuilder, lits: LiteralTable, lit_id: u64) -> u64 {
     let key = "L:${lit_id}"
-    if b.operations.lookup(key) is .Some(id) {
+    if b.operations.get_cloned(key) is .Some(id) {
         return id
     }
     let id = b.values.len()
@@ -298,7 +298,7 @@ pub fn ProgBuilder.add_op(
         .Some(fs) => "O:${op_tag_num(op)}:${ax}:${fs.number}"
         .None => key_of_ints("O:${op_tag_num(op)}", xs.view_of())
     }
-    if b.operations.lookup(key) is .Some(id) {
+    if b.operations.get_cloned(key) is .Some(id) {
         return id
     }
     let compared = for vid in xs {
@@ -368,6 +368,9 @@ pub fn compile_flat(
     f: FlatExpr,
     var_ids: [u64],
 ) -> u64 fails { Error } {
+    if !f.nodes.is_empty() {
+        cost.step(f.nodes[0].pos.line, f.nodes[0].pos.col, f.size)?
+    }
     let stack: Vec<CallFrame> = [CallFrame {
         code: f.clone()
         results: Vec.filled<u64>(f.nodes.len(), 0)
@@ -456,13 +459,14 @@ pub fn compile_flat(
                         given.push(rv)
                     }
                     let key = key_of_ints("C:${fns[fn_idx].number}", given.view_of())
-                    if b.calls.lookup(key) is .Some(cached) {
+                    if b.calls.get_cloned(key) is .Some(cached) {
                         stack[top].results[idx] = cached
                         stack[top].at = idx + 1
                     } else {
                         if !b.paid {
                             cost.pay(pos.line, pos.col, fns[fn_idx].body.size, 0)?
                         }
+                        cost.step(pos.line, pos.col, fns[fn_idx].body.size)?
                         let body = fns[fn_idx].body.clone()
                         let nlen = body.nodes.len()
                         stack.push(CallFrame {

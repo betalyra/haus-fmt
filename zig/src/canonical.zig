@@ -103,7 +103,7 @@ pub const Checker = struct {
     }
 
     pub fn add(c: *Checker, n: u64) Error!void {
-        c.length += n;
+        c.length +|= n;
         if (c.length > c.max) return c.tooLong();
     }
 

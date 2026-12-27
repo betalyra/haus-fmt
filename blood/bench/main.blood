@@ -194,7 +194,7 @@ priv fn bench_source(
     let json_changed: u64 = 0
     let haus_bytes: u64 = 0
     for d in docs {
-        let di = schema.entry_defs.lookup(d.root) ?? 0
+        let di = schema.find(d.root) ?? 0
         defs.push(di)
         let v = haus.parse(d.haus_text)?
         let dec = haus.decode_value_with(schema, schema.rules, di, v, lim, true)?

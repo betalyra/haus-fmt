@@ -1,5 +1,27 @@
 namespace haus
 
+/// What a `Secret` holds. It shows as `<redacted>` wherever it is printed or
+/// logged; only `SecretValue.reveal` gives the value (spec §15, "Secrets").
+pub struct SecretValue {
+    priv inner: Box<Decoded>
+}
+
+pub fn SecretValue.new(move inner: Decoded) -> SecretValue {
+    SecretValue { inner: Box.new(move inner) }
+}
+
+/// The value itself: don't print it.
+pub fn SecretValue.reveal(x: SecretValue) -> view Decoded {
+    x.inner.view()
+}
+
+impl std.Show for SecretValue {
+    fn show(x: SecretValue, mut s: str) {
+        let _ = x
+        s.push("<redacted>")
+    }
+}
+
 pub struct DecodedField {
     pub key: str
     pub value: Decoded
@@ -18,14 +40,14 @@ pub enum Decoded {
     Case { tag: str, args: Vec<Decoded>, record_case: bool }
     Unknown { tag: str, args: Vec<Value> }
     Any(Value)
-    Secret(Box<Decoded>)
+    Secret(SecretValue)
     Time { tag: str, text: str }
     Hosted { type_id: str, inner: Box<Decoded> }
 }
 
 pub fn Decoded.reveal_secret(d: Decoded) -> Option<Decoded> {
     match d {
-        .Secret(inner) => .Some(inner.get())
+        .Secret(inner) => .Some(inner.inner.get())
         _ => .None
     }
 }

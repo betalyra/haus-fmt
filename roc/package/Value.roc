@@ -357,6 +357,34 @@ Value :: [
 	unlimited : Limits
 	unlimited = { max_depth: max_supported_depth, max_number_length: U64.highest, max_exponent: U64.highest, max_text_length: U64.highest }
 
+	## `Ok({})` if the numbers of `v`, which may have been built with larger
+	## limits, are within the number limits of `limits`.
+	numbers_within : Value, Limits -> Try({}, ValueError)
+	numbers_within = |v, limits| {
+		# A list of what is left rather than recursion, for any depth.
+		var $left = [v]
+		while !$left.is_empty() {
+			x = $left.last() ?? v
+			$left = $left.drop_last(1)
+			match x {
+				Num(n) => {
+					_ = num_with(n, { ..limits, max_text_length: U64.highest })?
+				}
+				Arr(items, _) => {
+					$left = $left.concat(items)
+				}
+				Rec(fields, _) => {
+					$left = $left.concat(fields.map(|(_, y)| y))
+				}
+				Tag(_, args, _) => {
+					$left = $left.concat(args)
+				}
+				_ => {}
+			}
+		}
+		Ok({})
+	}
+
 	## `Ok({})` if `v` nests at most `levels` deep, as `depth` counts them;
 	## otherwise `nesting-too-deep` at the first container too deep
 	## (`[0].items[2]`).

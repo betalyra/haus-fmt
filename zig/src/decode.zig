@@ -846,6 +846,7 @@ fn CtxOf(comptime all_mode: bool) type {
             const keep = c.keep;
             defer c.keep = keep;
             c.keep = true;
+            c.unmeter(val);
             return c.finishDef(def, try @call(.never_inline, Self.decode, .{ c, def.end.body, val, path }), path);
         }
 
@@ -970,14 +971,27 @@ fn CtxOf(comptime all_mode: bool) type {
 
         /// Counts a value, and the bytes of its own characters.
         inline fn meter(c: *Self, val: Value) void {
-            const read = switch (val) {
+            const read = ownBytes(val);
+            c.steps += 1 + read;
+            c.allowed += 101 + 65 * read;
+        }
+
+        /// Takes back the count of a value that `decode` is called for a
+        /// second time, with what its named type or its `Secret` stands
+        /// around: it is one value, read once.
+        inline fn unmeter(c: *Self, val: Value) void {
+            const read = ownBytes(val);
+            c.steps -= 1 + read;
+            c.allowed -= 101 + 65 * read;
+        }
+
+        inline fn ownBytes(val: Value) u64 {
+            return switch (val) {
                 .number, .string => |s| s.len,
                 .bytes => |b| 2 * b.len,
                 .variant => |x| x.tag.len,
                 .array, .record => 0,
             };
-            c.steps += 1 + read;
-            c.allowed += 101 + 65 * @as(u64, read);
         }
 
         fn decode(c: *Self, t0: *const Type, val: Value, path: *const Path) Error!Decoded {
@@ -1053,6 +1067,8 @@ fn CtxOf(comptime all_mode: bool) type {
                     // Inside, the first error ends the check (nothing is
                     // collected): it is one `invalid-secret` at the secret.
                     c.secret_depth += 1;
+                    c.unmeter(val);
+                    c.steps += 1; // for the `Secret` (spec §15, "The cost of decoding")
                     const inner = c.decode(arg, val, path) catch |err| {
                         c.secret_depth -= 1;
                         return switch (err) {
@@ -1309,6 +1325,8 @@ pub fn timeRule(gpa: Allocator, t: *const schema_mod.TimeType, text: []const u8,
 /// The clause of a case on its arguments: those it reads, reached through
 /// its nested binders once each (rules.md §7.4).
 noinline fn caseVerdict(gpa: Allocator, rule: *const rulelang.TypeRule, case: *const rulelang.eval.CaseRule, args: []const Decoded, steps: *u64) Allocator.Error!rulelang.Verdict {
+    // Worked out when the schema was loaded: no operation (§7.4).
+    if (case.fixed) |v0| return v0;
     var lists: rulelang.eval.Room([]const Decoded) = undefined;
     const reached = try lists.take(gpa, case.nested.len + 1);
     defer lists.free(gpa);
@@ -1584,25 +1602,27 @@ fn valueAt(w: *Values, d: Decoded, path: *const Path, mode: SecretMode, depth: u
 /// Refuses the first secret of `d`, a value of the type `t` where that is
 /// known: what is held in a `Secret`, and whatever stands where the type has
 /// one (spec §15, "Encoding a secret"). It is at the outermost `Secret`: a
-/// path into it could show a key of it.
-fn refuseSecrets(arena: Allocator, t: ?*const Type, d: Decoded, diag: ?*Diagnostic, path: *const Path) Error!void {
-    if (d == .secret or (t != null and t.?.isSecret())) return refuseSecret(arena, diag, path, .refuse_encode);
+/// path into it could show a key of it. `w` bounds the walk as it bounds the
+/// one that writes: the result may contain itself, behind what was wrong.
+fn refuseSecrets(w: *Values, t: ?*const Type, d: Decoded, path: *const Path, depth: u32) Error!void {
+    if (d == .secret or (t != null and t.?.isSecret())) return refuseSecret(w.arena, w.diag, path, .refuse_encode);
+    try w.enter(depth);
     switch (d) {
         .array => |items| for (items, 0..) |x, i| {
-            try refuseSecrets(arena, partType(t, .item), x, diag, &path.index(i));
+            try refuseSecrets(w, partType(t, .item), x, &path.index(i), depth + 1);
         },
         .map, .record => |entries| for (entries) |e| {
-            try refuseSecrets(arena, partType(t, .{ .key = e.key }), e.value, diag, &path.key(e.key));
+            try refuseSecrets(w, partType(t, .{ .key = e.key }), e.value, &path.key(e.key), depth + 1);
         },
         .variant => |x| for (x.args, 0..) |y, i| {
             const at = path.index(i);
             // A record payload is at the variant's place (§15).
             const same = x.args.len == 1 and y == .record;
-            try refuseSecrets(arena, partType(t, .{ .argument = .{ .tag = x.tag, .index = i } }), y, diag, if (same) path else &at);
+            try refuseSecrets(w, partType(t, .{ .argument = .{ .tag = x.tag, .index = i } }), y, if (same) path else &at, depth + 1);
         },
         .host => |h| {
-            const x = encodeHost(arena, h, null, path, .inside) catch |e| return if (e == error.OutOfMemory) e;
-            try refuseSecrets(arena, t, x, diag, path);
+            const x = encodeHost(w.arena, h, null, path, .inside) catch |e| return if (e == error.OutOfMemory) e;
+            try refuseSecrets(w, t, x, path, depth + 1);
         },
         else => {},
     }
@@ -1620,7 +1640,10 @@ fn valueToWrite(arena: Allocator, t: *const Type, d: Decoded, options: EncodeOpt
         // that is too large may have no end, and its error shows nothing of it.
         if (options.diagnostic) |dg| if (e == error.Haus and !options.reveal_secrets) switch (dg.code) {
             .@"text-too-long", .@"nesting-too-deep" => {},
-            else => try refuseSecrets(arena, t, d, dg, path),
+            else => {
+                var w: Values = .{ .arena = arena, .diag = dg, .left = options.limits.max_text_length, .limits = options.limits, .root = path };
+                try refuseSecrets(&w, t, d, path, 0);
+            },
         };
         return e;
     };
@@ -2466,4 +2489,49 @@ test "a field that a closed record doesn't list is not written, as it is not rea
     try t.expectError(error.Haus, encodeText(a, s.get("Log").?, .{ .array = &.{extra} }, .{ .diagnostic = &diag }));
     try t.expectEqual(Code.@"unknown-field", diag.code);
     try t.expectEqualStrings("$[0].extra", diag.path());
+}
+
+test "the search for a secret in what can't be written ends" {
+    var d: Diagnostic = .{};
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const limits: v.Limits = .{ .max_text_length = 100_000 };
+    // An array that holds itself.
+    var itself: [1]Decoded = undefined;
+    itself[0] = .{ .array = &itself };
+    var w: Values = .{ .arena = state.allocator(), .diag = &d, .left = limits.max_text_length, .limits = limits };
+    try std.testing.expectError(error.Haus, refuseSecrets(&w, null, itself[0], &Path.root, 0));
+    try std.testing.expectEqual(Code.@"nesting-too-deep", d.code);
+    // 60 levels, each with the one below it twice.
+    var levels: [60][2]Decoded = undefined;
+    var x: Decoded = .{ .int = "1" };
+    for (&levels) |*pair| {
+        pair.* = .{ x, x };
+        x = .{ .array = pair };
+    }
+    w = .{ .arena = state.allocator(), .diag = &d, .left = limits.max_text_length, .limits = limits };
+    try std.testing.expectError(error.Haus, refuseSecrets(&w, null, x, &Path.root, 0));
+    try std.testing.expectEqual(Code.@"text-too-long", d.code);
+}
+
+test "a value in secrets and named types is counted once" {
+    const gpa = std.testing.allocator;
+    const s = try schema_mod.load(gpa,
+        \\type S = Secret (Secret (Secret (Secret T)))
+        \\type T = closed < T String >
+        \\  by "x"
+        \\  where T(s): s is lower*
+        \\  ok T("a")
+        \\  bad T("1")
+        \\
+    , .{});
+    defer s.deinit();
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    const text: [100]u8 = @splat('a');
+    var c: Ctx = .{ .arena = state.allocator(), .diag = null, .hints = null };
+    _ = try c.decode(&s.get("S").?.node, .{ .variant = .{ .tag = "T", .args = &.{.{ .string = &text }} } }, &Path.root);
+    // Two values and 101 characters; 4 more steps for the secrets, and the rule's.
+    try std.testing.expectEqual(1024 + 2 * 101 + 65 * 101, c.allowed);
+    try std.testing.expect(c.steps >= 2 + 4 + 101 and c.steps <= c.allowed - 1024);
 }

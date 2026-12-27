@@ -9,7 +9,11 @@ pub struct PackageLimits {
     pub schema_file: u64 = 1048576
     pub folder_entries: u64 = 4096
     pub schema_files: u64 = 256
+    /// The bytes of all the schema files, manifests and package.json files of a
+    /// build together, read or given.
     pub texts: u64 = 16777216
+    /// The entries of all the directories a build looks names up in, folders of
+    /// packages left out.
     pub listed_entries: u64 = 1048576
 }
 
@@ -272,26 +276,6 @@ pub fn official_packages() -> Vec<SchemaPackage> {
     move out
 }
 
-// ── Lenient package.json version reader ──
-
-priv fn read_package_json_version(text: str) -> Option<str> {
-    let bs = std.bytes.of_str(text)
-    let lim = Limits.default()
-    let j: Option<JsonValue> = try parse_json_bytes(bs.view_of(), lim)
-    let .Some(.Obj(ms)) = j else {
-        return .None
-    }
-    for m in ms {
-        if m.key == "version" {
-            if m.value is .Str(v) {
-                return .Some(v.clone())
-            }
-            return .None
-        }
-    }
-    .None
-}
-
 // ── In-memory file tree (pure, caps: []) ──
 
 pub enum MemEntry {
@@ -300,11 +284,11 @@ pub enum MemEntry {
 }
 
 pub struct MemTree {
-    pub entries: Map<str, MemEntry>
+    pub entries: std.BTreeMap<str, MemEntry>
 }
 
 pub fn MemTree.new() -> MemTree {
-    MemTree { entries: Map.new() }
+    MemTree { entries: std.BTreeMap.new() }
 }
 
 pub fn MemTree.add_file(mut t: MemTree, path: str, content: str) {
@@ -353,27 +337,43 @@ priv fn join_rel(dir: str, name: str) -> str {
     if dir.is_empty() { name.clone() } else { "${dir}/${name}" }
 }
 
-priv fn mem_list_dir(tree: MemTree, dir: str) -> Vec<str> {
-    let prefix = if dir.is_empty() { "" } else { "${dir}/" }
-    let seen: Set<str> = Set.new()
-    let out: Vec<str> = []
-    for k in tree.entries.keys() {
-        if prefix.is_empty() || k.starts_with(prefix) {
-            let rest = k[prefix.len()..k.len()]
-            if rest.is_empty() {
-                continue
-            }
-            let slash: Option<u64> = for i in 0..rest.len() { if rest.byte(i) == '/' { break .Some(i) } } else { .None }
-            let child = match slash {
-                .Some(si) => rest[0..si]
-                .None => rest
-            }
-            if seen.insert(child.clone()) {
-                out.push(child.clone())
-            }
-        }
+priv struct FoundKey {
+    key: str
+}
+
+/// Fails with the first path in a range, if it has one.
+priv fn stop_at_first(tree: MemTree, from: std.Bound<str>, until: std.Bound<str>) fails { FoundKey } {
+    tree.entries.for_each_range(from, until, { k, _ => fail FoundKey { key: k.clone() } })
+}
+
+/// The first path from `from` on that is inside the directory of `prefix`
+/// (`a/b/`, or `` for the root), found without going through the others.
+priv fn mem_first(tree: MemTree, prefix: str, move from: std.Bound<str>) -> Option<str> {
+    let until: std.Bound<str> = if prefix.is_empty() { .Unbounded } else { .Excluded(after_dir(prefix)) }
+    match try stop_at_first(tree, from, until) {
+        .Ok(_) => .None
+        .Err(e) => .Some(e.key.clone())
     }
-    out.sort()
+}
+
+/// The least text above every path that starts with `dir_slash`, which ends
+/// with a slash: `0` is the character after it.
+priv fn after_dir(dir_slash: str) -> str {
+    "${dir_slash[0..dir_slash.len() - 1]}0"
+}
+
+/// The names that a directory lists, in order, and no more than `most` of them.
+priv fn mem_list_dir(tree: MemTree, dir: str, most: u64) -> Vec<str> {
+    let prefix = if dir.is_empty() { "" } else { "${dir}/" }
+    let out: Vec<str> = []
+    let from: std.Bound<str> = .Included(prefix.clone())
+    while out.len() < most && mem_first(tree, prefix, from) is .Some(k) {
+        let rest: view str = k[prefix.len()..]
+        let end: u64 = for i in 0..rest.len() { if rest.byte(i) == '/' { break i } } else { rest.len() }
+        let child = rest[0..end].clone()
+        from = if end < rest.len() { .Included(after_dir("${prefix}${child}/")) } else { .Excluded(k.clone()) }
+        out.push(move child)
+    }
     move out
 }
 
@@ -381,23 +381,61 @@ priv fn mem_is_dir(tree: MemTree, dir: str) -> bool {
     if dir.is_empty() {
         return true
     }
-    if tree.entries.lookup(dir).is_some() {
-        return false
+    let inside = "${dir}/"
+    !tree.entries.contains(dir) && mem_first(tree, inside, .Included(inside.clone())).is_some()
+}
+
+/// What a build has read, counted together (spec §13.3, "Files and limits").
+priv struct BuildCount {
+    lim: PackageLimits
+    texts_left: u64
+    entries_left: u64
+    listed: std.BTreeSet<str>
+}
+
+priv fn BuildCount.new(lim: PackageLimits) -> BuildCount {
+    BuildCount { lim, texts_left: lim.texts, entries_left: lim.listed_entries, listed: std.BTreeSet.new() }
+}
+
+/// Count a text that was read or given, one within its own limit.
+priv fn BuildCount.add_text(mut b: BuildCount, bytes: u64) fails { Error } {
+    if bytes > b.texts_left {
+        fail Error.nowhere("too-many-files", "the files of the build have more than ${b.lim.texts} bytes together")
     }
-    let prefix = "${dir}/"
-    for k in tree.entries.keys() {
-        if k.starts_with(prefix) {
-            return true
+    b.texts_left -= bytes
+}
+
+/// Count the entries of a directory that names are looked up in, once.
+priv fn BuildCount.add_dir(mut b: BuildCount, tree: MemTree, dir: str) fails { Error } {
+    if !b.listed.insert(dir.clone()) {
+        return
+    }
+    let n = mem_list_dir(tree, dir, b.entries_left + 1).len()
+    if n > b.entries_left {
+        fail Error.nowhere("too-many-files", "the directories to look names up in have more than ${b.lim.listed_entries} entries together")
+    }
+    b.entries_left -= n
+}
+
+/// `add_dir` for each directory from the root down to `dir`.
+priv fn BuildCount.add_dirs(mut b: BuildCount, tree: MemTree, root: str, dir: str) fails { Error } {
+    let at = dir.clone()
+    while true {
+        b.add_dir(tree, at)?
+        if at == root || at.is_empty() {
+            break
         }
+        at = dir_of_path(at)
     }
-    false
+}
+
+/// Where the symbolic link at `path` leads, if there is one.
+priv fn mem_link_target(tree: MemTree, path: str) -> Option<str> {
+    if tree.entries.get_view(path) is .Some(.Link(target)) { .Some(target.clone()) } else { .None }
 }
 
 priv fn mem_is_link(tree: MemTree, path: str) -> bool {
-    match tree.entries.lookup(path) {
-        .Some(.Link(_)) => true
-        _ => false
-    }
+    tree.entries.get_view(path) is .Some(.Link(_))
 }
 
 priv fn is_valid_path_name(n: str) -> bool {
@@ -454,7 +492,7 @@ priv fn mem_real_dir(tree: MemTree, path: str) -> str {
         let expanded = false
         for i in 0..segs.len() {
             walk = join_rel(walk, segs[i])
-            if tree.entries.lookup(walk) is .Some(.Link(target)) {
+            if mem_link_target(tree, walk) is .Some(target) {
                 let resolved = resolve_link_target(walk, target)
                 let rem: Vec<str> = if resolved.is_empty() { [] } else { [move resolved] }
                 for j in i + 1..segs.len() {
@@ -474,31 +512,43 @@ priv fn mem_real_dir(tree: MemTree, path: str) -> str {
 }
 
 pub fn read_package_from_mem(tree: MemTree, lim: PackageLimits, dir: str, display: str) -> SchemaPackage fails { Error } {
+    let count = BuildCount.new(lim)
+    read_package_counted(tree, mut count, dir, display)?
+}
+
+priv fn read_package_counted(tree: MemTree, mut count: BuildCount, dir: str, display: str) -> SchemaPackage fails { Error } {
+    let lim = count.lim
     let ndir = mem_real_dir(tree, dir)
     if !mem_is_dir(tree, ndir) {
         fail Error.nowhere("import-not-found", "${display} can't be listed")
     }
+    count.add_dir(tree, ndir)?
     let mf_path = join_rel(ndir, "package.haus")
-    let manifest = match tree.entries.lookup(mf_path) {
+    let manifest = match tree.entries.get_view(mf_path) {
         .Some(.File(s)) => s.clone()
         .Some(.Link(_)) => fail Error.nowhere("package-path", "${display}/package.haus is a symbolic link: it is not read")
         .None => fail Error.nowhere("import-not-found", "${display} has no package.haus")
     }
+    if manifest.len() <= lim.manifest {
+        count.add_text(manifest.len())?
+    }
     let (name, version, rules_field) = parse_manifest(lim, true, "${display}/package.haus", manifest)?
     let sc_path = join_rel(ndir, "schema.haus")
-    let schema = match tree.entries.lookup(sc_path) {
+    let schema = match tree.entries.get_view(sc_path) {
         .Some(.File(s)) => {
             if s.len() > lim.schema_file {
                 fail Error.nowhere("file-too-large", "${display}/schema.haus is larger than ${lim.schema_file} bytes")
             }
+            count.add_text(s.len())?
             s.clone()
         }
         .Some(.Link(_)) => fail Error.nowhere("package-path", "${display}/schema.haus is a symbolic link: it is not read")
         .None => fail Error.nowhere("import-not-found", "${display} has no schema.haus")
     }
     let pj_path = join_rel(ndir, "package.json")
-    if tree.entries.lookup(pj_path) is .Some(.File(pj_text)) {
-        if read_package_json_version(pj_text) is .Some(v) {
+    if tree.entries.get_view(pj_path) is .Some(.File(pj_text)) && pj_text.len() <= MAX_PACKAGE_JSON {
+        count.add_text(pj_text.len())?
+        if package_json_version(pj_text) is .Some(v) {
             if v != version {
                 let shown = if is_semver(v) { v.clone() } else { "a version that is no semantic version" }
                 fail Error.nowhere("package-version", "${display}: package.haus says ${version}, the package.json next to it ${shown}")
@@ -525,10 +575,11 @@ pub fn read_folder_from_mem(tree: MemTree, lim: PackageLimits, folder: str) -> (
         fail Error.nowhere("import-not-found", "the folder of packages ${quote_text(folder)} can't be found")
     }
     let last = base_of_path(nfolder)
-    let entries = mem_list_dir(tree, nfolder)
+    let entries = mem_list_dir(tree, nfolder, lim.folder_entries + 1)
     if entries.len() > lim.folder_entries {
         fail Error.nowhere("too-many-files", "the folder ${quote_text(last)} has more than ${lim.folder_entries} entries")
     }
+    let count = BuildCount.new(lim)
     let pkgs: Vec<SchemaPackage> = []
     let skipped: Vec<SkippedPackage> = []
     for e in entries {
@@ -537,18 +588,22 @@ pub fn read_folder_from_mem(tree: MemTree, lim: PackageLimits, folder: str) -> (
             continue
         }
         let mf_path = join_rel(sub, "package.haus")
-        if tree.entries.lookup(mf_path).is_none() {
+        if !tree.entries.contains(mf_path) {
             continue
         }
         let display = "${quote_text(last)}/${quote_text(e)}"
-        match try read_package_from_mem(tree, lim, sub, display) {
+        match try read_package_counted(tree, mut count, sub, display) {
             .Ok(p) => {
                 let pp = p
                 pp.by_dir = false
                 pkgs.push(move pp)
             }
             .Err(err) => {
-                let pname: Option<str> = match tree.entries.lookup(mf_path) {
+                if err.code == "too-many-files" {
+                    // Over what a build may read together: no package is skipped for it.
+                    fail Error.nowhere(err.code, err.message)
+                }
+                let pname: Option<str> = match tree.entries.get_view(mf_path) {
                     .Some(.File(mf)) => {
                         match try parse_manifest(lim, true, display, mf) {
                             .Ok((n, _, _)) => .Some(move n)
@@ -570,14 +625,14 @@ priv fn same_package(a: SchemaPackage, b: SchemaPackage) -> bool {
     a.manifest == b.manifest && a.schema == b.schema
 }
 
-priv fn build_registry(given: GivenPackages) -> Map<str, SchemaPackage> fails { Error } {
+priv fn build_registry(given: GivenPackages) -> std.BTreeMap<str, SchemaPackage> fails { Error } {
     let officials = official_packages()
-    let off_map: Map<str, SchemaPackage> = Map.new()
+    let off_map: std.BTreeMap<str, SchemaPackage> = std.BTreeMap.new()
     for o in officials {
         off_map.insert(o.name.clone(), o.clone())
     }
-    let reg: Map<str, SchemaPackage> = Map.new()
-    let by_dir_names: Set<str> = Set.new()
+    let reg: std.BTreeMap<str, SchemaPackage> = std.BTreeMap.new()
+    let by_dir_names: std.BTreeSet<str> = std.BTreeSet.new()
 
     for p in given.direct {
         if off_map.get_view(p.name) is .Some(o) {
@@ -689,7 +744,8 @@ priv fn resolve_path_segments(root_dir: str, cur_dir: str, import_path: str) -> 
     for d in down {
         shown_parts.push(d.clone())
     }
-    let shown = "${quote_text(import_path)} (${std.text.join(shown_parts, "/")}.schema.haus)"
+    let path = "${std.text.join(shown_parts, "/")}.schema.haus"
+    let shown = "${quote_path(import_path)} (${quote_path(path)})"
 
     if ups > depth {
         return .Err(("import-outside-root", "the import ${shown} goes above the build's root"))
@@ -715,6 +771,30 @@ priv fn relative_from(root_dir: str, path: str) -> str {
     }
 }
 
+/// Count the texts of the packages given to a build, each package once.
+priv fn count_given(mut count: BuildCount, given: GivenPackages) fails { Error } {
+    let first: std.BTreeMap<str, SchemaPackage> = std.BTreeMap.new()
+    for p in given.direct {
+        count_one_given(mut count, mut first, p)?
+    }
+    for p in given.found {
+        count_one_given(mut count, mut first, p)?
+    }
+}
+
+priv fn count_one_given(mut count: BuildCount, mut first: std.BTreeMap<str, SchemaPackage>, p: SchemaPackage) fails { Error } {
+    if p.official {
+        return
+    }
+    if first.get_view(p.name) is .Some(q) && same_package(p, q) {
+        return
+    }
+    count.add_text(p.manifest.len() + p.schema.len())?
+    if !first.contains(p.name) {
+        first.insert(p.name.clone(), p.clone())
+    }
+}
+
 /// Compile a schema from an in-memory `MemTree` with given packages and optional `root_dir`.
 pub fn compile_from_mem(
     tree: MemTree,
@@ -736,7 +816,7 @@ priv fn compile_tree(
     text_only: bool,
 ) -> CompiledBuild fails { Error } {
     let nentry = mem_real_dir(tree, entry_file)
-    if tree.entries.lookup(nentry).is_none() {
+    if !tree.entries.contains(nentry) {
         fail Error.nowhere("import-not-found", "the schema file ${quote_text(entry_file)} can't be found")
     }
     let entry_dir = dir_of_path(nentry)
@@ -760,12 +840,17 @@ priv fn compile_tree(
         }
     }
 
+    let count = BuildCount.new(lim)
+    count_given(mut count, given_in)?
     let given = given_in.clone()
     let start_pkg: Option<SchemaPackage> = if base_of_path(nentry) == "schema.haus" {
+        count.add_dir(tree, entry_dir)?
         let mf_path = join_rel(entry_dir, "package.haus")
-        if tree.entries.lookup(mf_path).is_some() {
-            let disp = if entry_dir.is_empty() { "." } else { entry_dir.clone() }
-            let p = read_package_from_mem(tree, lim, entry_dir, disp)?
+        if tree.entries.contains(mf_path) {
+            let disp = if entry_dir.is_empty() { "." } else { quote_path(entry_dir) }
+            let p = read_package_counted(tree, mut count, entry_dir, disp)?
+            // The packages given are compared without it first: they are given whatever is compiled.
+            build_registry(given)?
             given.direct.push(p.clone())
             .Some(move p)
         } else {
@@ -777,8 +862,8 @@ priv fn compile_tree(
 
     let reg = build_registry(given)?
     let units: Vec<LoadingUnit> = []
-    let pkg_unit: Map<str, u64> = Map.new()
-    let file_unit: Map<str, u64> = Map.new()
+    let pkg_unit: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let file_unit: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let uuid_unit: Option<u64> = .None
     let reached: Vec<SchemaPackage> = []
     let schema_file_count: u64 = 0
@@ -803,15 +888,16 @@ priv fn compile_tree(
         reached.push(move p)
         schema_file_count = 1
     } else {
-        let text = match tree.entries.lookup(nentry) {
+        let text = match tree.entries.get_view(nentry) {
             .Some(.File(s)) => {
                 if s.len() > lim.schema_file {
-                    fail Error.nowhere("file-too-large", "${rel_entry} is larger than ${lim.schema_file} bytes")
+                    fail Error.nowhere("file-too-large", "${quote_path(rel_entry)} is larger than ${lim.schema_file} bytes")
                 }
+                count.add_text(s.len())?
                 s.clone()
             }
-            .Some(.Link(_)) => fail Error.nowhere("import-not-found", "${rel_entry} is a symbolic link")
-            .None => fail Error.nowhere("import-not-found", "${rel_entry} is not a regular file")
+            .Some(.Link(_)) => fail Error.nowhere("import-not-found", "${quote_path(rel_entry)} is a symbolic link")
+            .None => fail Error.nowhere("import-not-found", "${quote_path(rel_entry)} is not a regular file")
         }
         let parsed = parse_schema_file(text)?
         units.push(LoadingUnit {
@@ -878,7 +964,7 @@ priv fn compile_tree(
                 }
             }
             .Package { name, major } => {
-                let p_opt = reg.lookup(name)
+                let p_opt = reg.get_view(name)
                 let .Some(p) = p_opt else {
                     let sk_msgs: Vec<str> = []
                     for s in given.skipped {
@@ -897,14 +983,14 @@ priv fn compile_tree(
                     } else {
                         ""
                     }
-                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-not-found", imp.pos.line, imp.pos.col, "no package ${quote_text(name)} was given to the build${note}"))
+                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-not-found", imp.pos.line, imp.pos.col, "no package ${quote_path(name)} was given to the build${note}"))
                 }
                 if major is .Some(m) {
                     if m != p.major {
                         fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-version", imp.pos.line, imp.pos.col, "the import asks for ${quote_text(name)}@${quote_text(m)}, and the package given is ${quote_text(name)} ${quote_text(p.version)}"))
                     }
                 }
-                match pkg_unit.lookup(name) {
+                match pkg_unit.get_cloned(name) {
                     .Some(tu) => {
                         if !units[tu].complete {
                             fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-cycle", imp.pos.line, imp.pos.col, "the packages import each other in a cycle, through ${quote_text(name)}"))
@@ -939,7 +1025,7 @@ priv fn compile_tree(
                             error_pos: next_epos
                         })
                         pkg_unit.insert(p.name.clone(), tu)
-                        reached.push(p.clone())
+                        reached.push(p.to_owned())
                         units[u].imports.push(.Unit(tu))
                         stack.push((tu, 0))
                     }
@@ -948,7 +1034,7 @@ priv fn compile_tree(
             .Path(rel_p) => {
                 match units[u].kind {
                     .PkgFile { pkg_name } => {
-                        fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("package-path", imp.pos.line, imp.pos.col, "${quote_text(pkg_name)}'s schema.haus has the relative import ${quote_text(rel_p)}: a package imports other packages by name, never files"))
+                        fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("package-path", imp.pos.line, imp.pos.col, "${quote_text(pkg_name)}'s schema.haus has the relative import ${quote_path(rel_p)}: a package imports other packages by name, never files"))
                     }
                     .TextFile => {
                         fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-unavailable", imp.pos.line, imp.pos.col, "this schema is a text without files: only standard modules and packages can be imported"))
@@ -959,6 +1045,9 @@ priv fn compile_tree(
                             .Ok(pair) => move pair
                             .Err((code, msg)) => fail wrap_parse_err(parent_eprefix, parent_epos, Error.at(code, imp.pos.line, imp.pos.col, msg))
                         }
+                        if (try count.add_dirs(tree, root_dir, dir_of_path(target))) is .Err(e) {
+                            fail wrap_parse_err(parent_eprefix, parent_epos, Error.at(e.code, imp.pos.line, imp.pos.col, "${shown}: ${e.message}"))
+                        }
                         // Check symlinks along every path segment & file existence
                         let segs = std.text.split(target, "/")
                         let walk = ""
@@ -968,7 +1057,7 @@ priv fn compile_tree(
                                 fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-not-found", imp.pos.line, imp.pos.col, "${shown}: ${quote_text(segs[si])} is a symbolic link, which a relative import never follows"))
                             }
                         }
-                        let t_text = match tree.entries.lookup(target) {
+                        let t_text = match tree.entries.get_view(target) {
                             .Some(.File(s)) => s.clone()
                             _ => fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-not-found", imp.pos.line, imp.pos.col, "${shown}: no such file"))
                         }
@@ -976,7 +1065,7 @@ priv fn compile_tree(
                         let check_dir = dir_of_path(target)
                         while true {
                             let pkg_mf = join_rel(check_dir, "package.haus")
-                            if tree.entries.lookup(pkg_mf).is_some() {
+                            if tree.entries.contains(pkg_mf) {
                                 fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("package-path", imp.pos.line, imp.pos.col, "${shown} is in a package's directory: import the package by name"))
                             }
                             if check_dir == root_dir || check_dir.is_empty() {
@@ -984,7 +1073,7 @@ priv fn compile_tree(
                             }
                             check_dir = dir_of_path(check_dir)
                         }
-                        match file_unit.lookup(target) {
+                        match file_unit.get_cloned(target) {
                             .Some(tu) => {
                                 if !units[tu].complete {
                                     fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-cycle", imp.pos.line, imp.pos.col, "the schema files import each other in a cycle, through ${shown}"))
@@ -999,7 +1088,10 @@ priv fn compile_tree(
                                     fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("too-many-files", imp.pos.line, imp.pos.col, "the schema reaches more than ${lim.schema_files} schema files"))
                                 }
                                 schema_file_count += 1
-                                let epref = make_error_prefix(parent_eprefix, quote_text(rel_p))
+                                if (try count.add_text(t_text.len())) is .Err(e) {
+                                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at(e.code, imp.pos.line, imp.pos.col, "${shown}: ${e.message}"))
+                                }
+                                let epref = make_error_prefix(parent_eprefix, quote_path(rel_p))
                                 let parsed = match try parse_schema_file(t_text) {
                                     .Ok(pf) => move pf
                                     .Err(e) => fail wrap_parse_err(epref, next_epos, e)

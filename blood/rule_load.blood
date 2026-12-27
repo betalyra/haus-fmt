@@ -158,11 +158,11 @@ pub struct PatUse {
 // ── Loader context ──
 
 priv struct RuleLoadCtx {
-    defs: Map<str, RuleNamedDef>
+    defs: std.BTreeMap<str, RuleNamedDef>
     sets: Vec<Cset>
     patterns: Vec<NamedPat>
     fns: Vec<RuleFn>
-    fn_by_name: Map<str, u64>
+    fn_by_name: std.BTreeMap<str, u64>
     fn_pos: Vec<SrcPos>
     captures: Vec<LoadedCapture>
     literals: LiteralTable
@@ -174,11 +174,11 @@ priv struct RuleLoadCtx {
 
 priv fn RuleLoadCtx.new(cost: LoadCost) -> RuleLoadCtx {
     RuleLoadCtx {
-        defs: Map.new()
+        defs: std.BTreeMap.new()
         sets: []
         patterns: []
         fns: []
-        fn_by_name: Map.new()
+        fn_by_name: std.BTreeMap.new()
         fn_pos: []
         captures: []
         literals: LiteralTable.new()
@@ -256,7 +256,7 @@ priv fn ctx_set_of(ctx: RuleLoadCtx, name: str) -> Option<Cset> {
     if builtin_cset(name) is .Some(s) {
         return .Some(move s)
     }
-    match ctx.defs.lookup(name) {
+    match ctx.defs.get_cloned(name) {
         .Some(.Set(idx)) => .Some(ctx.sets[idx].clone())
         _ => .None
     }
@@ -297,12 +297,13 @@ priv fn range_cset(pos: SrcPos, a: str, b: str) -> Cset fails { Error } {
 
 priv fn check_expression(
     mut ctx: RuleLoadCtx,
-    vars: Map<str, ScopeVar>,
+    vars: std.BTreeMap<str, ScopeVar>,
     want: ExprKind,
     e: RuleExpr,
 ) -> FlatExpr fails { Error } {
-    let empty_params: Map<str, u64> = Map.new()
+    let empty_params: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let f = flatten_expr(mut ctx.literals, vars, empty_params, ctx.fn_by_name, mut ctx.fns, e)?
+    ctx.cost.step(e.pos.line, e.pos.col, sat_mul(2, f.size))?
     let k = kind_of_flat(ctx.literals, mut ctx.fns, f)?
     if k != want {
         let msg = if want == .Condition {
@@ -337,7 +338,7 @@ priv struct FoundCaps {
     list: Vec<u64>
     count: u64
     too_long: Option<SrcPos>
-    taken: Set<str>
+    taken: std.BTreeSet<str>
 }
 
 priv fn is_all_ascii_digits(s: str) -> bool {
@@ -399,7 +400,7 @@ priv fn summarize_pat(
         .Ref(name) => {
             if ctx_set_of(ctx, name) is .Some(cs) {
                 pat_sum_one_char(cs)
-            } else if ctx.defs.lookup(name) is .Some(.Pattern(pidx)) {
+            } else if ctx.defs.get_cloned(name) is .Some(.Pattern(pidx)) {
                 let ps = ctx.patterns[pidx].sum
                 if repeated && ps.tagged {
                     fail rule_invalid(x.pos, "the pattern ${name} has captures or conditions, inside a repetition")
@@ -484,7 +485,7 @@ priv fn summarize_pat(
             let place = found.count
             found.count = place + 1
             let s = summarize_pat(mut ctx, mut found, repeated, optional, inner.view())?
-            let empty_vars: Map<str, ScopeVar> = Map.new()
+            let empty_vars: std.BTreeMap<str, ScopeVar> = std.BTreeMap.new()
             let integer: Option<(FlatExpr, FlatExpr)> = match range {
                 .Some((ea, eb)) => {
                     if !s.digits || s.empty {
@@ -526,7 +527,7 @@ priv fn summarize_pat(
 
 priv fn sum_pattern(
     mut ctx: RuleLoadCtx,
-    mut taken: Set<str>,
+    mut taken: std.BTreeSet<str>,
     p: RulePat,
 ) -> (PatSum, Vec<u64>, Option<SrcPos>) fails { Error } {
     let found = FoundCaps { list: [], count: 0, too_long: .None, taken: taken.clone() }
@@ -551,8 +552,8 @@ priv fn sum_pattern(
 
 // ── Length bounds (§9.2) ──
 
-priv fn collect_length_bounds(conds: [RuleCond]) -> Map<str, u64> {
-    let t: Map<str, u64> = Map.new()
+priv fn collect_length_bounds(conds: [RuleCond]) -> std.BTreeMap<str, u64> {
+    let t: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for c in conds {
         if c.node is .Expr(e) {
             if e.node is .Cmp { op: .Le, lhs, rhs } {
@@ -565,7 +566,7 @@ priv fn collect_length_bounds(conds: [RuleCond]) -> Map<str, u64> {
                                 let p: Option<u64> = try std.num.parse_u64(lit.digits)
                                 p ?? LOAD_COST_SAT
                             }
-                            let cur = match t.lookup(n) {
+                            let cur = match t.get_cloned(n) {
                                 .Some(b) => if b < bound { b } else { bound }
                                 .None => bound
                             }
@@ -579,9 +580,9 @@ priv fn collect_length_bounds(conds: [RuleCond]) -> Map<str, u64> {
     move t
 }
 
-priv fn bound_of_pat(p: RulePat, sum: PatSum, bounds: Map<str, u64>) -> Option<u64> {
+priv fn bound_of_pat(p: RulePat, sum: PatSum, bounds: std.BTreeMap<str, u64>) -> Option<u64> {
     match p.node {
-        .Cap { name, .. } => opt_least(sum.bound, bounds.lookup(name))
+        .Cap { name, .. } => opt_least(sum.bound, bounds.get_cloned(name))
         _ => sum.bound
     }
 }
@@ -590,13 +591,14 @@ priv fn bound_of_pat(p: RulePat, sum: PatSum, bounds: Map<str, u64>) -> Option<u
 
 priv fn expand_pat(
     mut ctx: RuleLoadCtx,
-    by_name: Map<str, u64>,
+    by_name: std.BTreeMap<str, u64>,
     x: RulePat,
 ) -> u64 fails { Error } {
     ctx.cost.step(x.pos.line, x.pos.col, 1)?
     match x.node {
         .Str(s) => {
             let acc = ctx.arena.empty_id
+            ctx.cost.step(x.pos.line, x.pos.col, s.len())?
             for cp in str_code_points(s) {
                 let p = ctx.arena.position(Cset.single(cp))
                 acc = ctx.arena.seq(acc, p)
@@ -610,7 +612,7 @@ priv fn expand_pat(
         .Ref(name) => {
             if ctx_set_of(ctx, name) is .Some(cs) {
                 ctx.arena.position(move cs)
-            } else if ctx.defs.lookup(name) is .Some(.Pattern(pidx)) {
+            } else if ctx.defs.get_cloned(name) is .Some(.Pattern(pidx)) {
                 let exp = ctx.patterns[pidx].expansion
                 if ctx.patterns[pidx].conditions.is_empty() {
                     ctx.arena.closed(exp)
@@ -654,11 +656,12 @@ priv fn expand_pat(
                 ctx.arena.empty_id
             } else {
                 let sub = expand_pat(mut ctx, by_name, inner.view())?
+                ctx.cost.step(x.pos.line, x.pos.col, max ?? min)?
                 ctx.arena.count(sub, min, max)
             }
         }
         .Cap { name, inner, .. } => {
-            let cid = by_name.lookup(name) ?? 0
+            let cid = by_name.get_cloned(name) ?? 0
             let sub = expand_pat(mut ctx, by_name, inner.view())?
             ctx.arena.capture(cid * 2, sub)
         }
@@ -666,7 +669,7 @@ priv fn expand_pat(
 }
 
 priv fn expand_pattern(mut ctx: RuleLoadCtx, caps: [u64], p: RulePat) -> u64 fails { Error } {
-    let by_name: Map<str, u64> = Map.new()
+    let by_name: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for cid in caps {
         by_name.insert(ctx.captures[cid].cname.clone(), cid)
     }
@@ -718,9 +721,9 @@ priv fn capture_kind(c: LoadedCapture) -> ExprKind {
     if c.integer.is_none() { .Text } else { .Integer }
 }
 
-priv fn build_checked_auto(arena: ExpArena, pos: SrcPos, move layout: AutoLayout) -> (Automaton, u64) fails { Error } {
-    let auto = build_automaton(arena, move layout)
-    match automaton_width(auto) {
+priv fn build_checked_auto(arena: ExpArena, mut cost: LoadCost, pos: SrcPos, move layout: AutoLayout) -> (Automaton, u64) fails { Error } {
+    let auto = build_automaton(arena, move layout, mut cost, pos)?
+    match automaton_width(auto, mut cost, pos)? {
         .Some(w) => (move auto, w)
         .None => fail rule_invalid(pos, "an ambiguous pattern: some text has two readings (rules.md §5.5)")
     }
@@ -729,7 +732,7 @@ priv fn build_checked_auto(arena: ExpArena, pos: SrcPos, move layout: AutoLayout
 // ── Top-level definitions (§8.2) ──
 
 priv fn check_new_def(ctx: RuleLoadCtx, pos: SrcPos, name: str) fails { Error } {
-    if ctx.defs.lookup(name).is_some() {
+    if ctx.defs.get_cloned(name).is_some() {
         fail rule_invalid(pos, "the name ${name} is defined twice")
     }
 }
@@ -765,15 +768,15 @@ priv fn load_chars_def(mut ctx: RuleLoadCtx, d: RuleCharsDef) fails { Error } {
 
 priv fn load_fn_def(mut ctx: RuleLoadCtx, d: RuleFnDef) fails { Error } {
     check_new_def(ctx, d.pos, d.name)?
-    let params: Map<str, u64> = Map.new()
+    let params: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0..d.params.len() {
         let p = d.params[i]
-        if params.lookup(p.name).is_some() {
+        if params.get_cloned(p.name).is_some() {
             fail rule_invalid(p.pos, "the parameter ${p.name} twice")
         }
         params.insert(p.name.clone(), i)
     }
-    let empty_vars: Map<str, ScopeVar> = Map.new()
+    let empty_vars: std.BTreeMap<str, ScopeVar> = std.BTreeMap.new()
     let body = flatten_expr(mut ctx.literals, empty_vars, params, ctx.fn_by_name, mut ctx.fns, d.body)?
     let idx = ctx.fns.len()
     ctx.fns.push(RuleFn {
@@ -790,12 +793,12 @@ priv fn load_fn_def(mut ctx: RuleLoadCtx, d: RuleFnDef) fails { Error } {
 }
 
 priv struct RuleScope {
-    by_name: Map<str, ScopeVar>
+    by_name: std.BTreeMap<str, ScopeVar>
     size: u64
 }
 
 priv fn RuleScope.new() -> RuleScope {
-    RuleScope { by_name: Map.new(), size: 0 }
+    RuleScope { by_name: std.BTreeMap.new(), size: 0 }
 }
 
 priv fn RuleScope.add(mut sc: RuleScope, name: str, kind: ExprKind, capture: bool, absent: bool) {
@@ -819,7 +822,7 @@ priv fn load_condition(mut ctx: RuleLoadCtx, sc: RuleScope, c: RuleCond, e: Rule
 priv fn load_pattern_def(mut ctx: RuleLoadCtx, d: RulePatDef) fails { Error } {
     check_new_def(ctx, d.pos, d.name)?
     // 2. scope and kinds
-    let taken: Set<str> = Set.new()
+    let taken: std.BTreeSet<str> = std.BTreeSet.new()
     let (sum0, captures, too_long) = sum_pattern(mut ctx, mut taken, d.body)?
     let sc = RuleScope.new()
     sc.add_captures(ctx, captures.view_of())
@@ -857,8 +860,8 @@ priv fn load_pattern_def(mut ctx: RuleLoadCtx, d: RulePatDef) fails { Error } {
     ctx.check_later()?
     // 5. ambiguity
     let expansion = expand_pattern(mut ctx, captures.view_of(), d.body)?
-    let layout = lay_out_expansion(ctx.arena, expansion)
-    let (_, width) = build_checked_auto(ctx.arena, d.body.pos, move layout)?
+    let layout = lay_out_expansion(ctx.arena, expansion, mut ctx.cost, d.body.pos)?
+    let (_, width) = build_checked_auto(ctx.arena, mut ctx.cost, d.body.pos, move layout)?
     ctx.uses.push((d.name.clone(), PatUse { counted: sum0.clone(), width }))
     let sum = sum0
     sum.entries = entries
@@ -993,7 +996,7 @@ priv fn fit_binder_rec(
     inside: u64,
     mut names: Vec<BoundArg>,
     mut nests: Vec<BoundNest>,
-    mut taken: Set<str>,
+    mut taken: std.BTreeSet<str>,
 ) fails { Error } {
     let args = case_arguments(c)
     let subs: Vec<RuleSub> = match b.subs {
@@ -1039,14 +1042,14 @@ priv struct LoadingClause {
     position: SrcPos
     bound_names: Vec<BoundArg>
     nested: Vec<BoundNest>
-    taken: Set<str>
+    taken: std.BTreeSet<str>
     scope: RuleScope
     parts: Vec<ClausePart>
 }
 
 priv fn place_clause(
     schema: CompiledSchema,
-    own: Map<str, CompiledCase>,
+    own: std.BTreeMap<str, CompiledCase>,
     clause: RuleClause,
 ) -> LoadingClause fails { Error } {
     match clause {
@@ -1057,19 +1060,19 @@ priv fn place_clause(
                 position: pos
                 bound_names: [BoundArg { bname: "", inside: 0, at: 0, kind: .Text, lo: 0, hi: 0, steps: 0 }]
                 nested: []
-                taken: Set.new()
+                taken: std.BTreeSet.new()
                 scope: RuleScope.new()
                 parts: []
             }
         }
         .Case { binder, pos, .. } => {
-            let c = match own.lookup(binder.tag) {
+            let c = match own.get_cloned(binder.tag) {
                 .Some(cc) => cc
                 .None => fail rule_invalid(binder.pos, "the type has no case ${quote_name(binder.tag)} of its own")
             }
             let names: Vec<BoundArg> = []
             let nests: Vec<BoundNest> = []
-            let taken: Set<str> = Set.new()
+            let taken: std.BTreeSet<str> = std.BTreeSet.new()
             fit_binder_rec(schema, binder, c, 0, mut names, mut nests, mut taken)?
             LoadingClause {
                 clause: clause.clone()
@@ -1105,7 +1108,7 @@ priv fn scope_clause(mut ctx: RuleLoadCtx, mut x: LoadingClause) fails { Error }
                         x.parts.push(.ExprPart(move lc))
                     }
                     .Is { name: subject, pat } => {
-                        match x.scope.by_name.lookup(subject) {
+                        match x.scope.by_name.get_cloned(subject) {
                             .Some(sv) if sv.kind == .Text && !sv.capture => {
                                 let (sum, captures, too_long) = sum_pattern(mut ctx, mut x.taken, pat)?
                                 check_opt_plain_text(c.pos, c.otherwise)?
@@ -1211,8 +1214,8 @@ priv fn size_clause(mut ctx: RuleLoadCtx, type_name: str, x: LoadingClause) -> S
                 work_out_ranges(mut ctx, captures.view_of())?
                 b.values[variables[subject]].used = true
                 let exp_id = expand_pattern(mut ctx, captures.view_of(), pat)?
-                let layout = lay_out_expansion(ctx.arena, exp_id)
-                let of_use: Map<str, u64> = Map.new()
+                let layout = lay_out_expansion(ctx.arena, exp_id, mut ctx.cost, pat.pos)?
+                let of_use: std.BTreeMap<str, u64> = std.BTreeMap.new()
                 let tag_caps: Vec<Option<u64>> = Vec.with_capacity(layout.tag_of.len())
                 for ts in layout.tag_of {
                     if (ts.tag_data & 1) == 0 {
@@ -1229,7 +1232,7 @@ priv fn size_clause(mut ctx: RuleLoadCtx, type_name: str, x: LoadingClause) -> S
                 }
                 for cid in captures {
                     let place = ctx.captures[cid].place
-                    if of_use.lookup("-1:${place}") is .Some(vid) {
+                    if of_use.get_cloned("-1:${place}") is .Some(vid) {
                         variables[next_var + place] = vid
                     }
                 }
@@ -1241,11 +1244,11 @@ priv fn size_clause(mut ctx: RuleLoadCtx, type_name: str, x: LoadingClause) -> S
                     let ts = layout.tag_of[use_idx]
                     if (ts.tag_data & 1) == 1 {
                         let pidx = ts.tag_data >> 1
-                        b.calls = Map.new()
+                        b.calls = std.BTreeMap.new()
                         let p_cap_count = ctx.patterns[pidx].captures.len()
                         let p_vars: Vec<u64> = Vec.filled<u64>(p_cap_count, 0)
                         for ci in 0..p_cap_count {
-                            p_vars[ci] = of_use.lookup("${use_idx}:${ci}") ?? 0
+                            p_vars[ci] = of_use.get_cloned("${use_idx}:${ci}") ?? 0
                         }
                         let cond_list: Vec<CompiledCond> = []
                         let p_conds = ctx.patterns[pidx].conditions.clone()
@@ -1296,7 +1299,7 @@ priv struct SlotPool {
     decimals: u64
     floats: u64
     const_ints: Vec<i64>
-    const_texts: Vec<EvalText>
+    const_texts: Vec<EvalLiteral>
     const_decimals: Vec<RuleDecimal>
     const_floats: Vec<f64>
 }
@@ -1361,8 +1364,8 @@ priv fn SlotPool.keep_int(mut pool: SlotPool, v: i64) -> i64 {
     -(pool.const_ints.len().to_i64())
 }
 
-priv fn SlotPool.keep_text(mut pool: SlotPool, move t: EvalText) -> i64 {
-    pool.const_texts.push(move t)
+priv fn SlotPool.keep_text(mut pool: SlotPool, t: EvalLiteral) -> i64 {
+    pool.const_texts.push(t)
     -(pool.const_texts.len().to_i64())
 }
 
@@ -1385,7 +1388,7 @@ priv fn pool_operand(mut pool: SlotPool, lits: LiteralTable, d: EvalDomain, v: P
     if v.from is .OfLiteral(lid) {
         let lit = lits.list[lid]
         match (d, lit.content) {
-            (.Texts, .Text { s, chars }) => pool.keep_text(EvalText { s: s.clone(), chars: chars.to_i64(), literal: lid.to_i64() })
+            (.Texts, .Text { chars, .. }) => pool.keep_text(EvalLiteral { id: lid, chars })
             (.Decimals, .Number { dec, .. }) => pool.keep_decimal(dec.clone())
             (.Floats, .Number { dec, .. }) => pool.keep_float(float_of_decimal(dec))
             _ => v.slot
@@ -1452,22 +1455,16 @@ priv fn build_eval_set(lits: LiteralTable, d: EvalDomain, s: FlatSet) -> EvalSet
             out.floats = move uniq
         }
         .Texts => {
-            let l_ids: Vec<u64> = []
-            for elem in s.elements {
-                let (lid, _) = elem
-                l_ids.push(lid)
-                if lits.list[lid].content is .Text { s: ts, .. } {
-                    out.texts.insert(ts.clone())
+            // Equal literals are one, so its number once is its text once.
+            let ids: Vec<u64> = [lid for (lid, _) in s.elements]
+            ids.sort()
+            for id in ids {
+                if out.literals.is_empty() || out.literals[out.literals.len() - 1] != id {
+                    out.literals.push(id)
                 }
             }
-            l_ids.sort()
-            let uniq: Vec<u64> = []
-            for x in l_ids {
-                if uniq.is_empty() || uniq[uniq.len() - 1] != x {
-                    uniq.push(x)
-                }
-            }
-            out.literals = move uniq
+            out.texts = out.literals.clone()
+            out.texts.sort_by { a, b => lits.text(a).cmp(lits.text(b)) }
         }
     }
     move out
@@ -1554,11 +1551,11 @@ priv fn kind_read(k: ExprKind) -> EvalArgKind {
 }
 
 priv fn compile_clause(
-    ctx: RuleLoadCtx,
+    mut ctx: RuleLoadCtx,
     x: LoadingClause,
     move sized: SizedClause,
     move autos: Vec<Automaton>,
-) -> EvalClause {
+) -> EvalClause fails { Error } {
     let pool = SlotPool.new()
     let b = sized.builder
     for i in 0..b.values.len() {
@@ -1622,9 +1619,9 @@ priv fn compile_clause(
     }
 
     let code: Vec<EvalInstr> = []
-    let bounds: Map<str, u64> = match x.clause {
+    let bounds: std.BTreeMap<str, u64> = match x.clause {
         .Case { conds, .. } => collect_length_bounds(conds.view_of())
-        .Tag { .. } => Map.new()
+        .Tag { .. } => std.BTreeMap.new()
     }
 
     let steps: Vec<EvalStep> = []
@@ -1686,7 +1683,7 @@ priv fn compile_clause(
                 }
                 let auto = autos[auto_idx].clone()
                 auto_idx += 1
-                let matcher = make_matcher(ctx.arena, move auto, wanted)
+                let matcher = make_matcher(ctx.arena, move auto, wanted, mut ctx.cost, pat.pos)?
                 let bound: Option<u64> = if x.tag_of_case.is_none() {
                     .None
                 } else {
@@ -1757,7 +1754,7 @@ priv fn load_type_rule(
         fail rule_invalid(r.by_pos, "a rule without a bad example")
     }
 
-    let own: Map<str, CompiledCase> = Map.new()
+    let own: std.BTreeMap<str, CompiledCase> = std.BTreeMap.new()
     if a.body is .Variant(v_ast) {
         if schema.defs[def_idx].own_inst is .Some(oiid) {
             let body_tid = schema.insts[oiid].body
@@ -1773,7 +1770,7 @@ priv fn load_type_rule(
         }
     }
 
-    let seen: Set<str> = Set.new()
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
     let clauses: Vec<LoadingClause> = Vec.with_capacity(r.clauses.len())
     for c in r.clauses {
         let (key, pos) = match c {
@@ -1814,7 +1811,7 @@ priv fn load_type_rule(
         for pi in 0..clauses[ci].parts.len() {
             if clauses[ci].parts[pi] is .IsPart { pat, sum, subject, .. } {
                 if sized_list[ci].parts[pi] is .CompiledIs { layout, .. } {
-                    let (auto, width) = build_checked_auto(ctx.arena, pat.pos, layout.clone())?
+                    let (auto, width) = build_checked_auto(ctx.arena, mut ctx.cost, pat.pos, layout.clone())?
                     if clauses[ci].tag_of_case.is_none() && !automaton_only_tags(auto) {
                         fail rule_invalid(pat.pos, "a tag clause's pattern accepts more than tags, [A-Z][A-Za-z0-9_]*")
                     }
@@ -1847,7 +1844,7 @@ priv fn load_type_rule(
     }
 
     let tag_clause: Option<EvalClause> = .None
-    let cases: Map<str, EvalClause> = Map.new()
+    let cases: std.BTreeMap<str, CaseClause> = std.BTreeMap.new()
     let cost_clauses: Vec<ClauseCost> = Vec.with_capacity(clauses.len())
     for ci in 0..clauses.len() {
         let ops = sized_list[ci].operations
@@ -1859,15 +1856,15 @@ priv fn load_type_rule(
             nests: clauses[ci].nested.clone()
             clause_uses: clause_uses_all[ci].clone()
         })
-        let ec = compile_clause(ctx, clauses[ci], sized_list[ci].clone(), clause_autos[ci].clone())
+        let ec = compile_clause(mut ctx, clauses[ci], sized_list[ci].clone(), clause_autos[ci].clone())?
         match clauses[ci].tag_of_case {
             .None => tag_clause = .Some(move ec)
-            .Some(t) => cases.insert(t.clone(), move ec)
+            .Some(t) => cases.insert(t.clone(), case_clause(move ec))
         }
     }
 
     (
-        CompiledRule { tag_clause: move tag_clause, cases: move cases },
+        CompiledRule { tag_clause: move tag_clause, cases: move cases, file: 0 },
         TypeRuleCost { of_def: def_idx, clauses: move cost_clauses },
     )
 }
@@ -1878,7 +1875,9 @@ pub struct FileRules {
     pub types: Vec<TypeRuleCost>
     pub patterns: Vec<(str, PatUse)>
     pub compiled: Map<u64, CompiledRule>
-    pub by_name: Map<str, CompiledRule>
+    pub by_name: std.BTreeMap<str, CompiledRule>
+    /// The string literals of the file, by number (empty for one of a number).
+    pub texts: Vec<str>
 }
 
 pub fn empty_file_rules() -> FileRules {
@@ -1886,7 +1885,8 @@ pub fn empty_file_rules() -> FileRules {
         types: []
         patterns: []
         compiled: Map.new()
-        by_name: Map.new()
+        by_name: std.BTreeMap.new()
+        texts: []
     }
 }
 
@@ -1963,7 +1963,7 @@ pub fn load_file_rules_with_place(
 
     let type_costs: Vec<TypeRuleCost> = []
     let compiled: Map<u64, CompiledRule> = Map.new()
-    let by_name: Map<str, CompiledRule> = Map.new()
+    let by_name: std.BTreeMap<str, CompiledRule> = std.BTreeMap.new()
 
     for it in items {
         match it {
@@ -2013,6 +2013,7 @@ pub fn load_file_rules_with_place(
         patterns: move ctx.uses
         compiled: move compiled
         by_name: move by_name
+        texts: literal_texts(move ctx.literals)
     }
 }
 
@@ -2034,8 +2035,8 @@ priv enum AtPlace {
     Name(u64)
 }
 
-priv fn clause_places(c: ClauseCost) -> Map<str, AtPlace> {
-    let m: Map<str, AtPlace> = Map.new()
+priv fn clause_places(c: ClauseCost) -> std.BTreeMap<str, AtPlace> {
+    let m: std.BTreeMap<str, AtPlace> = std.BTreeMap.new()
     for i in 0..c.nests.len() {
         let n = c.nests[i]
         m.insert("${n.inside}:${n.at}", .Binder(i + 1))
@@ -2048,8 +2049,8 @@ priv fn clause_places(c: ClauseCost) -> Map<str, AtPlace> {
 
 /// Sum per-character steps across nested binders for all types with rules.
 /// Fails with `rule-too-large` at the first clause that exceeds `RULE_MAX_STEPS`.
-pub fn sum_rule_steps(schema: CompiledSchema, types: [TypeRuleCost]) -> Vec<Vec<Vec<u64>>> fails { Error } {
-    let clause_map: Map<str, Map<str, AtPlace>> = Map.new()
+pub fn sum_rule_steps(schema: CompiledSchema, types: [TypeRuleCost], mut cost: LoadCost) -> Vec<Vec<Vec<u64>>> fails { Error } {
+    let clause_map: std.BTreeMap<str, std.BTreeMap<str, AtPlace>> = std.BTreeMap.new()
     for t in types {
         for c in t.clauses {
             if c.tag is .Some(tag) {
@@ -2074,13 +2075,14 @@ pub fn sum_rule_steps(schema: CompiledSchema, types: [TypeRuleCost]) -> Vec<Vec<
                 }
                 for i in 0..c.nests.len() {
                     let n = c.nests[i]
+                    cost.step(c.cpos.line, c.cpos.col, 1 + readers[n.inside].len())?
                     let list: Vec<(str, u64)> = []
                     // Own clause on n.of_def
                     if schema.defs[n.of_def].own_inst is .Some(oiid) {
                         let body_tid = schema.insts[oiid].body
                         if schema.types[body_tid].shape is .Variant(cv) && cv.cases.len() == 1 {
                             let ck = "${n.of_def}:${schema.names[schema.cases[cv.cases[0]].tag_id]}"
-                            if clause_map.lookup(ck).is_some() {
+                            if clause_map.get_cloned(ck).is_some() {
                                 list.push((move ck, 0))
                             }
                         }
@@ -2088,8 +2090,8 @@ pub fn sum_rule_steps(schema: CompiledSchema, types: [TypeRuleCost]) -> Vec<Vec<
                     // Further readers from parent
                     for pair in readers[n.inside] {
                         let (ck, inner) = pair
-                        if clause_map.lookup(ck) is .Some(pm) {
-                            if pm.lookup("${inner}:${n.at}") is .Some(.Binder(j)) {
+                        if clause_map.get_cloned(ck) is .Some(pm) {
+                            if pm.get_cloned("${inner}:${n.at}") is .Some(.Binder(j)) {
                                 list.push((ck.clone(), j))
                             }
                         }
@@ -2097,14 +2099,15 @@ pub fn sum_rule_steps(schema: CompiledSchema, types: [TypeRuleCost]) -> Vec<Vec<
                     readers[i + 1] = move list
                 }
                 for n in c.names {
+                    cost.step(c.cpos.line, c.cpos.col, 1 + readers[n.inside].len())?
                     if n.steps == 0 {
                         sums.push(0)
                     } else {
                         let s = n.steps
                         for pair in readers[n.inside] {
                             let (ck, inner) = pair
-                            if clause_map.lookup(ck) is .Some(pm) {
-                                if pm.lookup("${inner}:${n.at}") is .Some(.Name(ns)) {
+                            if clause_map.get_cloned(ck) is .Some(pm) {
+                                if pm.get_cloned("${inner}:${n.at}") is .Some(.Name(ns)) {
                                     s = sat_add(s, ns)
                                 }
                             }

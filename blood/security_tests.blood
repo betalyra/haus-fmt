@@ -1,0 +1,220 @@
+namespace haus
+
+// What security reviews found, so that it isn't lost again: integers of any
+// size in rules, values of any depth, limits and what messages show.
+
+priv fn st_schema(condition: str) -> CompiledSchema fails { Error } {
+    check_schema_bytes("type T = closed < T String >\n  by \"t\"\n  where T(s): ${condition}\n  ok T(\"a\")\n  bad T(\"b\")\n")?
+}
+
+test "a rule counts exactly on a text longer than the default limit" {
+    let lim = Limits { max_text_length: 17000000 }
+    let long = Value.Variant { tag: "T", args: [.String("a".repeat(16777217))] }
+    let times = " * 9223372036854775807)"
+    let product = "(((((len(s) div 16777217)${times}${times}${times}${times}"
+    let cases: Vec<(str, bool)> = [
+        ("${product} > 0", true),
+        ("-${product} < -9223372036854775807", true),
+        ("${product} mod 9223372036854775807 == 0", true),
+        ("(${product} + 5) mod 9223372036854775807 == 5", true),
+        ("${product} div 9223372036854775807 > 9223372036854775807", true),
+        ("${product} in { 1, 0 }", false),
+        ("(len(s) * 536870911) mod 2 == 1", true),
+        ("(if len(s) > 16777216 then ${product} else 0) > 9223372036854775807", true),
+        ("if len(s) > 16777216 then len(s) mod 2 == 1 else 1 == 2", true),
+        ("not (len(s) > 5 and ${product} in 0..9223372036854775807)", true),
+        ("not (len(s) == 0 or ${product} == 0)", true),
+    ]
+    let wrong: Vec<str> = []
+    for (condition, want) in cases {
+        let schema = st_schema(condition)?
+        let got = (try decode_value_with(schema, schema.rules, 0, long, lim, true)) is .Ok(_)
+        if got != want {
+            wrong.push(condition.clone())
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "a set of floats finds each of its elements and nothing beside them" {
+    let elements = std.text.join([std.text.show(3 * i) for i in 0..500], ", ")
+    let schema = check_schema_bytes("type F = closed < F Float64 >\n  by \"t\"\n  where F(x): x in { ${elements} }\n  ok F(0)\n  bad F(1)\n")?
+    for i in 0..1500 {
+        let v = Value.Variant { tag: "F", args: [.Number(std.text.show(i))] }
+        let found = (try decode_value_with(schema, schema.rules, 0, v, Limits.default(), true)) is .Ok(_)
+        assert found == (i % 3 == 0)
+    }
+}
+
+/// `depth` arrays around a number, or records in payloads, put together
+/// without the constructors, which would refuse them.
+priv fn st_deep(depth: u64, records: bool) -> Value {
+    let v = Value.Number("1")
+    for _ in 0..depth {
+        v = if records {
+            let fields: Vec<Field> = [Field { key: "a", value: move v }]
+            .Variant { tag: "T", args: [.Record(move fields)] }
+        } else {
+            .Array([move v])
+        }
+    }
+    move v
+}
+
+test "canonical, hash, equals and compare take a value of any depth" {
+    for records in [false, true] {
+        let depth: u64 = 5000
+        let v = st_deep(depth, records)
+        let text = canonical(v)
+        let (opener, closer) = if records { ("T{a:", "}") } else { ("[", "]") }
+        assert text == "${opener.repeat(depth)}1${closer.repeat(depth)}"
+        assert v.canonical_len() == text.len()
+        assert v.depth() == depth
+        assert equals(v, st_deep(depth, records))
+        assert compare(v, st_deep(depth, records)) is .Equal
+        assert hash(v) == hash_all([st_deep(depth, records)])
+        assert (try Value.array([move v])) is .Err(Error { code: "nesting-too-deep", .. })
+    }
+}
+
+test "the deep walk writes and measures like the calls" {
+    let v = parse("{ b: [1, [], \"é\\n\", T { z: 2, \"a b\": U(1, V, { y: x\"ff\" }) }], a: {}, c: W({ d: [[1, 2], T(3)] }) }")?
+    let shallow = std.bytes.Bytes.new()
+    write_canonical_deep(mut shallow, v)
+    assert shallow.to_str()? == canonical(v)
+    let (len, depth) = measure_deep_value(v)
+    assert len == v.canonical_len() && depth == v.depth()
+    let text = canonical(v)
+    assert len == utf8_count(text, 0, text.len()) && len < text.len()
+}
+
+test "a depth limit that isn't supported is refused by every entry point" {
+    let lim = Limits { max_depth: MAX_SUPPORTED_DEPTH + 1 }
+    let schema = check_schema_bytes("type Root = Any\n")?
+    let v = Value.Number("1")
+    assert (try Value.array_with([], lim)) is .Err(Error { code: "unsupported-depth", .. })
+    assert (try parse_json_bytes("1", lim)) is .Err(Error { code: "unsupported-depth", .. })
+    assert (try import_json_bytes("1", lim)) is .Err(DecodeError { code: "unsupported-depth", .. })
+    assert (try from_haus_json_bytes("1", lim)) is .Err(DecodeError { code: "unsupported-depth", .. })
+    assert (try from_schema_json_bytes(schema, 0, "1", lim)) is .Err(DecodeError { code: "unsupported-depth", .. })
+    assert (try decode_value_with(schema, schema.rules, 0, v, lim, true)) is .Err(DecodeError { code: "unsupported-depth", .. })
+    assert (try encode_decoded(schema, 0, .Any(.Number("1")), false, lim)) is .Err(DecodeError { code: "unsupported-depth", .. })
+}
+
+test "self-describing JSON holds a value of the greatest depth, in lines too" {
+    let deep = st_deep(DEFAULT_MAX_DEPTH, true)
+    let json = to_haus_json(deep)
+    let lim = Limits.default()
+    assert equals(from_haus_json_bytes(json, lim)?, deep)
+    let lines = from_haus_json_lines("${json}\n${json}\n", lim)?
+    assert lines.len() == 2 && equals(lines[1], deep)
+    let deeper = to_haus_json(st_deep(DEFAULT_MAX_DEPTH + 1, true))
+    assert (try from_haus_json_lines(deeper, lim)) is .Err(DecodeError { code: "nesting-too-deep", .. })
+}
+
+test "the depth of Any and of unknown values in schema-based JSON counts from the root" {
+    let schema = check_schema_bytes("type A = Array Any\ntype U = Array < K >\n")?
+    let lim = Limits { max_depth: 3 }
+    for (def, json, fits) in [
+        (0u64, r#"[[["a"]]]"#, true),
+        (0u64, r#"[[[["a"]]]]"#, false),
+        (1u64, r#"[{"_tag": "X", "_args": [["a"]]}]"#, true),
+        (1u64, r#"[{"_tag": "X", "_args": [[["a"]]]}]"#, false),
+        (1u64, r#"[{"_tag": "X", "a": [1]}]"#, true),
+        (1u64, r#"[{"_tag": "X", "a": [[1]]}]"#, false),
+    ] {
+        match try from_schema_json_bytes(schema, def, json, lim) {
+            .Ok(_) => assert fits
+            .Err(e) => assert !fits && e.code == "nesting-too-deep"
+        }
+    }
+}
+
+test "JSON: characters are counted before invalid bytes, from the byte order mark on" {
+    let lim = Limits { max_text_length: 5 }
+    let over: [u8; 10] = b"\xEF\xBB\xBF123456\xFF"
+    assert (try parse_json_bytes(over, lim)) is .Err(Error { code: "text-too-long", place: .At { line: 1, column: 2 }, .. })
+    let within: [u8; 6] = b"12345\xFF"
+    assert (try parse_json_bytes(within, lim)) is .Err(Error { code: "invalid-utf8", .. })
+    let lines: [u8; 4] = b"x\n\xFF\n"
+    assert (try from_haus_json_lines(lines, Limits.default())) is .Err(DecodeError { code: "json-syntax", path: "$[0]", .. })
+}
+
+test "a build counts its texts and its directories together" {
+    let small = PackageLimits { texts: 300, listed_entries: 4 }
+    let schema = "type T = Int // ${"x".repeat(100)}\n"
+    let tree = MemTree.new()
+    for name in ["a", "b", "c"] {
+        tree.add_file("pkgs/${name}/package.haus", "{ name: \"@x/${name}\", version: \"1.0.0\" }")
+        tree.add_file("pkgs/${name}/schema.haus", schema)
+    }
+    assert (try read_folder_from_mem(tree, small, "pkgs")) is .Err(Error { code: "too-many-files", .. })
+    let (all, _) = read_folder_from_mem(tree, PackageLimits.default(), "pkgs")?
+    assert all.len() == 3
+    let given = GivenPackages { direct: all.clone(), found: [], skipped: [] }
+    assert (try compile_text_with_packages("type R = Int", given, small)) is .Err(Error { code: "too-many-files", .. })
+    // The same package twice is counted once.
+    let twice = GivenPackages { direct: [all[0].clone(), all[0].clone()], found: [all[0].clone()], skipped: [] }
+    assert (try compile_text_with_packages("type R = Int", twice, small)) is .Ok(_)
+    let app = MemTree.new()
+    app.add_file("app.schema.haus", "import ./d/x (X)\ntype R = X\n")
+    app.add_file("d/x.schema.haus", "type X = Int\n")
+    assert (try compile_from_mem(app, small, GivenPackages.empty(), "app.schema.haus", .None)) is .Ok(_)
+    for i in 0..4 {
+        app.add_file("d/other${i}/deep/file", "")
+    }
+    let beside = try compile_from_mem(app, small, GivenPackages.empty(), "app.schema.haus", .None)
+    assert beside is .Err(Error { code: "too-many-files", place: .At { line: 1, .. }, .. })
+}
+
+test "a relative import and its path are shown at up to 256 characters" {
+    let tree = MemTree.new()
+    tree.add_file("app.schema.haus", "import ./${"dir/".repeat(500)}x (X)\ntype R = X\n")
+    let .Err(e) = try compile_from_mem(tree, PackageLimits.default(), GivenPackages.empty(), "app.schema.haus", .None) else {
+        assert false
+        return
+    }
+    assert e.code == "import-not-found" && e.message.contains("dir/dir/dir") && e.message.contains("…") && e.message.len() < 700
+}
+
+test "a number written as it is has its literal's exponent checked" {
+    let schema = check_schema_bytes("type Root = Any\n")?
+    let lim = Limits.default()
+    for (n, fits) in [("1e-6144", true), ("0.0000000001e-6144", true), ("123456e6144", true), ("1e-6145", false), ("1e6145", false)] {
+        match try encode_decoded(schema, 0, .Any(.Number(n.clone())), false, lim) {
+            .Ok(_) => assert fits
+            .Err(e) => assert !fits && e.code == "exponent-too-large"
+        }
+    }
+}
+
+test "a key in a message's path has at most 40 characters as shown" {
+    let paths: Vec<(str, str)> = [
+        ("a".repeat(40), "$.${"a".repeat(40)}"),
+        ("a".repeat(41), "$[\"${"a".repeat(39)}…\"]"),
+        ("\u{2028}".repeat(40), "$[\"${"\\u{2028}".repeat(4)}…\"]"),
+        ("\"".repeat(20), "$[\"${"\\\"".repeat(20)}\"]"),
+        ("\n".repeat(21), "$[\"${"\\n".repeat(19)}…\"]"),
+        ("é b", "$[\"é b\"]"),
+    ]
+    for (key, want) in paths {
+        assert format_path([PathStep.Key(key.clone())], true) == want
+    }
+}
+
+test "a decoded secret shows as <redacted>" {
+    let schema = check_schema_bytes("type Root = Secret String\n")?
+    let d = decode_value_with(schema, schema.rules, 0, .String("hunter2"), Limits.default(), true)?
+    let .Secret(x) = d else {
+        assert false
+        return
+    }
+    assert "$x" == "<redacted>"
+    assert x.reveal() is .Str("hunter2")
+}
+
+test "JSON objects are equal in any order of their members" {
+    let ms: Vec<JsonMember> = [JsonMember { key: "k${i}", value: .Null } for i in 0..2000]
+    let back: Vec<JsonMember> = [JsonMember { key: "k${1999 - i}", value: .Null } for i in 0..2000]
+    assert json_equals(.Obj(move ms), .Obj(move back))
+}

@@ -201,7 +201,7 @@ test "conformance: json/schema-based.cases.haus" {
                             if x is .String(s) { secrets_want.push(s.clone()) }
                         }
                     }
-                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                    let .Some(di) = schema.find(tname) else {
                         failures.push("sb[${idx}]: unknown type ${tname}")
                         continue
                     }
@@ -250,7 +250,7 @@ test "conformance: json/schema-based.cases.haus" {
                     let tname = jm_str_field(fs.view_of(), "type")
                     let jtxt = jm_str_field(fs.view_of(), "json")
                     let .Some(want_out) = jm_field_get(fs.view_of(), "output") else { continue }
-                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                    let .Some(di) = schema.find(tname) else {
                         failures.push("sb[${idx}]: unknown type ${tname}")
                         continue
                     }
@@ -281,7 +281,7 @@ test "conformance: json/schema-based.cases.haus" {
                             if x is .String(s) { hides.push(s.clone()) }
                         }
                     }
-                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                    let .Some(di) = schema.find(tname) else {
                         failures.push("sb[${idx}]: unknown type ${tname}")
                         continue
                     }
@@ -343,7 +343,7 @@ test "schema JSON: an unlisted field of a closed record is unknown-field, of an 
         ("O", "{ id: 1, extra: 2 }", "", ""),
     ]
     for (tname, text, code, path) in cases {
-        let di = schema.entry_defs.lookup(tname) ?? 0
+        let di = schema.find(tname) ?? 0
         let bs = std.bytes.of_str(text)
         let v = parse_bytes_with(bs.view_of(), lim)?
         match try to_schema_json(schema, di, .Any(move v), true, lim) {

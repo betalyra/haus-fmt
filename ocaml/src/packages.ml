@@ -294,90 +294,6 @@ let relative ~base p =
   let up, down = drop (segments base) (segments p) in
   match List.map (fun _ -> "..") up @ down with [] -> "." | l -> String.concat "/" l
 
-(* ── the package.json beside a package (packages.md §4): read leniently,
-   only for its version ── *)
-
-let json_version (text : string) : string option =
-  (* a small JSON reader: the top-level object's "version" string *)
-  let n = String.length text in
-  let i = ref 0 in
-  let ws () = while !i < n && (text.[!i] = ' ' || text.[!i] = '\t' || text.[!i] = '\n' || text.[!i] = '\r') do incr i done in
-  let expect c = ws (); if !i < n && text.[!i] = c then incr i else raise Exit in
-  let str () =
-    expect '"';
-    let b = Buffer.create 16 in
-    let rec go () =
-      if !i >= n then raise Exit;
-      match text.[!i] with
-      | '"' -> incr i
-      | '\\' ->
-          if !i + 1 >= n then raise Exit;
-          (match text.[!i + 1] with
-          | '"' -> Buffer.add_char b '"' | '\\' -> Buffer.add_char b '\\' | '/' -> Buffer.add_char b '/'
-          | 'b' -> Buffer.add_char b '\b' | 'f' -> Buffer.add_char b '\012' | 'n' -> Buffer.add_char b '\n'
-          | 'r' -> Buffer.add_char b '\r' | 't' -> Buffer.add_char b '\t'
-          | 'u' -> if !i + 5 >= n then raise Exit; i := !i + 4; Buffer.add_char b '?'
-          | _ -> raise Exit);
-          i := !i + 2;
-          go ()
-      | c when Char.code c < 0x20 -> raise Exit
-      | c -> Buffer.add_char b c; incr i; go ()
-    in
-    go ();
-    Buffer.contents b
-  in
-  let rec value () : [ `S of string | `O ] =
-    ws ();
-    if !i >= n then raise Exit;
-    match text.[!i] with
-    | '"' -> `S (str ())
-    | '{' ->
-        incr i; ws ();
-        if !i < n && text.[!i] = '}' then incr i
-        else begin
-          let rec members () =
-            ignore (str ()); expect ':'; ignore (value ()); ws ();
-            if !i < n && text.[!i] = ',' then (incr i; members ()) else expect '}'
-          in
-          members ()
-        end;
-        `O
-    | '[' ->
-        incr i; ws ();
-        if !i < n && text.[!i] = ']' then incr i
-        else begin
-          let rec items () = ignore (value ()); ws (); if !i < n && text.[!i] = ',' then (incr i; items ()) else expect ']' in
-          items ()
-        end;
-        `O
-    | _ ->
-        let st = !i in
-        while !i < n && not (List.mem text.[!i] [ ','; '}'; ']'; ' '; '\t'; '\n'; '\r' ]) do incr i done;
-        let w = String.sub text st (!i - st) in
-        if w = "true" || w = "false" || w = "null" || (w <> "" && Option.is_some (float_of_string_opt w)) then `O else raise Exit
-  in
-  try
-    ws ();
-    if !i >= n || text.[!i] <> '{' then raise Exit;
-    incr i;
-    let version = ref None in
-    ws ();
-    if !i < n && text.[!i] = '}' then incr i
-    else begin
-      let rec members () =
-        let k = str () in
-        expect ':';
-        (match value () with `S s when k = "version" -> version := Some s | _ -> if k = "version" then version := None);
-        ws ();
-        if !i < n && text.[!i] = ',' then (incr i; members ()) else expect '}'
-      in
-      members ()
-    end;
-    ws ();
-    if !i <> n then raise Exit;
-    !version
-  with Exit -> None
-
 (* ── reading packages from directories (packages.md §2) ── *)
 
 type skipped = { sdisplay : string; sname : string option; sreason : string }
@@ -436,7 +352,7 @@ let read_package b ~display ?(named = ignore) ~(has : string -> bool) (t : tree)
   (if has "package.json" then
      match read ~limit:(1024 * 1024) "package.json" with
      | Read t -> (
-         match json_version t with
+         match Package_json.version t with
          | Some v when v <> version ->
              let shown = if is_semver v then v else "a version that is no semantic version" in
              fail_nowhere "package-version"
@@ -507,7 +423,7 @@ type compiled = {
   entry : Schema.checked;
   reached : pkg list;  (** the packages the schema reaches, by name *)
   config : Decode.config;
-  warnings : Schema.warning list;  (** those of the entry file *)
+  warnings : Schema.warning list;  (** those of the entry file, then those about the codecs, at no place: line 0 *)
 }
 
 let same_package a b = a.manifest = b.manifest && a.schema = b.schema
@@ -629,7 +545,7 @@ let start b (source : source) : start =
       (match package_beside with
       | Some has ->
           (* named, in messages, by its path from the root's parent *)
-          let display = Error.escape (relative ~base:(Filename.dirname root_real) entry_dir) in
+          let display = Error.quote_path (relative ~base:(Filename.dirname root_real) entry_dir) in
           Start_package (read_package b ~display ~has (dir_tree entry_dir))
       | None -> Start_file { entry_real; root_real })
 
@@ -647,6 +563,54 @@ let count_given b (g : given) =
   List.iter count g.direct;
   List.iter count g.found
 
+(* ── the program's codecs (packages.md §7) ── *)
+
+(* Why the type with an id can't have a codec, if it can't, or that no type
+   of the schema, the prelude or a standard module has the id. *)
+let for_codec (entry : Schema.checked) =
+  let types = Hashtbl.create 64 in
+  let add (_, (d : Types.def)) = Hashtbl.replace types d.id d in
+  List.iter (fun (f : Schema.file) -> List.iter add f.defs) entry.files;
+  List.iter add Schema.std_defs;
+  let no_value name item = `Refused (Printf.sprintf "%s is a Stream: set the codec for %s" name item) in
+  fun id ->
+    match Hashtbl.find_opt types id with
+    | Some d when d.arity > 0 -> `Refused (d.name ^ " is generic: a codec is for a type without parameters")
+    | Some { is_stream = true; name; own; _ } -> (
+        match own with
+        | Some { body = { shape = Named i; _ }; _ } -> no_value name i.def.name
+        | _ -> no_value name "a named type of its items")
+    | Some _ -> `Used
+    | None -> (
+        match String.split_on_char '#' id with
+        | [ "prelude"; ("Maybe" | "Result" | "Array" | "Map" | "Secret" | "Stream") as name ] ->
+            `Refused (name ^ " is generic: a codec is for a type without parameters")
+        | [ "prelude"; name ] when Graph.is_prelude name -> `Used
+        | _ -> `Unused)
+
+(* The codecs of a program for its schema, and the warnings for those that no
+   type has. Two for one id, and one for a type that can't have any, are
+   mistakes of the program, not of data: [Invalid_argument]. *)
+let with_codecs (entry : Schema.checked) (codecs : (string * Decode.codec) list) : Decode.config * Schema.warning list =
+  if codecs = [] then (Decode.no_config, [])
+  else begin
+    let by_id = Hashtbl.create 8 and look = for_codec entry in
+    let unused (id, codec) =
+      let wrong msg = invalid_arg (Printf.sprintf "a codec is set for %s: %s" (Error.quote_path id) msg) in
+      if Hashtbl.mem by_id id then wrong "two codecs for one id";
+      Hashtbl.replace by_id id codec;
+      match look id with
+      | `Used -> None
+      | `Refused why -> wrong why
+      | `Unused ->
+          let wmessage = Printf.sprintf "no type of the schema has the id %s: its codec never runs" (Error.quote_path id) in
+          Some { Schema.wcode = "unused-codec"; wline = 0; wcol = 0; wmessage }
+    in
+    let warnings = List.filter_map unused codecs in
+    (Decode.config (Hashtbl.find_opt by_id), warnings)
+  end
+
+(* [codecs] by type id; raises [Invalid_argument] for a mistake in them. *)
 let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string * Decode.codec) list = [])
     (source : source) : compiled =
   over_nowhere @@ fun () ->
@@ -656,7 +620,14 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
   count_given b given;
   (* the entry file's package is one of the schema's: a package given with
      its name is the same one or a second (duplicate-package) *)
-  let given = match start with Start_package p -> { given with direct = p :: given.direct } | _ -> given in
+  let given =
+    match start with
+    | Start_package p ->
+        (* the packages given are compared without it first: its schema isn't what they are given for *)
+        ignore (registry given);
+        { given with direct = p :: given.direct }
+    | _ -> given
+  in
   let reg = registry given in
   let opened = ref [] and count = ref 0 in
   let open_file ?at ?package ?(standard = false) ~prefix ~find text =
@@ -707,7 +678,7 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
           | [] -> ""
           | l -> "; skipped in the folders given: " ^ String.concat ", " (List.map (fun s -> s.sdisplay ^ " (" ^ s.sreason ^ ")") (List.filteri (fun i _ -> i < 5) l)) ^ (if List.length l > 5 then Printf.sprintf ", and %d more" (List.length l - 5) else "")
         in
-        fail_at i.ipos "import-not-found" ("no package " ^ Error.quote name ^ " was given to the build" ^ note)
+        fail_at i.ipos "import-not-found" ("no package " ^ Error.quote_path name ^ " was given to the build" ^ note)
     | Some p -> (
         (match major with
         | Some m when m <> p.major ->
@@ -736,7 +707,7 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
     | A.Path q ->
         fail_at j.ipos "package-path"
           (Printf.sprintf "%s's schema.haus has the relative import %s: a package imports other packages by name, never files"
-             (Error.quote p.name) (Error.quote q))
+             (Error.quote_path p.name) (Error.quote_path q))
   in
   let open_app ?at ~prefix ~path text =
     let find x (j : A.import) =
@@ -780,20 +751,20 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
           let text = read_schema ~display ~at:(Option.map (fun (_, j, _) -> j) at) path in
           open_app ?at ~prefix text ~path:(relative_import (Filename.dirname path))
         and relative_import dir x (j : A.import) (p : string) =
-          try follow_import dir x j p with Over msg -> fail_at j.ipos "too-many-files" (Error.quote p ^ ": " ^ msg)
+          try follow_import dir x j p with Over msg -> fail_at j.ipos "too-many-files" (Error.quote_path p ^ ": " ^ msg)
         and follow_import dir x (j : A.import) (p : string) =
           let names = String.split_on_char '/' p in
           let ups = List.length (List.filter (( = ) "..") names) in
           let down = List.filter (fun n -> n <> "." && n <> "..") names in
           (* a message about the import shows it as written, quoted, then
-             the path it resolves to from the root, escaped and never cut
+             the path it resolves to from the root, each at up to 256 characters
              (§13.3, "import-in-messages"), computed on the text *)
           let shown =
             let here = from_root dir in
             let kept = List.length here - ups in
             let base = if kept >= 0 then List.filteri (fun i _ -> i < kept) here else List.init (-kept) (fun _ -> "..") in
             let path = String.concat "/" (base @ down) ^ ".schema.haus" in
-            Printf.sprintf "%s (%s)" (Error.quote p) (Error.escape path)
+            Printf.sprintf "%s (%s)" (Error.quote_path p) (Error.quote_path path)
           in
           let not_found msg = fail_at j.ipos "import-not-found" (shown ^ ": " ^ msg) in
           (* 1. above the root, on the text *)
@@ -829,17 +800,17 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
                 if has "package.haus" then
                   fail_at j.ipos "package-path"
                     (Printf.sprintf "%s is in a package's directory (%s): import the package by name" shown
-                       (Error.escape (match from_root d with [] -> "the root" | ns -> String.concat "/" ns))));
+                       (Error.quote_path (match from_root d with [] -> "the root" | ns -> String.concat "/" ns))));
             if List.length (segments d) > List.length (segments root_real) then up (Filename.dirname d)
           in
           up (Filename.dirname target);
           (* 4. the file *)
           once files target
             ~cycle:(fun () -> fail_at j.ipos "import-cycle" ("the schema files import each other in a cycle, through " ^ shown))
-            (fun () -> open_path ~prefix:(file_id (relative ~base:root_real target)) ~at:(x, j, Error.quote p) ~display:shown target)
+            (fun () -> open_path ~prefix:(file_id (relative ~base:root_real target)) ~at:(x, j, Error.quote_path p) ~display:shown target)
         in
         let rel = relative ~base:root_real entry_real in
-        let x = open_path ~prefix:(file_id rel) ~display:(Error.escape rel) entry_real in
+        let x = open_path ~prefix:(file_id rel) ~display:(Error.quote_path rel) entry_real in
         Hashtbl.replace files entry_real x;
         x
   in
@@ -860,20 +831,13 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
     { parsed = x.parsed; prefix = x.prefix; package = x.package; standard = x.standard; imports = List.rev x.imports; in_file = within x.at }
   in
   let entry = Schema.compile (Array.of_list (List.rev_map source !opened)) in
-  let config =
-    if codecs = [] then Decode.no_config
-    else begin
-      let by_id = Hashtbl.create 8 in
-      List.iter (fun (id, c) -> if not (Hashtbl.mem by_id id) then Hashtbl.replace by_id id c) codecs;
-      Decode.config (Hashtbl.find_opt by_id)
-    end
-  in
+  let config, unused = with_codecs entry codecs in
   {
     app = List.filteri (fun i (f : Schema.file) -> i = 0 || f.file_package = None) entry.files;
     entry;
     reached = List.sort (fun (a : pkg) (b : pkg) -> compare a.name b.name) !reached;
     config;
-    warnings = entry.warnings;
+    warnings = entry.warnings @ unused;
   }
 
 let find (c : compiled) name = Schema.find c.entry name

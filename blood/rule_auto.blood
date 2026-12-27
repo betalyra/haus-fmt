@@ -481,7 +481,9 @@ priv struct LayTask {
     is_right: bool
 }
 
-pub fn lay_out_expansion(arena: ExpArena, root_id: u64) -> AutoLayout {
+/// The turns of the loops that build and check an automaton are counted in
+/// `cost` (spec §14, "A meter for loading"), at `pos`: a row of bits is one.
+pub fn lay_out_expansion(arena: ExpArena, root_id: u64, mut cost: LoadCost, pos: SrcPos) -> AutoLayout fails { Error } {
     let nodes: Vec<LayoutNode> = []
     let raw_tags: Vec<(u64, u64, Option<i64>)> = []
     let stack: Vec<LayTask> = [LayTask {
@@ -497,6 +499,7 @@ pub fn lay_out_expansion(arena: ExpArena, root_id: u64) -> AutoLayout {
         let top = stack.len() - 1
         let task = stack[top]
         stack.truncate(top)
+        cost.step(pos.line, pos.col, 1)?
         let idx = nodes.len()
         nodes.push(LayoutNode {
             exp_id: task.exp_id
@@ -630,8 +633,10 @@ priv fn or_rows(a: [u64], b: [u64], width: u64) -> Vec<u64> {
     move out
 }
 
-pub fn build_automaton(arena: ExpArena, move layout: AutoLayout) -> Automaton {
+pub fn build_automaton(arena: ExpArena, move layout: AutoLayout, mut cost: LoadCost, pos: SrcPos) -> Automaton fails { Error } {
     let n = layout.nodes.len()
+    // Two passes over the nodes, each with a row or two for a node.
+    cost.step(pos.line, pos.col, 4 * n)?
     let root_exp = arena.nodes[layout.nodes[0].exp_id]
     let states = root_exp.positions + 1
     let width = word_count(states)
@@ -764,10 +769,12 @@ pub fn build_automaton(arena: ExpArena, move layout: AutoLayout) -> Automaton {
         for r in sets[pi].ranges {
             let (lo, hi) = r
             let k = class_in_bounds(bounds.view_of(), lo)
+            let from = k
             while k < bounds.len() && bounds[k] <= hi {
                 row_set_bit(mut reads, k * width, pi + 1)
                 k += 1
             }
+            cost.step(pos.line, pos.col, k - from)?
         }
     }
 
@@ -786,7 +793,7 @@ pub fn build_automaton(arena: ExpArena, move layout: AutoLayout) -> Automaton {
 
 /// Check ambiguity & compute width of `a` (rules.md §5.5, §7.5).
 /// Returns `.None` if some text has two readings.
-pub fn automaton_width(a: Automaton) -> Option<u64> {
+pub fn automaton_width(a: Automaton, mut cost: LoadCost, pos: SrcPos) -> Option<u64> fails { Error } {
     if a.ambiguous {
         return .None
     }
@@ -804,12 +811,14 @@ pub fn automaton_width(a: Automaton) -> Option<u64> {
         for r in a.sets[s - 1].ranges {
             let (lo, hi) = r
             let k = class_in_bounds(a.bounds.view_of(), lo)
+            let from = k
             while k < a.bounds.len() && a.bounds[k] <= hi {
                 for w in 0..width {
                     row[w] = row[w] | a.reads[k * width + w]
                 }
                 k += 1
             }
+            cost.step(pos.line, pos.col, k - from)?
         }
         meets.push(move row)
     }
@@ -848,6 +857,7 @@ pub fn automaton_width(a: Automaton) -> Option<u64> {
         let qt = span_to[q]
         let tp = p * width
         let tq = q * width
+        let turns: u64 = 1
 
         if p != q {
             let lo = if pf > qf { pf } else { qf }
@@ -868,6 +878,7 @@ pub fn automaton_width(a: Automaton) -> Option<u64> {
                     rem_x = rem_x & (rem_x - 1)
                     let x = w * 64 + bit_x
                     let sx = x * width
+                    turns += 1
                     for v in qf..qt {
                         let ys = a.targets[tq + v] & meets[x][v] & (~seen[sx + v])
                         let rem_y = ys
@@ -886,6 +897,7 @@ pub fn automaton_width(a: Automaton) -> Option<u64> {
                 }
             }
         }
+        cost.step(pos.line, pos.col, turns)?
     }
 
     // Degeneracy of `seen` graph + 1
@@ -922,6 +934,7 @@ pub fn automaton_width(a: Automaton) -> Option<u64> {
             continue
         }
         gone[v] = true
+        cost.step(pos.line, pos.col, d + 1)?
         if d > most {
             most = d
         }
@@ -981,10 +994,10 @@ priv fn events_key(e: TagEvents) -> str {
     "${e.opened.low}:${e.opened.high}:${e.closed.low}:${e.closed.high}"
 }
 
-priv fn intern_events(mut list: Vec<TagEvents>, mut map: Map<str, u32>, e: TagEvents, wanted: TagEvents) -> u32 {
+priv fn intern_events(mut list: Vec<TagEvents>, mut map: std.BTreeMap<str, u32>, e: TagEvents, wanted: TagEvents) -> u32 {
     let f = TagEvents.only(e, wanted)
     let k = events_key(f)
-    if map.lookup(k) is .Some(id) {
+    if map.get_cloned(k) is .Some(id) {
         return id
     }
     let id = list.len().to_u32()
@@ -993,9 +1006,9 @@ priv fn intern_events(mut list: Vec<TagEvents>, mut map: Map<str, u32>, e: TagEv
     id
 }
 
-pub fn compute_crossed(arena: ExpArena, a: Automaton, wanted: TagEvents) -> Crossed {
+pub fn compute_crossed(arena: ExpArena, a: Automaton, wanted: TagEvents, mut cost: LoadCost, pos: SrcPos) -> Crossed fails { Error } {
     let ev_list: Vec<TagEvents> = [TagEvents.none()]
-    let ev_map: Map<str, u32> = Map.new()
+    let ev_map: std.BTreeMap<str, u32> = std.BTreeMap.new()
     ev_map.insert(events_key(TagEvents.none()), 0)
 
     let nodes = a.layout.nodes
@@ -1068,6 +1081,7 @@ pub fn compute_crossed(arena: ExpArena, a: Automaton, wanted: TagEvents) -> Cros
                 first[i] = move res
             }
         }
+        cost.step(pos.line, pos.col, 1 + first[i].len())?
     }
 
     let between = Vec.filled<u32>(a.states * a.states, 0)
@@ -1082,6 +1096,7 @@ pub fn compute_crossed(arena: ExpArena, a: Automaton, wanted: TagEvents) -> Cros
     for idx in 0..n {
         let ln = nodes[idx]
         let exp = arena.nodes[ln.exp_id]
+        cost.step(pos.line, pos.col, 1 + after[idx].len())?
         match exp.part {
             .Empty => ()
             .Position(_) => {
@@ -1189,11 +1204,11 @@ pub struct PatternMatcher {
     pub tagged: Option<Crossed>
 }
 
-pub fn make_matcher(arena: ExpArena, move auto: Automaton, wanted: TagEvents) -> PatternMatcher {
+pub fn make_matcher(arena: ExpArena, move auto: Automaton, wanted: TagEvents, mut cost: LoadCost, pos: SrcPos) -> PatternMatcher fails { Error } {
     let tagged: Option<Crossed> = if wanted.is_nothing() {
         .None
     } else {
-        .Some(compute_crossed(arena, auto, wanted))
+        .Some(compute_crossed(arena, auto, wanted, mut cost, pos)?)
     }
     PatternMatcher { auto: move auto, tagged: move tagged }
 }

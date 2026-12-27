@@ -132,7 +132,8 @@ JsonValue := [
 	}
 
 	## A `JsonValue` as a haus value, as `import_json` reads it. The value nests at
-	## most 256 levels.
+	## most 256 levels. JSON built in code whose parts are shared (a DAG) is
+	## read as often as it is reached: see `FromJson.within_depth`, which bounds that.
 	import_value : JsonValue -> Try(Value, Decode.Error)
 	import_value = |json| imported(json, 0, Value.default_limits)
 
@@ -185,7 +186,8 @@ JsonValue := [
 
 	## A value from its self-describing form without the envelope, as inside
 	## schema-based JSON. (The JSON is already read, so raw controls in its
-	## strings aren't checked: schema-based JSON accepts them.)
+	## strings aren't checked: schema-based JSON accepts them. Parts shared in
+	## JSON built in code are read as often as they are reached, as by `import_value`.)
 	from_haus_json_value : JsonValue -> Try(Value, Decode.Error)
 	from_haus_json_value = |json| described(json, 0, Value.default_limits)
 
@@ -290,6 +292,7 @@ read_json = |text, limits, max, { bom, strict }| {
 ## with `reader` before the next.
 read_lines : Str, Value.Limits, U64, Bool, (JsonValue -> Try(a, Decode.Error)) -> Try(List(a), [Syntax(Value.ParseError), Decode(Decode.Error)])
 read_lines = |text, limits, max, strict, reader| {
+	Value.check_limits(limits).map_err(|reason| Syntax({ code: ErrorCode.unsupported_depth, reason, line: 1, column: 1 }))?
 	# No text is no lines, nor is a byte order mark alone; a line feed alone is an empty line.
 	if text.is_empty() or text == "\u(FEFF)" {
 		return Ok([])

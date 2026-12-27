@@ -47,6 +47,9 @@ pub fn Error.to_str(e: Error) -> str {
 }
 
 priv const MAX_QUOTED: u64 = 40
+/// The most characters shown of the module of an import, the path of a file and
+/// a type's id (spec §9, item 2).
+priv const MAX_QUOTED_PATH: u64 = 256
 
 priv fn hex_upper_digit(v: u32) -> u8 {
     if v < 10 {
@@ -105,6 +108,35 @@ pub fn quote_text(s: str) -> str {
 }
 
 pub fn quote_bytes(data: [u8]) -> str {
+    quote_cut(data, MAX_QUOTED, false)
+}
+
+/// The module of an import, the path of a file or a type's id: cut later.
+priv fn quote_path(s: str) -> str {
+    quote_cut(s, MAX_QUOTED_PATH, false)
+}
+
+/// A key inside the quotes of a path (spec §15), escaped as the canonical form
+/// writes it.
+priv fn quote_key(k: str) -> str {
+    quote_cut(k, MAX_QUOTED, true)
+}
+
+/// The short escape of a character in a quoted key, "" for one without.
+priv fn short_escape(b: u8) -> str {
+    match b {
+        '"' => "\\\""
+        '\\' => "\\\\"
+        '\n' => "\\n"
+        '\r' => "\\r"
+        '\t' => "\\t"
+        _ => ""
+    }
+}
+
+/// `data` as shown: at most `most` characters, escapes counted as they are
+/// written and never split, a cut marked with `…` within those.
+priv fn quote_cut(data: [u8], most: u64, in_quotes: bool) -> str {
     let n = data.len()
     let pieces: Vec<str> = []
     let widths: Vec<u64> = []
@@ -120,8 +152,11 @@ pub fn quote_bytes(data: [u8]) -> str {
         match chk {
             .Valid(k) => {
                 let cp = utf8_decode(data, i)
-                w = shown_piece_width(cp)
-                if w > 1 {
+                let short = if in_quotes && k == 1 { short_escape(data[i]) } else { "" }
+                w = if short.is_empty() { shown_piece_width(cp) } else { 2 }
+                if !short.is_empty() {
+                    piece_buf.push_str(short)
+                } else if w > 1 {
                     push_u_escape_upper(mut piece_buf, cp)
                 } else {
                     piece_buf.push_bytes(data[i..i + k])
@@ -134,7 +169,7 @@ pub fn quote_bytes(data: [u8]) -> str {
                 next_i = i + 1
             }
         }
-        if shown + w > MAX_QUOTED {
+        if shown + w > most {
             more = true
             break
         }
@@ -154,7 +189,7 @@ pub fn quote_bytes(data: [u8]) -> str {
         let acc: u64 = 0
         for idx in 0..pieces.len() {
             let w = widths[idx]
-            if acc + w <= MAX_QUOTED - 1 {
+            if acc + w <= most - 1 {
                 out.push_str(pieces[idx])
                 acc += w
             } else {

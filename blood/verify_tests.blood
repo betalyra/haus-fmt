@@ -118,7 +118,7 @@ priv fn draw_value(mut t: std.Tape, depth: u64) -> Value {
         Value.Array(move xs)
     } else if kind == 4 {
         let len = t.pick(4)
-        let seen: Set<str> = Set.new()
+        let seen: std.BTreeSet<str> = std.BTreeSet.new()
         let fs: Vec<Field> = Vec.with_capacity(len)
         for _ in 0..len {
             let k = draw_ident_or_key(mut t)

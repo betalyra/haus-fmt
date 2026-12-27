@@ -95,95 +95,8 @@ pub fn compare_rule_decimal(a: RuleDecimal, b: RuleDecimal) -> Ordering {
     }
 }
 
+/// The default text limit, the longest length that the 64-bit check of §6.5 counts with.
 pub const RULE_MAX_LEN: u64 = 16777216
-
-// ── 128-bit fallback arithmetic for texts longer than default 16 MiB limit ──
-
-@derive(Copy, Eq)
-priv struct WideInt {
-    hi: i64
-    lo: u64
-}
-
-priv fn wide_of_i64(v: i64) -> WideInt {
-    WideInt { hi: if v < 0 { -1 } else { 0 }, lo: v.to_u64() }
-}
-
-priv fn wide_fits_i64(x: WideInt) -> bool {
-    let sign: i64 = if (x.lo >> 63) != 0 { -1 } else { 0 }
-    x.hi == sign
-}
-
-@overflow(wrap)
-priv fn wide_add(a: WideInt, b: WideInt) -> WideInt {
-    let lo = a.lo + b.lo
-    let carry: i64 = if lo < a.lo { 1 } else { 0 }
-    WideInt { hi: a.hi + b.hi + carry, lo }
-}
-
-priv fn wide_neg(a: WideInt) -> WideInt {
-    wide_add(WideInt { hi: ~a.hi, lo: ~a.lo }, WideInt { hi: 0, lo: 1 })
-}
-
-priv fn wide_sub(a: WideInt, b: WideInt) -> WideInt {
-    wide_add(a, wide_neg(b))
-}
-
-priv fn wide_cmp(a: WideInt, b: WideInt) -> Ordering {
-    if a.hi < b.hi {
-        Ordering.Less
-    } else if a.hi > b.hi {
-        Ordering.Greater
-    } else if a.lo < b.lo {
-        Ordering.Less
-    } else if a.lo > b.lo {
-        Ordering.Greater
-    } else {
-        Ordering.Equal
-    }
-}
-
-@overflow(wrap)
-priv fn wide_mul(a: WideInt, b: WideInt) -> WideInt {
-    let al = a.lo & 0xFFFFFFFF
-    let ah = a.lo >> 32
-    let bl = b.lo & 0xFFFFFFFF
-    let bh = b.lo >> 32
-    let ll = al * bl
-    let lh = al * bh
-    let hl = ah * bl
-    let mid = (ll >> 32) + (lh & 0xFFFFFFFF) + (hl & 0xFFFFFFFF)
-    let lo = a.lo * b.lo
-    let hi_u = (ah * bh) + (lh >> 32) + (hl >> 32) + (mid >> 32) + (a.hi.to_u64() * b.lo) + (a.lo * b.hi.to_u64())
-    WideInt { hi: hi_u.to_i64(), lo }
-}
-
-@overflow(wrap)
-priv fn wide_div_mod(a: WideInt, k: u64) -> (WideInt, u64) {
-    let negative = a.hi < 0
-    let m = if negative { wide_neg(a) } else { a }
-    let q = WideInt { hi: 0, lo: 0 }
-    let r: u64 = 0
-    let i: u64 = 128
-    while i > 0 {
-        i -= 1
-        let word: u64 = if i >= 64 { m.hi.to_u64() } else { m.lo }
-        let bit = (word >> (i & 63)) & 1
-        r = (r << 1) | bit
-        q = wide_add(q, q)
-        if r >= k {
-            r = r - k
-            q = wide_add(q, WideInt { hi: 0, lo: 1 })
-        }
-    }
-    if !negative {
-        (q, r)
-    } else if r == 0 {
-        (wide_neg(q), 0)
-    } else {
-        (wide_sub(wide_neg(q), WideInt { hi: 0, lo: 1 }), k - r)
-    }
-}
 
 // ── Eval IR ──
 
@@ -220,26 +133,28 @@ pub enum EvalDomain {
     Floats
 }
 
-pub struct EvalText {
-    pub s: str
-    pub chars: i64
-    pub literal: i64
+/// A string literal of the schema: its place in the list of its file's texts,
+/// and how many characters it has. Equal texts have the same place, so that two
+/// of them compare in constant time, and no clause holds a copy of its own.
+@derive(Copy, Eq)
+pub struct EvalLiteral {
+    pub id: u64
+    pub chars: u64
 }
 
-pub fn eval_text_empty() -> EvalText {
-    EvalText { s: "", chars: 0, literal: -1 }
-}
-
+/// The elements of an `in { … }`, sorted, in the domain it is used in.
 pub struct EvalSet {
     pub ints: Vec<i64>
     pub decimals: Vec<RuleDecimal>
     pub floats: Vec<f64>
-    pub texts: Set<str>
+    /// The literals in the order of their texts.
+    pub texts: Vec<u64>
+    /// The same in the order of their numbers.
     pub literals: Vec<u64>
 }
 
 pub fn eval_set_empty() -> EvalSet {
-    EvalSet { ints: [], decimals: [], floats: [], texts: Set.new(), literals: [] }
+    EvalSet { ints: [], decimals: [], floats: [], texts: [], literals: [] }
 }
 
 pub struct EvalInstr {
@@ -315,24 +230,48 @@ pub struct EvalClause {
     pub decimals: u64
     pub floats: u64
     pub const_ints: Vec<i64>
-    pub const_texts: Vec<EvalText>
+    pub const_texts: Vec<EvalLiteral>
     pub const_decimals: Vec<RuleDecimal>
     pub const_floats: Vec<f64>
     pub operations: u64
     pub tag_steps: u64
 }
 
+/// The clause of a case. One that reads nothing of a value, as each for a case
+/// without payload, holds for all of them or for none: its outcome is worked
+/// out when the schema is loaded, and takes no operation of a check (§7.4).
+pub enum CaseClause {
+    Reads(EvalClause)
+    Always(Option<str>)
+}
+
 pub struct CompiledRule {
     pub tag_clause: Option<EvalClause>
-    pub cases: Map<str, EvalClause>
+    pub cases: std.BTreeMap<str, CaseClause>
+    /// The file it is of: `CompiledSchema.rule_texts` has its string literals.
+    pub file: u64
 }
 
 // ── Execution frame & ops ──
 
+/// A text of a check: a part of an argument, or a whole literal of the schema.
+@derive(Copy)
+priv struct EvalText {
+    /// The argument's place in `EvalFrame.args`, or -1 - the literal's place.
+    source: i64
+    from: u64
+    upto: u64
+    /// How many characters it has, -1 before they are counted.
+    chars: i64
+}
+
 priv struct EvalFrame {
     ints: Vec<i64>
-    wide_ints: Vec<WideInt>
+    /// The integers again, exact, once one may be beyond 64 bits; `ints` then
+    /// has only those that fit.
+    big: Vec<BigInt>
     wide: bool
+    args: Vec<str>
     texts: Vec<EvalText>
     decimals: Vec<RuleDecimal>
     floats: Vec<f64>
@@ -340,23 +279,26 @@ priv struct EvalFrame {
 }
 
 priv fn make_eval_frame(c: EvalClause) -> EvalFrame {
-    let texts: Vec<EvalText> = Vec.with_capacity(c.texts)
-    for _ in 0..c.texts {
-        texts.push(eval_text_empty())
-    }
     let decs: Vec<RuleDecimal> = Vec.with_capacity(c.decimals)
     for _ in 0..c.decimals {
         decs.push(rule_decimal_zero())
     }
     EvalFrame {
         ints: Vec.filled<i64>(c.ints, 0)
-        wide_ints: []
+        big: []
         wide: false
-        texts: move texts
+        args: []
+        texts: Vec.filled<EvalText>(c.texts, EvalText { source: 0, from: 0, upto: 0, chars: 0 })
         decimals: move decs
         floats: Vec.filled<f64>(c.floats, 0.0)
         steps: c.operations
     }
+}
+
+/// Put an argument's text in the slot `k`.
+priv fn put_text(mut fr: EvalFrame, k: u64, s: str) {
+    fr.texts[k] = EvalText { source: fr.args.len().to_i64(), from: 0, upto: s.len(), chars: -1 }
+    fr.args.push(s.clone())
 }
 
 priv fn get_int(c: EvalClause, fr: EvalFrame, k: i64) -> i64 {
@@ -369,17 +311,54 @@ priv fn get_int(c: EvalClause, fr: EvalFrame, k: i64) -> i64 {
 
 priv fn get_text(c: EvalClause, fr: EvalFrame, k: i64) -> EvalText {
     if k >= 0 {
-        fr.texts[k.to_u64()].clone()
+        fr.texts[k.to_u64()]
     } else {
-        c.const_texts[(-1 - k).to_u64()].clone()
+        let l = c.const_texts[(-1 - k).to_u64()]
+        EvalText { source: -1 - l.id.to_i64(), from: 0, upto: 0, chars: l.chars.to_i64() }
     }
 }
 
-priv fn get_dec(c: EvalClause, fr: EvalFrame, k: i64) -> RuleDecimal {
-    if k >= 0 {
-        fr.decimals[k.to_u64()].clone()
+/// The characters of `t`; `lits` are the string literals of the rule's file.
+priv fn text_view(lits: [str], fr: EvalFrame, t: EvalText) -> view str from { lits, fr } {
+    if t.source >= 0 {
+        fr.args[t.source.to_u64()][t.from..t.upto]
     } else {
-        c.const_decimals[(-1 - k).to_u64()].clone()
+        lits[(-1 - t.source).to_u64()]
+    }
+}
+
+/// Literals are equal when they are the same one, other texts by their lengths
+/// first, then their characters.
+priv fn same_text(lits: [str], fr: EvalFrame, a: EvalText, b: EvalText) -> bool {
+    if a.source < 0 && b.source < 0 {
+        return a.source == b.source
+    }
+    let x: view str = text_view(lits, fr, a)
+    let y: view str = text_view(lits, fr, b)
+    x.len() == y.len() && x == y
+}
+
+/// Whether `sorted`, literals in the order of their texts, has the text `t`.
+priv fn member_text(lits: [str], fr: EvalFrame, sorted: [u64], t: EvalText) -> bool {
+    let x: view str = text_view(lits, fr, t)
+    let lo: u64 = 0
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match lits[sorted[mid]].cmp(x) {
+            .Equal => return true
+            .Less => lo = mid + 1
+            .Greater => hi = mid
+        }
+    }
+    false
+}
+
+priv fn get_dec(c: EvalClause, fr: EvalFrame, k: i64) -> view RuleDecimal from { c, fr } {
+    if k >= 0 {
+        fr.decimals[k.to_u64()]
+    } else {
+        c.const_decimals[(-1 - k).to_u64()]
     }
 }
 
@@ -394,7 +373,7 @@ priv fn get_float(c: EvalClause, fr: EvalFrame, k: i64) -> f64 {
 priv fn set_int(mut fr: EvalFrame, k: u64, v: i64) {
     fr.ints[k] = v
     if fr.wide {
-        fr.wide_ints[k] = wide_of_i64(v)
+        fr.big[k] = big_of_i64(v)
     }
 }
 
@@ -402,13 +381,11 @@ priv fn set_bool(mut fr: EvalFrame, k: u64, b: bool) {
     set_int(mut fr, k, if b { 1 } else { 0 })
 }
 
+/// From here on the integers of the check have any size.
 priv fn widen_frame(mut fr: EvalFrame) {
     if !fr.wide {
         fr.wide = true
-        fr.wide_ints = Vec.with_capacity(fr.ints.len())
-        for v in fr.ints {
-            fr.wide_ints.push(wide_of_i64(v))
-        }
+        fr.big = [big_of_i64(v) for v in fr.ints]
     }
 }
 
@@ -509,59 +486,74 @@ priv fn member_dec(sorted: [RuleDecimal], x: RuleDecimal) -> bool {
 }
 
 priv fn member_f64(sorted: [f64], x: f64) -> bool {
-    for v in sorted {
-        if v == x {
+    let lo: u64 = 0
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if sorted[mid] == x {
             return true
+        } else if sorted[mid] < x {
+            lo = mid + 1
+        } else {
+            hi = mid
         }
     }
     false
 }
 
-priv fn text_char_len(mut fr: EvalFrame, c: EvalClause, k: i64) -> u64 {
-    if k >= 0 {
-        let idx = k.to_u64()
-        if fr.texts[idx].chars < 0 {
-            let bs = std.bytes.of_str(fr.texts[idx].s)
-            fr.texts[idx].chars = utf8_count(bs.view_of(), 0, bs.len()).to_i64()
-        }
-        fr.texts[idx].chars.to_u64()
-    } else {
-        let t = c.const_texts[(-1 - k).to_u64()]
-        if t.chars >= 0 {
-            t.chars.to_u64()
-        } else {
-            let bs = std.bytes.of_str(t.s)
-            utf8_count(bs.view_of(), 0, bs.len())
-        }
+/// How many characters the text `k` has, counted once.
+priv fn text_char_len(c: EvalClause, lits: [str], mut fr: EvalFrame, k: i64) -> u64 {
+    let t = get_text(c, fr, k)
+    if t.chars < 0 {
+        let bytes: [u8] = text_view(lits, fr, t)
+        t.chars = utf8_count(bytes, 0, bytes.len()).to_i64()
+        fr.texts[k.to_u64()].chars = t.chars
     }
+    t.chars.to_u64()
+}
+
+priv fn get_big(c: EvalClause, fr: EvalFrame, k: i64) -> BigInt {
+    if k >= 0 { fr.big[k.to_u64()].clone() } else { big_of_i64(get_int(c, fr, k)) }
+}
+
+priv fn set_big(mut fr: EvalFrame, k: u64, move v: BigInt) {
+    fr.ints[k] = big_to_i64(v) ?? 0
+    fr.big[k] = move v
 }
 
 priv fn perform_wide(c: EvalClause, mut fr: EvalFrame, x: EvalInstr) {
-    let a = if x.a >= 0 { fr.wide_ints[x.a.to_u64()] } else { wide_of_i64(get_int(c, fr, x.a)) }
-    let b = if x.b >= 0 { fr.wide_ints[x.b.to_u64()] } else { wide_of_i64(get_int(c, fr, x.b)) }
-    let cv = if x.c >= 0 { fr.wide_ints[x.c.to_u64()] } else { wide_of_i64(get_int(c, fr, x.c)) }
     match x.op {
-        .Neg => fr.wide_ints[x.dst] = wide_neg(a)
-        .Add => fr.wide_ints[x.dst] = wide_add(a, b)
-        .Sub => fr.wide_ints[x.dst] = wide_sub(a, b)
-        .Mul => fr.wide_ints[x.dst] = wide_mul(a, b)
+        .Neg => set_big(mut fr, x.dst, big_neg(get_big(c, fr, x.a)))
+        .Add => set_big(mut fr, x.dst, big_add(get_big(c, fr, x.a), get_big(c, fr, x.b)))
+        .Sub => set_big(mut fr, x.dst, big_sub(get_big(c, fr, x.a), get_big(c, fr, x.b)))
+        .Mul => set_big(mut fr, x.dst, big_mul(get_big(c, fr, x.a), get_big(c, fr, x.b)))
         .Div => {
-            let (q, _) = wide_div_mod(a, get_int(c, fr, x.b).to_u64())
-            fr.wide_ints[x.dst] = q
+            let (q, _) = big_div_mod(get_big(c, fr, x.a), get_int(c, fr, x.b).to_u64())
+            set_big(mut fr, x.dst, move q)
         }
         .Mod => {
-            let (_, r) = wide_div_mod(a, get_int(c, fr, x.b).to_u64())
-            fr.wide_ints[x.dst] = wide_of_i64(r.to_i64())
+            let (_, r) = big_div_mod(get_big(c, fr, x.a), get_int(c, fr, x.b).to_u64())
+            set_int(mut fr, x.dst, r.to_i64())
         }
-        .If => fr.wide_ints[x.dst] = if a.lo == 0 && a.hi == 0 { cv } else { b }
-        .Range => set_bool(mut fr, x.dst, wide_cmp(b, a) != Ordering.Greater && wide_cmp(a, cv) != Ordering.Greater)
-        .In => set_bool(mut fr, x.dst, wide_fits_i64(a) && member_i64(x.set.ints.view_of(), a.lo.to_i64()))
-        .Not | .And | .Or => set_int(mut fr, x.dst, eval_int_op(x.op, a.lo.to_i64(), get_int(c, fr, x.b), 0))
-        _ => set_bool(mut fr, x.dst, holds_ord(x.op, wide_cmp(a, b)))
+        .If => set_big(mut fr, x.dst, get_big(c, fr, if get_int(c, fr, x.a) == 0 { x.c } else { x.b }))
+        .Range => {
+            let v = get_big(c, fr, x.a)
+            let ok = big_cmp(get_big(c, fr, x.b), v) != Ordering.Greater && big_cmp(v, get_big(c, fr, x.c)) != Ordering.Greater
+            set_bool(mut fr, x.dst, ok)
+        }
+        .In => {
+            let ok = match big_to_i64(get_big(c, fr, x.a)) {
+                .Some(v) => member_i64(x.set.ints.view_of(), v)
+                .None => false
+            }
+            set_bool(mut fr, x.dst, ok)
+        }
+        .Not | .And | .Or => set_int(mut fr, x.dst, eval_int_op(x.op, get_int(c, fr, x.a), get_int(c, fr, x.b), 0))
+        _ => set_bool(mut fr, x.dst, holds_ord(x.op, big_cmp(get_big(c, fr, x.a), get_big(c, fr, x.b))))
     }
 }
 
-priv fn perform_instr(c: EvalClause, mut fr: EvalFrame, x: EvalInstr) {
+priv fn perform_instr(c: EvalClause, lits: [str], mut fr: EvalFrame, x: EvalInstr) {
     match (x.op, x.dom) {
         (.Has, _) => set_int(mut fr, x.dst, get_int(c, fr, x.a))
         (.Default, .Texts) => {
@@ -570,25 +562,26 @@ priv fn perform_instr(c: EvalClause, mut fr: EvalFrame, x: EvalInstr) {
         (.Default, _) => {
             set_int(mut fr, x.dst, if get_int(c, fr, x.c) == 0 { get_int(c, fr, x.b) } else { get_int(c, fr, x.a) })
         }
-        (.Len, .Texts) => set_length(mut fr, x.dst, text_char_len(mut fr, c, x.a))
+        (.Len, .Texts) => set_length(mut fr, x.dst, text_char_len(c, lits, mut fr, x.a))
         (.Len, _) => set_int(mut fr, x.dst, get_int(c, fr, x.a))
         (.In, .Texts) => {
             let t = get_text(c, fr, x.a)
-            let ok = if t.literal >= 0 { member_u64(x.set.literals.view_of(), t.literal.to_u64()) } else { x.set.texts.contains(t.s) }
+            let ok = if t.source < 0 {
+                member_u64(x.set.literals.view_of(), (-1 - t.source).to_u64())
+            } else {
+                member_text(lits, fr, x.set.texts.view_of(), t)
+            }
             set_bool(mut fr, x.dst, ok)
         }
         (.In, .Decimals) => set_bool(mut fr, x.dst, member_dec(x.set.decimals.view_of(), get_dec(c, fr, x.a)))
         (.In, .Floats) => set_bool(mut fr, x.dst, member_f64(x.set.floats.view_of(), get_float(c, fr, x.a)))
         (_, .Texts) => {
-            let ta = get_text(c, fr, x.a)
-            let tb = get_text(c, fr, x.b)
-            let eq = if ta.literal >= 0 && tb.literal >= 0 { ta.literal == tb.literal } else { ta.s == tb.s }
+            let eq = same_text(lits, fr, get_text(c, fr, x.a), get_text(c, fr, x.b))
             set_bool(mut fr, x.dst, eq == (x.op == .Eq))
         }
         (.Range, .Decimals) => {
-            let v = get_dec(c, fr, x.a)
-            let ok = compare_rule_decimal(get_dec(c, fr, x.b), v) != Ordering.Greater
-                && compare_rule_decimal(v, get_dec(c, fr, x.c)) != Ordering.Greater
+            let ok = compare_rule_decimal(get_dec(c, fr, x.b), get_dec(c, fr, x.a)) != Ordering.Greater
+                && compare_rule_decimal(get_dec(c, fr, x.a), get_dec(c, fr, x.c)) != Ordering.Greater
             set_bool(mut fr, x.dst, ok)
         }
         (.Range, .Floats) => {
@@ -616,7 +609,7 @@ priv fn perform_instr(c: EvalClause, mut fr: EvalFrame, x: EvalInstr) {
     }
 }
 
-priv fn condition_holds(c: EvalClause, mut fr: EvalFrame, cond: EvalCondition) -> bool {
+priv fn condition_holds(c: EvalClause, lits: [str], mut fr: EvalFrame, cond: EvalCondition) -> bool {
     for k in cond.nans {
         let fv = fr.floats[k]
         if fv != fv {
@@ -624,7 +617,7 @@ priv fn condition_holds(c: EvalClause, mut fr: EvalFrame, cond: EvalCondition) -
         }
     }
     for k in cond.from..cond.upto {
-        perform_instr(c, mut fr, c.code[k])
+        perform_instr(c, lits, mut fr, c.code[k])
     }
     get_int(c, fr, cond.result) != 0
 }
@@ -639,16 +632,15 @@ priv fn pick_msg(first: Option<str>, second: Option<str>, fallback: str) -> str 
     }
 }
 
-priv fn longer_than_bound(mut fr: EvalFrame, slot: u64, bound: u64) -> bool {
-    let s = fr.texts[slot].s
-    if s.len() <= bound {
+/// Whether an argument has more than `bound` characters, counting no further.
+priv fn longer_than_bound(lits: [str], mut fr: EvalFrame, slot: u64, bound: u64) -> bool {
+    let bytes: [u8] = text_view(lits, fr, fr.texts[slot])
+    if bytes.len() <= bound {
         return false
     }
-    let bs = std.bytes.of_str(s)
-    let view = bs.view_of()
     let count: u64 = 0
-    for i in 0..view.len() {
-        if (view[i] & 0xC0) != 0x80 {
+    for b in bytes {
+        if (b & 0xC0) != 0x80 {
             count += 1
             if count > bound {
                 return true
@@ -667,11 +659,12 @@ priv fn digits_value(s: str, from: u64, upto: u64) -> i64 {
     acc
 }
 
-priv fn match_is_step(c: EvalClause, mut fr: EvalFrame, is_step: EvalIs) -> Option<str> {
-    let s = fr.texts[is_step.text].s.clone()
+priv fn match_is_step(c: EvalClause, lits: [str], mut fr: EvalFrame, is_step: EvalIs) -> Option<str> {
+    // the text of an `is` is a whole argument
+    let subject = fr.texts[is_step.text]
     let ntags = is_step.matcher.auto.layout.tag_of.len()
     let marks = Vec.filled<i64>(4 * ntags, -1)
-    if !run_matcher(is_step.matcher, s, mut marks) {
+    if !run_matcher(is_step.matcher, text_view(lits, fr, subject), mut marks) {
         return .Some(pick_msg(is_step.message, .None, "does not match"))
     }
     for tk in is_step.texts {
@@ -683,7 +676,7 @@ priv fn match_is_step(c: EvalClause, mut fr: EvalFrame, is_step: EvalIs) -> Opti
             let from = marks[4 * tk.tag].to_u64()
             let upto = marks[4 * tk.tag + 2].to_u64()
             let chars = marks[4 * tk.tag + 3] - marks[4 * tk.tag + 1]
-            fr.texts[tk.slot.to_u64()] = EvalText { s: s[from..upto].clone(), chars, literal: -1 }
+            fr.texts[tk.slot.to_u64()] = EvalText { source: subject.source, from, upto, chars }
         }
     }
     for af in is_step.after {
@@ -696,7 +689,7 @@ priv fn match_is_step(c: EvalClause, mut fr: EvalFrame, is_step: EvalIs) -> Opti
                 if took {
                     let from = marks[4 * tag].to_u64()
                     let upto = marks[4 * tag + 2].to_u64()
-                    let v = digits_value(s, from, upto)
+                    let v = digits_value(text_view(lits, fr, subject), from, upto)
                     if slot >= 0 {
                         set_int(mut fr, slot.to_u64(), v)
                     }
@@ -709,7 +702,7 @@ priv fn match_is_step(c: EvalClause, mut fr: EvalFrame, is_step: EvalIs) -> Opti
                 let took = marks[4 * tag + 2] >= 0
                 if took {
                     for cond in conditions {
-                        if !condition_holds(c, mut fr, cond) {
+                        if !condition_holds(c, lits, mut fr, cond) {
                             return .Some(pick_msg(cond.otherwise, is_step.message, "a condition does not hold"))
                         }
                     }
@@ -720,21 +713,21 @@ priv fn match_is_step(c: EvalClause, mut fr: EvalFrame, is_step: EvalIs) -> Opti
     .None
 }
 
-priv fn run_clause_steps(c: EvalClause, mut fr: EvalFrame) -> Option<str> {
+priv fn run_clause_steps(c: EvalClause, lits: [str], mut fr: EvalFrame) -> Option<str> {
     for step in c.steps {
         match step {
             .Is(is_step) => {
                 if is_step.bound is .Some(b) {
-                    if longer_than_bound(mut fr, is_step.text, b) {
+                    if longer_than_bound(lits, mut fr, is_step.text, b) {
                         return .Some("longer than ${b} characters")
                     }
                 }
-                if match_is_step(c, mut fr, is_step) is .Some(msg) {
+                if match_is_step(c, lits, mut fr, is_step) is .Some(msg) {
                     return .Some(move msg)
                 }
             }
             .Condition(cond) => {
-                if !condition_holds(c, mut fr, cond) {
+                if !condition_holds(c, lits, mut fr, cond) {
                     return .Some(pick_msg(cond.otherwise, .None, "a condition does not hold"))
                 }
             }
@@ -750,7 +743,7 @@ priv fn put_decoded(mut fr: EvalFrame, v: Decoded, read: EvalRead) -> bool {
             (.Nested(binds), .Case { tag: _, args, record_case: _ }) => fill_binds(mut fr, args.view_of(), binds.view_of())
             (.Value { kind: .Text, slot, steps }, .Str(s)) => {
                 fr.steps += steps * s.len()
-                fr.texts[slot] = EvalText { s: s.clone(), chars: -1, literal: -1 }
+                put_text(mut fr, slot, s)
                 true
             }
             (.Value { kind: .ByteString, slot, steps: _ }, .Byt(bs)) => {
@@ -808,78 +801,78 @@ priv fn fill_binds(mut fr: EvalFrame, args: [Decoded], binds: [EvalBind]) -> boo
     true
 }
 
-priv fn run_eval_clause(c: EvalClause, args: [Decoded]) -> (Option<str>, u64) {
+priv fn run_eval_clause(c: EvalClause, lits: [str], args: [Decoded]) -> (Option<str>, u64) {
     let fr = make_eval_frame(c)
     let failed: Option<str> = if fill_binds(mut fr, args, c.binds.view_of()) {
-        run_clause_steps(c, mut fr)
+        run_clause_steps(c, lits, mut fr)
     } else {
         Option.None
     }
     (move failed, fr.steps)
 }
 
-priv fn check_tag_clause(c: EvalClause, tag: str) -> (Option<str>, u64) {
+priv fn case_clause(move c: EvalClause) -> CaseClause {
+    if c.binds.is_empty() {
+        // Without an argument it has only literals, compared by their numbers.
+        let (failed, _) = run_eval_clause(c, [], [])
+        .Always(move failed)
+    } else {
+        .Reads(move c)
+    }
+}
+
+priv fn run_case_clause(rule: CompiledRule, lits: [str], tag: str, args: [Decoded]) -> (Option<str>, u64) {
+    let .Some(clause) = rule.cases.get_view(tag) else { return (.None, 0) }
+    match clause {
+        .Reads(c) => run_eval_clause(c, lits, args)
+        .Always(failed) => (failed.clone(), 0)
+    }
+}
+
+priv fn check_tag_clause(c: EvalClause, lits: [str], tag: str) -> (Option<str>, u64) {
     let fr = make_eval_frame(c)
-    fr.texts[0] = EvalText { s: tag.clone(), chars: -1, literal: -1 }
-    let failed = run_clause_steps(c, mut fr)
+    put_text(mut fr, 0, tag)
+    let failed = run_clause_steps(c, lits, mut fr)
     (move failed, fr.steps + c.tag_steps * tag.len())
 }
 
-/// Evaluate a compiled rule's tag clause directly on a tag name.
-pub fn eval_rule_tag(rule: CompiledRule, tag: str) -> (Option<str>, u64) {
+/// Evaluate a compiled rule's tag clause directly on a tag name. `lits` are the
+/// string literals of the rule's file.
+pub fn eval_rule_tag(rule: CompiledRule, lits: [str], tag: str) -> (Option<str>, u64) {
     match rule.tag_clause {
-        .Some(tc) => check_tag_clause(tc, tag)
+        .Some(tc) => check_tag_clause(tc, lits, tag)
         .None => (.None, 0)
     }
 }
 
-/// Evaluate a compiled rule on a decoded value (rules.md §9.1).
-/// Returns `(failure_message_opt, steps_taken)`.
-pub fn eval_rule(rule: CompiledRule, v: Decoded) -> (Option<str>, u64) {
-    match v {
-        .Case { tag, args, record_case: _ } => {
-            if rule.tag_clause is .Some(tc) {
-                if !args.is_empty() {
-                    let msg = if !tc.steps.is_empty() && tc.steps[0] is .Is(is_s) {
-                        pick_msg(is_s.message, .None, "does not match")
-                    } else {
-                        "does not match"
-                    }
-                    return (.Some(move msg), 0)
-                }
-                let (tf, tsteps) = check_tag_clause(tc, tag)
-                if tf.is_some() {
-                    return (move tf, tsteps)
-                }
-                if rule.cases.get_view(tag) is .Some(cc) {
-                    let (cf, csteps) = run_eval_clause(cc, args.view_of())
-                    return (move cf, tsteps + csteps)
-                }
-                (.None, tsteps)
+/// Evaluate a compiled rule on a decoded value (rules.md §9.1); `lits` are the
+/// string literals of its file. Returns `(failure_message_opt, steps_taken)`.
+pub fn eval_rule(rule: CompiledRule, lits: [str], v: Decoded) -> (Option<str>, u64) {
+    let (tag, bare) = match v {
+        .Case { tag, args, .. } => (tag.clone(), args.is_empty())
+        .Unknown { tag, args } => (tag.clone(), args.is_empty())
+        _ => return (.None, 0)
+    }
+    let steps: u64 = 0
+    if rule.tag_clause is .Some(tc) {
+        if !bare {
+            let msg = if !tc.steps.is_empty() && tc.steps[0] is .Is(is_s) {
+                pick_msg(is_s.message, .None, "does not match")
             } else {
-                if rule.cases.get_view(tag) is .Some(cc) {
-                    run_eval_clause(cc, args.view_of())
-                } else {
-                    (.None, 0)
-                }
+                "does not match"
             }
+            return (.Some(move msg), 0)
         }
-        .Unknown { tag, args } => {
-            if rule.tag_clause is .Some(tc) {
-                if !args.is_empty() {
-                    let msg = if !tc.steps.is_empty() && tc.steps[0] is .Is(is_s) {
-                        pick_msg(is_s.message, .None, "does not match")
-                    } else {
-                        "does not match"
-                    }
-                    (.Some(move msg), 0)
-                } else {
-                    check_tag_clause(tc, tag)
-                }
-            } else {
-                (.None, 0)
-            }
+        let (failed, tag_steps) = check_tag_clause(tc, lits, tag)
+        if failed.is_some() {
+            return (move failed, tag_steps)
         }
-        _ => (.None, 0)
+        steps = tag_steps
+    }
+    if v is .Case { args, .. } {
+        let (failed, more) = run_case_clause(rule, lits, tag, args.view_of())
+        (move failed, steps + more)
+    } else {
+        (.None, steps)
     }
 }

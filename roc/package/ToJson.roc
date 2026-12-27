@@ -59,6 +59,7 @@ ToJson := [].{
 	## `lines` with your own limits for each haus value.
 	lines_with : List(a), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Value.Limits -> Try(Str, Encode.Error)
 	lines_with = |values, writer, limits| {
+		Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "" })?
 		var $out = []
 		for v in values {
 			line = to_str_with(v, writer, limits).map_err(|e| { ..e, path: "[${$out.len().to_str()}]${e.path}" })?
@@ -345,6 +346,7 @@ expect Value.tag("A", []).map_ok(|v| ToJson.to_str(v, ToJson.any)) == Ok(Ok("{\"
 # DEL, C1 and bidi controls are escaped.
 expect ToJson.to_str("a\u(7F)\u(85)\u(202E)", ToJson.str) == Ok("\"a\\u007f\\u0085\\u202e\"")
 expect ToJson.lines([1, 2], ToJson.u8) == Ok("1\n2\n")
+expect ToJson.lines_with([], ToJson.u8, { ..Value.default_limits, max_depth: 1025 }).map_err(|e| e.code) == Err("unsupported-depth")
 expect ToJson.to_str([("a", 1), ("a", 2)], |m, e| ToJson.map(m, e, ToJson.i32)).map_err(|e| (e.code, e.path)) == Err(("duplicate-key", ".a"))
 
 at_most : U64 -> Value.Limits

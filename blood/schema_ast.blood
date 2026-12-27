@@ -83,4 +83,6 @@ pub struct SchemaFile {
     pub imports: Vec<SchemaImport>
     pub defs: Vec<SchemaDef>
     pub tops: Vec<RuleTop>
+    /// The length of its text, for the meter of loading (spec §14).
+    pub bytes: u64 = 0
 }

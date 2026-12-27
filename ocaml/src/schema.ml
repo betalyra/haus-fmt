@@ -309,6 +309,9 @@ let compile = compile_with std_time
 let std_uuid = std_file "uuid"
 let std_uuid_defs = (compile [| plain_source ~standard:true ~prefix:"std/uuid" std_uuid |]).defs
 
+(* The types of both standard modules. *)
+let std_defs = Tbl.fold (fun name (_, d) l -> (name, d) :: l) std_time std_uuid_defs
+
 (* What an import of a standard module leads to. *)
 let std_module (i : A.import) name =
   match name with

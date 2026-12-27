@@ -91,16 +91,16 @@ priv struct RawNotice {
 }
 
 priv struct NameTable {
-    by_text: Map<str, u64>
+    by_text: std.BTreeMap<str, u64>
     texts: Vec<str>
 }
 
 priv fn NameTable.new() -> NameTable {
-    NameTable { by_text: Map.new(), texts: [] }
+    NameTable { by_text: std.BTreeMap.new(), texts: [] }
 }
 
 priv fn NameTable.intern(mut nt: NameTable, s: str) -> u64 {
-    if nt.by_text.lookup(s) is .Some(id) {
+    if nt.by_text.get_cloned(s) is .Some(id) {
         return id
     }
     let id = nt.texts.len()
@@ -225,8 +225,11 @@ priv fn check_attrs(
 
 // ── Tarjan SCC (iterative) ──
 
-priv fn tarjan_scc(edges: [Vec<u64>]) -> Vec<u64> {
+priv fn tarjan_scc(edges: [Vec<u64>], mut cost: LoadCost) -> Vec<u64> fails { Error } {
     let n = edges.len()
+    for e in edges {
+        cost.step(1, 1, 2 + e.len())?
+    }
     let index = Vec.filled<i64>(n, -1)
     let low = Vec.filled<i64>(n, 0)
     let comp = Vec.filled<i64>(n, -1)
@@ -338,13 +341,13 @@ priv fn read_ty(
     standard: bool,
     def_idx: u64,
     def_deprecated: bool,
-    scope: Map<str, ScopeTarget>,
-    params: Map<str, u64>,
+    scope: std.BTreeMap<str, ScopeTarget>,
+    params: std.BTreeMap<str, u64>,
     t: SchemaTy,
 ) -> u64 fails { Error } {
     match t {
         .Param { name, pos } => {
-            let .Some(pi) = params.lookup(name) else {
+            let .Some(pi) = params.get_cloned(name) else {
                 fail Error.at("unknown-parameter", pos.line, pos.col, "unknown parameter ${quote_text(name)}: declare it after the type's name")
             }
             let id = ctx.nodes.len()
@@ -352,7 +355,7 @@ priv fn read_ty(
             id
         }
         .Name { name, pos, args } => {
-            if scope.lookup(name) is .Some(target) {
+            if scope.get_cloned(name) is .Some(target) {
                 match target {
                     .Time(tname) => {
                         if !args.is_empty() {
@@ -497,11 +500,11 @@ priv fn resolve_spread_target(
     unit_idx: u64,
     standard: bool,
     def_deprecated: bool,
-    scope: Map<str, ScopeTarget>,
+    scope: std.BTreeMap<str, ScopeTarget>,
     sp: SchemaSpread,
     want: str,
 ) -> u64 fails { Error } {
-    if scope.lookup(sp.name) is .Some(target) {
+    if scope.get_cloned(sp.name) is .Some(target) {
         match target {
             .Time(_) => fail Error.at("invalid-spread", sp.pos.line, sp.pos.col, "${quote_text(sp.name)} is a type of a standard module, which can't be spread")
             .Def { unit_idx: tu, place: tp } => {
@@ -536,7 +539,7 @@ priv fn resolve_spread_target(
     }
 }
 
-priv fn follow_nodes(defs: [GDef], nodes: [GNode], count_secrets: bool) -> Vec<GEnd> fails { Error } {
+priv fn follow_nodes(defs: [GDef], nodes: [GNode], count_secrets: bool, mut cost: LoadCost) -> Vec<GEnd> fails { Error } {
     let n = nodes.len()
     let out = Vec.filled<GEnd>(n, GEnd { node: 0, param: .None, secrets: 0 })
     // 0 = unvisited, 1 = on stack, 2 = done
@@ -552,6 +555,7 @@ priv fn follow_nodes(defs: [GDef], nodes: [GNode], count_secrets: bool) -> Vec<G
         while !stack.is_empty() {
             let top = stack.len() - 1
             let cur = stack[top]
+            cost.step(nodes[cur].pos.line, nodes[cur].pos.col, 1)?
             let resolved: Option<GEnd> = .None
             let need: Option<u64> = .None
 
@@ -635,7 +639,7 @@ priv fn node_parts(kind: GNodeKind) -> Vec<u64> {
     }
 }
 
-priv fn check_growing_recursion(defs: [GDef], nodes: [GNode]) fails { Error } {
+priv fn check_growing_recursion(defs: [GDef], nodes: [GNode], mut cost: LoadCost) fails { Error } {
     let first = Vec.filled<u64>(defs.len(), 0)
     let total_params: u64 = 0
     for d in 0..defs.len() {
@@ -657,6 +661,7 @@ priv fn check_growing_recursion(defs: [GDef], nodes: [GNode]) fails { Error } {
 
     for n in 0..nodes.len() {
         let own = total_params + n
+        cost.step(nodes[n].pos.line, nodes[n].pos.col, 1)?
         if nodes[n].kind is .Named { def_idx, args } {
             for i in 0..args.len() {
                 let a = args[i]
@@ -677,6 +682,7 @@ priv fn check_growing_recursion(defs: [GDef], nodes: [GNode]) fails { Error } {
             _ => {
                 let ps = node_parts(nodes[n].kind)
                 let cur: i64 = -1
+                cost.step(nodes[n].pos.line, nodes[n].pos.col, ps.len())?
                 for a in ps {
                     let w = vertex[a]
                     if w < 0 || w == cur {
@@ -696,7 +702,7 @@ priv fn check_growing_recursion(defs: [GDef], nodes: [GNode]) fails { Error } {
         }
     }
 
-    let comp = tarjan_scc(edges.view_of())
+    let comp = tarjan_scc(edges.view_of(), mut cost)?
     for i in 0..pass_n.len() {
         if comp[pass_v[i]] == comp[pass_w[i]] {
             let x = nodes[pass_n[i]]
@@ -705,7 +711,7 @@ priv fn check_growing_recursion(defs: [GDef], nodes: [GNode]) fails { Error } {
     }
 }
 
-priv fn compute_order(defs: [GDef], nodes: [GNode], ends: [GEnd]) -> Vec<u64> fails { Error } {
+priv fn compute_order(defs: [GDef], nodes: [GNode], ends: [GEnd], mut cost: LoadCost) -> Vec<u64> fails { Error } {
     let nd = defs.len()
     let edges: Vec<Vec<u64>> = Vec.with_capacity(nd)
     for _ in 0..nd {
@@ -714,6 +720,7 @@ priv fn compute_order(defs: [GDef], nodes: [GNode], ends: [GEnd]) -> Vec<u64> fa
     for x in nodes {
         match x.kind {
             .Record { closed: _, members } | .Variant { closed: _, members } => {
+                cost.step(x.pos.line, x.pos.col, members.len())?
                 for m in members {
                     if m is .Spread { def_idx, pos: _ } {
                         edges[x.def_idx].push(def_idx)
@@ -726,6 +733,7 @@ priv fn compute_order(defs: [GDef], nodes: [GNode], ends: [GEnd]) -> Vec<u64> fa
     for d in 0..nd {
         let cur = defs[d].root
         while true {
+            cost.step(defs[d].src_type_pos.line, defs[d].src_type_pos.col, 1)?
             match nodes[cur].kind {
                 .Named { def_idx: e, args } => {
                     edges[d].push(e)
@@ -738,7 +746,7 @@ priv fn compute_order(defs: [GDef], nodes: [GNode], ends: [GEnd]) -> Vec<u64> fa
             }
         }
     }
-    let comp = tarjan_scc(edges.view_of())
+    let comp = tarjan_scc(edges.view_of(), mut cost)?
     let cyclic = on_cycle_flags(edges.view_of(), comp.view_of())
     let order = Vec.filled<u64>(nd, 0)
     for d in 0..nd {
@@ -756,6 +764,7 @@ priv fn compute_sizes(
     nodes: [GNode],
     ends: [GEnd],
     order: [u64],
+    mut cost: LoadCost,
 ) -> (Vec<GShape>, Vec<u64>) fails { Error } {
     let shapes = Vec.filled<GShape>(nodes.len(), GShape { members: 0, reserved: false })
     let entries = Vec.filled<u64>(defs.len(), 0)
@@ -765,6 +774,7 @@ priv fn compute_sizes(
         for n in x.first..x.root_end {
             match nodes[n].kind {
                 .Record { closed: _, members } => {
+                    cost.step(nodes[n].pos.line, nodes[n].pos.col, members.len())?
                     let count: u64 = 0
                     let res = false
                     for m in members {
@@ -792,6 +802,7 @@ priv fn compute_sizes(
                     shapes[n] = GShape { members: count, reserved: res }
                 }
                 .Variant { closed: _, members } => {
+                    cost.step(nodes[n].pos.line, nodes[n].pos.col, members.len())?
                     let count: u64 = 0
                     let res = false
                     for m in members {
@@ -841,9 +852,9 @@ priv struct InstCtx {
     cases: Vec<CompiledCase>
     todo: Vec<u64>
     own: Vec<u64>
-    terms: Map<str, u64>
+    terms: std.BTreeMap<str, u64>
     around: Map<u64, u64>
-    basics: Map<str, u64>
+    basics: std.BTreeMap<str, u64>
     in_argument: Vec<bool>
     occurs: Vec<Vec<u64>>
     seen: Vec<u64>
@@ -966,7 +977,7 @@ priv fn make_prelude_variant(mut st: InstCtx, kind: CompiledVariantKind, tags: [
 
 priv fn apply_def(mut st: InstCtx, d: u64, move args: Vec<u64>, pos: SrcPos) -> u64 fails { Error } {
     let key = key_of_ints("A${d}", args.view_of())
-    if st.terms.lookup(key) is .Some(tid) {
+    if st.terms.get_cloned(key) is .Some(tid) {
         return tid
     }
     pay_def(mut st, d, pos)?
@@ -992,7 +1003,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
         let tid: u64 = match node.kind {
             .Basic(b) => {
                 let bk = builtin_key_name(b)
-                if st.basics.lookup(bk) is .Some(existing) {
+                if st.basics.get_cloned(bk) is .Some(existing) {
                     existing
                 } else {
                     let t = st.add_ty(.Builtin(move b))
@@ -1001,7 +1012,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                 }
             }
             .Bool => {
-                if st.terms.lookup("Bool") is .Some(existing) {
+                if st.terms.get_cloned("Bool") is .Some(existing) {
                     existing
                 } else {
                     let t = make_prelude_variant(mut st, .Bool, ["False", "True"], [.Nothing, .Nothing])
@@ -1029,7 +1040,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                 match wrap {
                     .Array => {
                         let k = "Arr:${it}"
-                        if in_arg && st.terms.lookup(k) is .Some(ex) {
+                        if in_arg && st.terms.get_cloned(k) is .Some(ex) {
                             ex
                         } else {
                             let t = st.add_ty(.Array(it))
@@ -1041,7 +1052,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                     }
                     .Map => {
                         let k = "Map:${it}"
-                        if in_arg && st.terms.lookup(k) is .Some(ex) {
+                        if in_arg && st.terms.get_cloned(k) is .Some(ex) {
                             ex
                         } else {
                             let t = st.add_ty(.Map(it))
@@ -1053,7 +1064,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                     }
                     .Secret => {
                         let k = "Sec:${it}"
-                        if in_arg && st.terms.lookup(k) is .Some(ex) {
+                        if in_arg && st.terms.get_cloned(k) is .Some(ex) {
                             ex
                         } else {
                             let t = st.add_ty(.Secret(it))
@@ -1065,7 +1076,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                     }
                     .Maybe => {
                         let k = "May:${it}"
-                        if in_arg && st.terms.lookup(k) is .Some(ex) {
+                        if in_arg && st.terms.get_cloned(k) is .Some(ex) {
                             ex
                         } else {
                             let t = make_prelude_variant(mut st, .Maybe, ["None", "Some"], [.Nothing, .Args([it])])
@@ -1081,7 +1092,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                 let et = made[err_ty - first]
                 let ot = made[ok_ty - first]
                 let k = "Res:${et}:${ot}"
-                if in_arg && st.terms.lookup(k) is .Some(ex) {
+                if in_arg && st.terms.get_cloned(k) is .Some(ex) {
                     ex
                 } else {
                     let t = make_prelude_variant(mut st, .Normal, ["Err", "Ok"], [.Args([et]), .Args([ot])])
@@ -1097,7 +1108,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                     occ_ids.push(inst_args[p])
                 }
                 let k = key_of_ints("Rec:${n}", occ_ids.view_of())
-                if in_arg && st.terms.lookup(k) is .Some(ex) {
+                if in_arg && st.terms.get_cloned(k) is .Some(ex) {
                     ex
                 } else {
                     st.shape_gen += 1
@@ -1155,7 +1166,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                     occ_ids.push(inst_args[p])
                 }
                 let k = key_of_ints("Var:${n}", occ_ids.view_of())
-                if in_arg && st.terms.lookup(k) is .Some(ex) {
+                if in_arg && st.terms.get_cloned(k) is .Some(ex) {
                     ex
                 } else {
                     st.shape_gen += 1
@@ -1209,7 +1220,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
         if !template {
             let se = st.secrets[n]
             let extra: u64 = match se.param {
-                .Some(pi) => st.around.lookup(inst_args[pi]) ?? 0
+                .Some(pi) => st.around.get_cloned(inst_args[pi]) ?? 0
                 .None => 0
             }
             let total_sec = se.secrets + extra
@@ -1246,7 +1257,22 @@ priv fn lead_inst(mut st: InstCtx, start_iid: u64) fails { Error } {
     }
 }
 
-priv fn mark_secrets_inside(mut st: InstCtx) {
+/// The parts of a type, each of which the passes over the finished types look at.
+priv fn count_type_parts(mut st: InstCtx) fails { Error } {
+    let parts = st.cases.len()
+    for t in st.types {
+        parts = sat_add(parts, match t.shape {
+            .Record(rec) => 1 + rec.fields.len()
+            .Variant(var) => 1 + var.cases.len()
+            _ => 1
+        })
+    }
+    st.cost.step(1, 1, parts)?
+}
+
+priv fn mark_secrets_inside(mut st: InstCtx) fails { Error } {
+    count_type_parts(mut st)?
+
     let nt = st.types.len()
     let ntotal = nt + st.cases.len()
     let around: Vec<Vec<u64>> = Vec.with_capacity(ntotal)
@@ -1328,7 +1354,9 @@ priv fn mark_secrets_inside(mut st: InstCtx) {
     }
 }
 
-priv fn find_uninhabited(st: InstCtx) -> Vec<u64> {
+priv fn find_uninhabited(mut st: InstCtx) -> Vec<u64> fails { Error } {
+    count_type_parts(mut st)?
+
     let nt = st.types.len()
     let ntotal = nt + st.cases.len()
     let waits = Vec.filled<u64>(ntotal, 0)
@@ -1447,7 +1475,7 @@ priv fn find_uninhabited(st: InstCtx) -> Vec<u64> {
     if empty_insts.is_empty() {
         return []
     }
-    let comp = tarjan_scc(leads.view_of())
+    let comp = tarjan_scc(leads.view_of(), mut st.cost)?
     let back = on_cycle_flags(leads.view_of(), comp.view_of())
     let told = Vec.filled<bool>(st.defs.len(), false)
     let out: Vec<u64> = []
@@ -1551,9 +1579,9 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
     }
 
     // Export map for each unit (first def by name).
-    let exports: Vec<Map<str, u64>> = Vec.with_capacity(units.len())
+    let exports: Vec<std.BTreeMap<str, u64>> = Vec.with_capacity(units.len())
     for u in 0..units.len() {
-        let em: Map<str, u64> = Map.new()
+        let em: std.BTreeMap<str, u64> = std.BTreeMap.new()
         for place in 0..files[u].defs.len() {
             let dname = files[u].defs[place].name
             if !em.contains(dname) {
@@ -1564,9 +1592,9 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
     }
 
     // Build scopes for each unit.
-    let scopes: Vec<Map<str, ScopeTarget>> = Vec.with_capacity(files.len())
+    let scopes: Vec<std.BTreeMap<str, ScopeTarget>> = Vec.with_capacity(files.len())
     for u in 0..files.len() {
-        let scope: Map<str, ScopeTarget> = Map.new()
+        let scope: std.BTreeMap<str, ScopeTarget> = std.BTreeMap.new()
         for imp_i in 0..files[u].imports.len() {
             let imp = files[u].imports[imp_i]
             let target = units[u].imports[imp_i]
@@ -1582,7 +1610,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
                         scope.insert(np.name.clone(), .Time(np.name.clone()))
                     }
                     .Unit(target_u) => {
-                        match exports[target_u].lookup(np.name) {
+                        match exports[target_u].get_cloned(np.name) {
                             .Some(place) => scope.insert(np.name.clone(), .Def { unit_idx: target_u, place })
                             .None => fail wrap_unit_error(units[u], Error.at("unknown-import", np.pos.line, np.pos.col, "the module has no type ${quote_text(np.name)}"))
                         }
@@ -1598,7 +1626,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
             if scope.contains(d.name) {
                 fail wrap_unit_error(units[u], Error.at("duplicate-type", d.type_pos.line, d.type_pos.col, "the type ${quote_text(d.name)} is defined twice, or imported and defined"))
             }
-            let seen_p: Set<str> = Set.new()
+            let seen_p: std.BTreeSet<str> = std.BTreeSet.new()
             for prm in d.params {
                 if prm.name.byte(0) == '_' {
                     fail wrap_unit_error(units[u], Error.at("invalid-parameter", prm.pos.line, prm.pos.col, "a type parameter starts with '_': ${quote_text(prm.name)}"))
@@ -1653,7 +1681,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
             let d_idx = rctx.first_of[u] + place
             let src = files[u].defs[place]
             let first = rctx.nodes.len()
-            let params: Map<str, u64> = Map.new()
+            let params: std.BTreeMap<str, u64> = std.BTreeMap.new()
             for pi in 0..src.params.len() {
                 params.insert(src.params[pi].name.clone(), pi)
             }
@@ -1685,11 +1713,16 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         }
     }
 
-    let secrets = follow_nodes(gdefs.view_of(), rctx.nodes.view_of(), true)?
-    let ends = follow_nodes(gdefs.view_of(), rctx.nodes.view_of(), false)?
-    check_growing_recursion(gdefs.view_of(), rctx.nodes.view_of())?
-    let order = compute_order(gdefs.view_of(), rctx.nodes.view_of(), ends.view_of())?
-    let (shapes, entries) = compute_sizes(gdefs.view_of(), rctx.nodes.view_of(), ends.view_of(), order.view_of())?
+    let bytes: u64 = 0
+    for f in files {
+        bytes = sat_add(bytes, f.bytes)
+    }
+    let cost = LoadCost.with_bytes(bytes)
+    let secrets = follow_nodes(gdefs.view_of(), rctx.nodes.view_of(), true, mut cost)?
+    let ends = follow_nodes(gdefs.view_of(), rctx.nodes.view_of(), false, mut cost)?
+    check_growing_recursion(gdefs.view_of(), rctx.nodes.view_of(), mut cost)?
+    let order = compute_order(gdefs.view_of(), rctx.nodes.view_of(), ends.view_of(), mut cost)?
+    let (shapes, entries) = compute_sizes(gdefs.view_of(), rctx.nodes.view_of(), ends.view_of(), order.view_of(), mut cost)?
 
     // Facts for instance sharing: in_argument & occurs.
     let nn = rctx.nodes.len()
@@ -1715,6 +1748,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
             _ => ()
         }
     }
+    let looked_at: u64 = 0
     let start_of: Vec<u64> = Vec.with_capacity(nn)
     for i in 0..nn {
         start_of.push(i)
@@ -1729,6 +1763,8 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
             && in_argument[i]
             && gdefs[rctx.nodes[i].def_idx].info.arity > 0
         {
+            // Each level of nesting looks at all inside it: counted below, once it is paid for.
+            looked_at = sat_add(looked_at, i - start_of[i])
             let seen_occ: Set<u64> = Set.new()
             for k in start_of[i]..i {
                 if rctx.nodes[k].kind is .Param(pi) {
@@ -1742,23 +1778,21 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
 
     let seen_size = rctx.names.texts.len() + 8
     let notices = move rctx.notices
-    let init_cost = LoadCost.with_bytes(rctx.nodes.len() * 16)
-    init_cost.step(1, 1, rctx.nodes.len())?
     let ist = InstCtx {
         defs: move gdefs
         nodes: move rctx.nodes
         ends: move ends
         secrets: move secrets
         entries: move entries
-        cost: move init_cost
+        cost: move cost
         types: []
         insts: []
         cases: []
         todo: []
         own: Vec.filled<u64>(num, UNMADE_TID)
-        terms: Map.new()
+        terms: std.BTreeMap.new()
         around: Map.new()
-        basics: Map.new()
+        basics: std.BTreeMap.new()
         in_argument: move in_argument
         occurs: move occurs
         seen: Vec.filled<u64>(seen_size, 0)
@@ -1771,6 +1805,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
     for d in 0..ist.defs.len() {
         pay_def(mut ist, d, ist.defs[d].src_type_pos)?
     }
+    ist.cost.step(1, 1, looked_at)?
     let own_iids: Vec<u64> = Vec.with_capacity(ist.defs.len())
     for d in 0..ist.defs.len() {
         let arity = ist.defs[d].info.arity
@@ -1807,7 +1842,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
             lead_inst(mut ist, iid)?
         }
     }
-    mark_secrets_inside(mut ist)
+    mark_secrets_inside(mut ist)?
 
     // Later warnings: spread-drops-rule, no-json-form, uninhabited-type.
     for n in 0..ist.nodes.len() {
@@ -1853,7 +1888,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         }
     }
 
-    let uninhab = find_uninhabited(ist)
+    let uninhab = find_uninhabited(mut ist)?
     for d in uninhab {
         if !ist.defs[d].info.standard {
             notices.push(RawNotice {
@@ -1906,7 +1941,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
     let left_out = w_idxs.len() - kept
 
     let out_defs: Vec<CompiledDef> = Vec.with_capacity(ist.defs.len())
-    let entry_defs: Map<str, u64> = Map.new()
+    let entry_defs: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for d in 0..ist.defs.len() {
         if ist.defs[d].in_unit == 0 {
             entry_defs.insert(ist.defs[d].src_name.clone(), d)
@@ -1922,13 +1957,15 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         names: move ist.names.texts
         entry_defs: move entry_defs
         rules: Map.new()
-        time_rules: Map.new()
+        rule_texts: []
+        time_rules: std.BTreeMap.new()
+        time_texts: []
         warnings: move warnings
         warnings_left_out: left_out
         cost: ist.cost
     }
 
-    let cost = compiled.cost.clone()
+    let rule_cost = compiled.cost.clone()
     let all_type_costs: Vec<TypeRuleCost> = []
     let all_rules: Map<u64, CompiledRule> = Map.new()
     for u in 0..files.len() {
@@ -1938,13 +1975,13 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
             pairs.push((place, base + place))
         }
         let fr = if standards[u] {
-            let std_cost = LoadCost.new()
+            let std_cost = LoadCost.with_bytes(files[u].bytes)
             match try load_file_rules(compiled, files[u], pairs.view_of(), mut std_cost) {
                 .Ok(r) => move r
                 .Err(e) => fail wrap_unit_error(units[u], e)
             }
         } else {
-            match try load_file_rules(compiled, files[u], pairs.view_of(), mut cost) {
+            match try load_file_rules(compiled, files[u], pairs.view_of(), mut rule_cost) {
                 .Ok(r) => move r
                 .Err(e) => fail wrap_unit_error(units[u], e)
             }
@@ -1955,24 +1992,28 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         for pair in pairs {
             let (_, di) = pair
             if fr.compiled.get_view(di) is .Some(cr) {
-                all_rules.insert(di, cr.to_owned())
+                let rule = cr.to_owned()
+                rule.file = u
+                all_rules.insert(di, move rule)
             }
         }
+        compiled.rule_texts.push(move fr.texts)
     }
-    let _ = sum_rule_steps(compiled, all_type_costs.view_of())?
+    let _ = sum_rule_steps(compiled, all_type_costs.view_of(), mut rule_cost)?
 
     compiled.rules = move all_rules
-    compiled.cost = cost
+    compiled.cost = rule_cost
     if need_time {
         let time_file = parse_schema_file(STD_TIME_SCHEMA)?
         let time_sc = check_schema_file_opts(time_file, false)?
-        let tr: Map<str, CompiledRule> = Map.new()
+        let tr: std.BTreeMap<str, CompiledRule> = std.BTreeMap.new()
         for di in 0..time_sc.defs.len() {
             if time_sc.rules.get_view(di) is .Some(cr) {
                 tr.insert(time_sc.defs[di].name.clone(), cr.to_owned())
             }
         }
         compiled.time_rules = move tr
+        compiled.time_texts = std.mem.take(mut time_sc.rule_texts[0])
     }
     move compiled
 }
