@@ -99,6 +99,15 @@ const steps = (n: number, f: (i: number, before: number) => string): string => r
 const array = (n: number, item: (i: number) => string): string => `[${rep(n, item, ",")}]`
 /** `n` characters, each run of its own in a set: every other ideograph. */
 const run = (i: number): string => String.fromCodePoint(0x4e00 + 2 * i)
+/**
+ * The i-th number of an order that looks random and never repeats. A processor learns an order that repeats, up to some
+ * length: small sizes would then be cheaper for each character than large ones, which looks like more than linear time.
+ */
+const scattered = (i: number): number => {
+  const x = Math.imul(i ^ (i >>> 15), 0x2c1b3c6d)
+  const y = Math.imul(x ^ (x >>> 12), 0x297a2d39)
+  return (y ^ (y >>> 15)) >>> 0
+}
 
 /** `type T = closed < T String >` with its conditions on `s`, and examples no loader runs. */
 const stringRule = (conditions: string, name = "T"): string =>
@@ -493,7 +502,7 @@ export const CELLS: readonly Cell[] = [
   },
   {
     construct: "chars", shape: "wide", op: "check", about: "256·n characters against a set of n runs", sizes: [125, 4000, 4000], refusable: true,
-    gen: (n) => ({ schema: `chars c = ${rep(n, (i) => `"${run(i)}"`, " | ")}\n${stringRule("s is c*")}`, type: "T", argument: true, data: rep(256 * n, (i) => run((i * 7919) % n)) }),
+    gen: (n) => ({ schema: `chars c = ${rep(n, (i) => `"${run(i)}"`, " | ")}\n${stringRule("s is c*")}`, type: "T", argument: true, data: rep(256 * n, (i) => run(scattered(i) % n)) }),
   },
 
   // ── binder
