@@ -46,94 +46,167 @@ priv fn parse_stream_case(data: [u8], case_idx: u64) -> Vec<haus.Value> fails { 
     move out
 }
 
+/// `--stream-stdin`: one stream from standard input, each value dropped once counted (timing.ts --flat).
+priv fn stream_stdin() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = haus.StreamReader.new()
+    let count: u64 = 0
+    let chunk = std.bytes.Bytes.with_capacity(65536)
+    while true {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        let out: Vec<haus.Value> = []
+        let end = n == 0
+        let res = if end { try r.finish(mut out) } else { try r.push(chunk.view_of(), mut out) }
+        if res is .Err(e) {
+            return err_place(e)
+        }
+        count += out.len()
+        if end {
+            break
+        }
+    }
+    "ok ${count}"
+}
+
+@derive(Copy, Eq)
+priv enum Mode {
+    Parse
+    Stream
+    Canonical
+    Rules
+    Format
+    Write
+}
+
+priv fn push_values(mut out: std.bytes.Bytes, values: [haus.Value], canonical: bool) {
+    out.push_str("ok [")
+    for j in 0..values.len() {
+        if j > 0 {
+            out.push_byte(',')
+        }
+        if canonical {
+            haus.write_json_string(mut out, haus.canonical(values[j]))
+        } else {
+            haus.write_fuzz_json(mut out, values[j])
+        }
+    }
+    out.push_byte(']')
+}
+
+/// The line of `--write`: each value alone, and the whole file.
+priv fn write_line(data: [u8], style: haus.Style, opts: haus.FormatOptions) -> str fails { haus.Error } {
+    let lim = haus.Limits.default()
+    let values = haus.parse_all_bytes(data)?
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("ok {\"values\":[")
+    for j in 0..values.len() {
+        if j > 0 {
+            out.push_byte(',')
+        }
+        haus.write_json_string(mut out, haus.stringify_with(values[j], style, opts, lim)?)
+    }
+    out.push_str("],\"file\":")
+    haus.write_json_string(mut out, haus.stringify_all_with(values.view_of(), style, opts, lim)?)
+    out.push_byte('}')
+    out.to_str() ?? "crash output"
+}
+
+priv fn case_line(mode: Mode, data: [u8], i: u64, style: haus.Style, opts: haus.FormatOptions) -> str fails { haus.Error } {
+    let out = std.bytes.Bytes.with_capacity(256)
+    match mode {
+        .Write => return write_line(data, style, opts)?
+        .Format => {
+            out.push_str("ok ")
+            haus.write_json_string(mut out, haus.format_bytes_with(data, style, opts, haus.Limits.default())?)
+        }
+        .Stream => push_values(mut out, parse_stream_case(data, i)?.view_of(), false)
+        _ => push_values(mut out, haus.parse_all_bytes(data)?.view_of(), mode == .Canonical)
+    }
+    out.to_str() ?? "crash output"
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: blood-runner [--canonical | --rules | --format STYLE | --write STYLE] [--stream] [--indent N] [--width N] DIR N")
+    std.sys.Stdio.eprintln("       blood-runner --stream-stdin | --schema FILE | --schema-check FILE | --all-errors FILE | --build FILE | --json MODE FILE")
+    2
+}
+
 priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
     let args = std.os.args()
-    let canonical_mode = false
-    let stream_mode = false
-    let rules_mode = false
+    if args.len() == 1 && args[0] == "--stream-stdin" {
+        std.sys.Stdio.write_out("${stream_stdin()?}\n")?
+        return 0
+    }
+    if args.len() == 3 && args[0] == "--json" {
+        return if run_lines(args[1], args[2])? { 0 } else { usage() }
+    }
+    if args.len() == 2 && args[0].starts_with("--") {
+        return if run_lines(args[0][2..args[0].len()], args[1])? { 0 } else { usage() }
+    }
+    let mode: Mode = .Parse
+    let stream = false
+    let style: haus.Style = .Pretty
+    let opts = haus.FormatOptions.default()
+    let rest: Vec<str> = []
     let idx: u64 = 0
-    if idx < args.len() && args[idx] == "--canonical" {
-        canonical_mode = true
+    while idx < args.len() {
+        let a = args[idx]
         idx += 1
-    } else if idx < args.len() && args[idx] == "--stream" {
-        stream_mode = true
-        idx += 1
-    } else if idx < args.len() && args[idx] == "--rules" {
-        rules_mode = true
-        idx += 1
+        if a == "--canonical" {
+            mode = .Canonical
+        } else if a == "--rules" {
+            mode = .Rules
+        } else if a == "--stream" {
+            stream = true
+        } else if (a == "--format" || a == "--write") && idx < args.len() {
+            mode = if a == "--format" { .Format } else { .Write }
+            let s = args[idx]
+            style = if s == "pretty" { .Pretty } else if s == "compact" { .Compact } else { .Minimised }
+            idx += 1
+        } else if (a == "--indent" || a == "--width") && idx < args.len() {
+            let n = std.num.parse_u64(args[idx])?
+            if a == "--indent" { opts.indent = n } else { opts.width = n }
+            idx += 1
+        } else {
+            rest.push(a.clone())
+        }
     }
-    if idx + 2 != args.len() {
-        std.sys.Stdio.eprintln("usage: blood-runner [--canonical|--stream|--rules] DIR N")
-        return 2
+    if rest.len() != 2 {
+        return usage()
     }
-    let dir = args[idx]
-    let count = std.num.parse_u64(args[idx + 1])?
+    // Alone it is the stream reader; with a layout it is the stream option (spec §11).
+    if stream {
+        if mode == .Parse {
+            mode = .Stream
+        } else {
+            opts.stream = true
+        }
+    }
+    let dir = rest[0]
+    let count = std.num.parse_u64(rest[1])?
     let out = std.bytes.Bytes.with_capacity(65536)
-
-    if rules_mode {
-        for i in 0..count {
-            let rpath = "${dir}/${pad5(i)}.rules"
-            let cpath = "${dir}/${pad5(i)}.cases"
-            let rraw = std.sys.Fs.read(rpath)?
-            let craw = std.sys.Fs.read_text(cpath)?
-            let lines = haus.run_rule_batch_section(i, rraw.view_of(), craw)
-            for l in lines {
+    for i in 0..count {
+        if mode == .Rules {
+            let rraw = std.sys.Fs.read("${dir}/${pad5(i)}.rules")?
+            let craw = std.sys.Fs.read_text("${dir}/${pad5(i)}.cases")?
+            for l in haus.run_rule_batch_section(i, rraw.view_of(), craw) {
                 out.push_str(l)
                 out.push_byte('\n')
             }
-        }
-        std.sys.Stdio.write_out(out.view_of())?
-        return 0
-    }
-
-    for i in 0..count {
-        let path = "${dir}/${pad5(i)}.haus"
-        let raw = std.sys.Fs.read(path)?
-        let res = if stream_mode {
-            try parse_stream_case(raw.view_of(), i)
         } else {
-            try haus.parse_all_bytes(raw.view_of())
-        }
-        match res {
-            .Ok(values) => {
-                out.push_str("ok [")
-                for j in 0..values.len() {
-                    if j > 0 {
-                        out.push_byte(',')
-                    }
-                    if canonical_mode {
-                        let c = haus.canonical(values[j])
-                        haus.write_json_string(mut out, c)
-                    } else {
-                        haus.write_fuzz_json(mut out, values[j])
-                    }
-                }
-                out.push_str("]\n")
+            let raw = std.sys.Fs.read("${dir}/${pad5(i)}.haus")?
+            match try case_line(mode, raw.view_of(), i, style, opts) {
+                .Ok(line) => out.push_str(line)
+                .Err(e) => out.push_str(err_place(e))
             }
-            .Err(err) => {
-                let (line, col) = match err.place {
-                    .At { line, column } => (line, column)
-                    .Path(_) | .Nowhere => (0u64, 0u64)
-                }
-                out.push_str("err ")
-                out.push_u64(line)
-                out.push_byte(' ')
-                out.push_u64(col)
-                out.push_byte(' ')
-                out.push_str(err.code)
-                out.push_byte(' ')
-                out.push_str(err.message)
-                out.push_byte('\n')
-            }
+            out.push_byte('\n')
         }
         if out.len() >= 65536 {
             std.sys.Stdio.write_out(out.view_of())?
             out.clear()
         }
     }
-    if !out.is_empty() {
-        std.sys.Stdio.write_out(out.view_of())?
-    }
+    std.sys.Stdio.write_out(out.view_of())?
     0
 }
 

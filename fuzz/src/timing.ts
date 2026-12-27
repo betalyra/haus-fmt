@@ -83,6 +83,7 @@ const SWIFT = join(root, "fuzz/.build/swift-runner")
 const JVM = join(root, "fuzz/.build/jvm-runner/bin/jvm-runner")
 const ZIG = join(root, "zig/zig-out/bin/zig-runner")
 const OCAML = join(root, "ocaml/_build/default/fuzz/runner.exe")
+const BLOOD = join(root, "fuzz/.build/blood-runner")
 
 // ── The runners ─────────────────────────────────────────────────────────
 
@@ -110,6 +111,7 @@ const BINDINGS: readonly Binding[] = [
   { name: "jvm", program: JVM, modes: standard, stdin: true },
   { name: "swift", program: SWIFT, modes: standard, stdin: true },
   { name: "ocaml", program: OCAML, modes: standard, stdin: true },
+  { name: "blood", program: BLOOD, modes: standard, stdin: true },
   { name: "roc", program: join(root, "fuzz/.build/roc-runner"), modes: standard, stdin: true },
   { name: "lean", program: join(root, "spec/lean/.lake/build/bin/haus-ref"), modes: { parse: ["--batch"], canonical: ["--canonical-batch"] } },
 ]

@@ -77,6 +77,8 @@ const BINDING_TOOLS: Readonly<Record<string, (main: Command) => Tools>> = {
     "json-read": none("the runner has no --json"),
     hash: none("the runner has no --build"),
   }),
+  // Blood reads no files: a program gives it the texts (`compile_from_mem`).
+  blood: (main) => ({ ...standard(main, RULE_RUNNERS.blood!(root)), imports: none("the binding reads no files") }),
   roc: (main) => ({
     ...standard(main, RULE_RUNNERS.roc!(root)),
     load: none("haus-gen reads the schema files"),

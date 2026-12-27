@@ -56,6 +56,7 @@ const LEAN = join(root, "spec/lean/.lake/build/bin/haus-ref")
 const PYTHON = join(root, "python/.venv/bin/python")
 const PYTHON_RUNNER = join(root, "python/fuzz/runner.py")
 const ZIG = join(root, "zig/zig-out/bin/zig-runner")
+const BLOOD = join(root, "fuzz/.build/blood-runner")
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const enc = new TextEncoder()
@@ -411,6 +412,7 @@ let FORMATTERS: readonly Formatter[] = [
   { name: "jvm", program: JVM, stream: true },
   { name: "python", program: PYTHON, script: [PYTHON_RUNNER], stream: true },
   { name: "zig", program: ZIG, stream: true },
+  { name: "blood", program: BLOOD, stream: true },
 ]
 
 /** The external formatters for a batch: those that take `--stream`, if it is formatted as streams. */
@@ -580,6 +582,7 @@ let WRITERS: readonly Writer[] = [
   { name: "jvm", program: JVM, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
   { name: "python", program: PYTHON, args: (s, o) => [PYTHON_RUNNER, "--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
   { name: "zig", program: ZIG, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
+  { name: "blood", program: BLOOD, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
 ]
 
 /** Lean's layout argument: pretty with the options. */

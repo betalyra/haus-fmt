@@ -2,10 +2,11 @@
 # Build the parsers, std/time checkers, rule engines, schema decoders, schema-file checkers, JSON converters and formatters under test (fuzz/README.md).
 # Needs a JDK 17 or later (JAVA_HOME) for the JVM runner.
 #
-#   sh fuzz/build.sh              everything
+#   sh fuzz/build.sh              everything but blood
 #   sh fuzz/build.sh lean swift   only those parts (CI builds each part on its own runner)
 #
-# Parts: lean, rust, typescript, python, go, zig, swift, jvm, roc, ocaml.
+# Parts: lean, rust, typescript, python, go, zig, swift, jvm, roc, ocaml; and blood, only when named (it needs the
+# Blood toolchain).
 set -e
 cd "$(dirname "$0")/.."
 
