@@ -32,7 +32,7 @@ fn lines(n: usize, line: impl Fn(usize) -> String) -> String {
 
 #[test]
 fn references_are_not_followed_on_the_stack() {
-    const N: usize = 40_000;
+    const N: usize = 25_000;
     on_a_small_stack(|| {
         // Each is loaded, used, its warnings read, and freed.
         let records = lines(N, |i| format!("type N{i} = {{ x?: N{} }}\n", i + 1)) + &format!("type N{N} = Int");
@@ -98,15 +98,15 @@ fn the_deepest_values() {
 
 #[test]
 fn a_value_pays_nothing_for_what_a_type_lists() {
-    let optional = lines(60_000, |i| format!("f{i}?: Int, "));
-    let tags = lines(60_000, |i| format!("| T{i} "));
+    let optional = lines(28_000, |i| format!("f{i}?: Int, "));
+    let tags = lines(28_000, |i| format!("| T{i} "));
     let aliases = lines(20_000, |i| format!("type A{i} = A{}\n", i + 1));
     let schema = load(&format!(
         "type R = {{ {optional} }}\ntype V = < {tags} >\n{aliases}type A20000 = R\n\
          type Root = {{ r: Array A0, v: Array V }}"
     ));
     let list = |x: &str| Value::array(vec![value(x); 50_000]).unwrap();
-    let all = Value::record([("r", list("{}")), ("v", list("T59999"))]).unwrap();
+    let all = Value::record([("r", list("{}")), ("v", list("T27999"))]).unwrap();
     let start = Instant::now();
     assert!(schema.decode("Root", &all).is_ok());
     assert!(schema.check("Root", std::slice::from_ref(&all)).is_empty());

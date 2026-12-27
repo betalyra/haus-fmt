@@ -1488,14 +1488,16 @@ fn unwrapSecrets(arena: std.mem.Allocator, v: *const Value) std.mem.Allocator.Er
 }
 
 /// The error of decoding a value that is to be encoded: `cannot-encode` at
-/// its place, but for one of a `Secret` or of the depth. What a HAUS_SECRET
+/// its place, but for one of a `Secret`, of the depth, or a field that a
+/// closed record doesn't list. What a HAUS_SECRET
 /// value (`secret`) held isn't shown, wherever the program put it.
 fn reportEncode(err: ?*haus_error, e: haus.Error, d: *Diagnostic, secret: bool) c_int {
     if (e == error.Haus and d.code != .@"invalid-secret" and d.code != .@"nesting-too-deep") {
+        const code = haus.decoding.encodeCode(d.code);
         var inner: Diagnostic = .{};
         if (secret) {
-            inner.set(.@"cannot-encode", "the value can't be written with this type ({s}; it holds a Secret, so no more is shown)", .{d.code.name()});
-        } else inner.set(.@"cannot-encode", "the value can't be written with this type: {s}", .{d.message()});
+            inner.set(code, "the value can't be written with this type ({s}; it holds a Secret, so no more is shown)", .{d.code.name()});
+        } else inner.set(code, "the value can't be written with this type: {s}", .{d.message()});
         inner.setPath(d.path());
         return report(err, e, &inner);
     }
@@ -1504,8 +1506,8 @@ fn reportEncode(err: ?*haus_error, e: haus.Error, d: *Diagnostic, secret: bool) 
 
 /// Encodes a value built in code with a type (spec §15): the value the
 /// type accepts, checked against it and against the limits; one the type
-/// doesn't accept is `cannot-encode` at its place (`invalid-secret` inside
-/// a `Secret`). It is written as decoding has it (haus_decode). A value at
+/// doesn't accept is `cannot-encode` at its place (`unknown-field` at a field
+/// that a closed record doesn't list, `invalid-secret` inside a `Secret`). It is written as decoding has it (haus_decode). A value at
 /// a `Secret`'s place is refused (`cannot-encode` at the secret, spec §15
 /// "Encoding a secret") unless `flags` has HAUS_REVEAL_SECRETS.
 pub export fn haus_encode(t: ?*const haus_type, value: ?*const haus_value, flags: c_int, out_doc: ?*?*haus_doc, out: ?*?*const haus_value, err: ?*haus_error) c_int {
@@ -2141,4 +2143,22 @@ test "a value read through handles" {
     const id = haus_number(haus_record_get(rec, "id", 2), &len).?;
     try std.testing.expectEqualStrings("255", id[0..len]);
     try std.testing.expect(haus_record_get(rec, "nope", 4) == null);
+}
+
+test "encoding a field that a closed record doesn't list, through the C ABI" {
+    var err: haus_error = undefined;
+    const text = "type C = closed { id: Int }";
+    var schema: ?*haus_schema = null;
+    try std.testing.expectEqual(HAUS_OK, haus_schema_load(text, text.len, &schema, &err));
+    defer haus_schema_free(schema);
+    const data = "{ id: 1, extra: 2 }";
+    var doc: ?*haus_doc = null;
+    var value: ?*const haus_value = null;
+    try std.testing.expectEqual(HAUS_OK, haus_parse(data, data.len, &doc, &value, &err));
+    defer haus_doc_free(doc);
+    var out_doc: ?*haus_doc = null;
+    var out: ?*const haus_value = null;
+    try std.testing.expectEqual(HAUS_ERROR, haus_encode(haus_schema_type(schema, "C"), value, 0, &out_doc, &out, &err));
+    try std.testing.expectEqualStrings("unknown-field", std.mem.sliceTo(&err.code, 0));
+    try std.testing.expectEqualStrings("$.extra", std.mem.sliceTo(&err.path, 0));
 }

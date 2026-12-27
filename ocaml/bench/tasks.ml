@@ -21,7 +21,7 @@ let all (c : Corpus.t) =
   let all_json = String.length c.all_json and all_haus = String.length c.all_haus in
   let decode def value = match Corpus.decode def value with Decoded.Any _ -> 1 | _ -> 2 in
   let write_docs write () = sum (fun v -> String.length (write v)) c.values in
-  let write_typed () = sum (fun d -> String.length (Corpus.typed_write d)) c.decoded in
+  let write_typed () = sum2 (fun def d -> String.length (Corpus.typed_write def d)) c.defs c.decoded in
   let task id group input format impl bytes run = { id; group; input; format; impl; bytes; run } in
   let reads = "Yojson.Safe.from_string" and writes = "Yojson.Safe.to_string" in
   [

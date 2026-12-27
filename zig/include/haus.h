@@ -384,8 +384,8 @@ int haus_decode(const haus_type *t, const haus_value *v, haus_doc **out_doc, con
  * of the items (errors at "$[i]"). */
 int haus_decode_text(const haus_type *t, const char *text, size_t len, haus_doc **out_doc, const haus_value **out, haus_error *err);
 /* Encodes a value built in code with a type: one the type doesn't accept is
- * "cannot-encode" at its place ("invalid-secret" inside a Secret); the
- * limits of spec §7 are checked. A value at a Secret's place, and a
+ * "cannot-encode" at its place ("unknown-field" at a field that a closed
+ * record doesn't list, "invalid-secret" inside a Secret); the limits of spec §7 are checked. A value at a Secret's place, and a
  * HAUS_SECRET value at any place, is refused, "cannot-encode" at the secret,
  * unless flags has HAUS_REVEAL_SECRETS (spec §15, "Encoding a secret"). The
  * result, in a new doc, is the data to write, as haus_decode has it but with

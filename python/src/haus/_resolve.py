@@ -82,7 +82,16 @@ from typing import TypeAlias, TypeGuard, cast
 from ._error_codes import ErrorCode
 from ._errors import HausError
 from ._parser import Parser
-from ._schema_file import FILE_PATH, MAX_FILES, PATH_NAME, ModuleError, ResolvedModule, escape, quote
+from ._schema_file import (
+    FILE_PATH,
+    MAX_FILES,
+    MAX_SCHEMA_SIZE,
+    PATH_NAME,
+    ModuleError,
+    ResolvedModule,
+    escape,
+    quote,
+)
 from ._value import Record, String
 
 StrPath: TypeAlias = str | os.PathLike[str]
@@ -101,8 +110,6 @@ PACKAGE_JSON = "package.json"
 """The file name of npm's package file, which may sit next to a manifest: its `version` is checked."""
 MAX_MANIFEST_SIZE = 64 * 1024
 """A manifest is at most 64 KiB (spec §13.3, `package-manifest`)."""
-MAX_SCHEMA_SIZE = 1024 * 1024
-"""A schema file is at most 1 MiB (spec §13.3, `file-too-large`)."""
 MAX_PACKAGE_JSON_SIZE = 1024 * 1024
 """A `package.json` is at most 1 MiB (spec §13.3, `file-too-large`)."""
 MAX_FOLDER_ENTRIES = 4096

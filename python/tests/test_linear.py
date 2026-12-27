@@ -162,7 +162,7 @@ def test_schema_warnings_are_linear() -> None:
 
     def compiling(n: int) -> Callable[[], object]:
         # A long comment before them: each place is far from the start.
-        text = "/*" + "x" * (4_000 * n) + "*/\n" + "".join(f'@since{i}("1") type T{i} = Int\n' for i in range(n))
+        text = "/*" + "x" * (1_000 * n) + "*/\n" + "".join(f'@since{i}("1") type T{i} = Int\n' for i in range(n))
         return lambda: parse_schema_file(text).warnings
 
     assert_linear(250, compiling)

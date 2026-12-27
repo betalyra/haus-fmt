@@ -131,6 +131,7 @@ and official_names =
 (* A package value from plain data (packages.md §3). *)
 let make ?(limits = default_limits) ?(where = "a package value") ~manifest ~schema () =
   let name, version, rules_field = parse_manifest ~limits ~where manifest in
+  Schema_parser.check_size schema;
   { name; version; major = major_of version; manifest; schema; rules_field; where; official = false; by_dir = false }
 
 let officials =
@@ -651,7 +652,7 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
   over_nowhere @@ fun () ->
   let b = new_build limits in
   let start = start b source in
-  (match start with Start_text text -> count_text b (String.length text) | Start_file _ | Start_package _ -> ());
+  (match start with Start_text text -> Schema_parser.check_size text; count_text b (String.length text) | Start_file _ | Start_package _ -> ());
   count_given b given;
   (* the entry file's package is one of the schema's: a package given with
      its name is the same one or a second (duplicate-package) *)

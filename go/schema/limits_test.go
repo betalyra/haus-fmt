@@ -94,12 +94,6 @@ func TestTextsTogether(t *testing.T) {
 	writeText(t, filepath.Join(dir, "last.schema.haus"), padded("type L = Int", MaxFile+1))
 	_, err := Load(filepath.Join(dir, "a.schema.haus"))
 	wantCode(t, "a file over both limits", err, haus.CodeFileTooLarge)
-
-	text := padded("type A = Int", MaxTexts)
-	_, err = Parse([]byte(text))
-	wantCode(t, "a text of the limit", err, "")
-	_, err = Parse([]byte(text + "x"))
-	wantCode(t, "a text over the limit", err, haus.CodeTooManyFiles)
 }
 
 func manifestText(i int) string { return fmt.Sprintf(`{ name: "@acme/p%d", version: "1.0.0" }`, i) }
@@ -302,4 +296,50 @@ func TestFilesLimitOrder(t *testing.T) {
 	writeText(t, filepath.Join(dir, "b.schema.haus"), importingFiles(MaxFiles-1)+"import std/uuid (Uuid)\ntype A = Uuid")
 	_, err := Load(filepath.Join(dir, "b.schema.haus"))
 	wantCode(t, "std/uuid after the last file", err, "")
+}
+
+// Writing a field that a closed record doesn't list is unknown-field, as reading it is (spec §15, "Encoding").
+func TestEncodeUnlistedField(t *testing.T) {
+	s, err := Parse([]byte(`type Base = { id: Int }
+type C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }
+type V = < K closed { a: Int } | O { a: Int } >
+type O = { id: Int }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ typ, value, code, path string }{
+		{"C", "{ id: 1, extra: 2 }", "unknown-field", "$.extra"},
+		{"C", "{ id: 1, inner: { a: 1, extra: 2 } }", "unknown-field", "$.inner.extra"},
+		{"V", "K { a: 1, extra: 2 }", "unknown-field", "$.extra"},
+		{"C", "{ id: 1, k: { a: 1, hunter2: 2 } }", "invalid-secret", "$.k"},
+		{"V", "O { a: 1, extra: 2 }", "", ""},
+		{"O", "{ id: 1, extra: 2 }", "", ""},
+	} {
+		ty, err := s.Type(c.typ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := haus.Parse([]byte(c.value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, encoded := ty.Encode(v, RevealSecrets())
+		_, written := ty.ToJSON(v, RevealSecrets())
+		for _, err := range []error{encoded, written} {
+			wantCode(t, c.value, err, haus.ErrorCode(c.code))
+			if e, ok := err.(*haus.Error); ok && (e.Path != c.path || strings.Contains(e.Error(), "hunter2")) {
+				t.Errorf("%s: %v", c.value, e)
+			}
+		}
+	}
+}
+
+// A schema's text given in code has the limit of a file (spec §13.3).
+func TestParseTextLimit(t *testing.T) {
+	_, err := Parse([]byte(padded("type A = Int", MaxFile)))
+	wantCode(t, "1 MiB", err, "")
+	for _, size := range []int{MaxFile + 1, MaxTexts + 1} {
+		_, err = Parse([]byte(padded("type A = Int", size)))
+		wantCode(t, "more than 1 MiB", err, haus.CodeFileTooLarge)
+	}
 }

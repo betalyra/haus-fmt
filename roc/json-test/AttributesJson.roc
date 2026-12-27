@@ -140,6 +140,35 @@ AttributesJson := [].{
 	to_json_later : Later, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_later = |v, e| ToJson.object(e, [("n", ToJson.required(v.n, ToJson.int)), ("m", ToJson.optional(v.m, ToJson.int))])
 
+	## Each argument is a value of its own: 256 levels in each, and the attribute's parentheses are none (spec §7, §14).
+	##
+	## haus type `./attributes#Deep`.
+	Deep : { a : Int, b : Int, c : Int, d : Int }
+
+	decode_deep : Value -> Try(Deep, Decode.Error)
+	decode_deep = |v| Decode.within_depth(v, read_value_deep)
+
+	read_value_deep : Value -> Try(Deep, Decode.Error)
+	read_value_deep = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ a: Decode.field(fs, "a", Decode.int)?, b: Decode.field(fs, "b", Decode.int)?, c: Decode.field(fs, "c", Decode.int)?, d: Decode.field(fs, "d", Decode.int)? })
+	}
+
+	encode_deep : Deep, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_deep = |v, e| Encode.record(e, [("a", Encode.required(v.a, Encode.int)), ("b", Encode.required(v.b, Encode.int)), ("c", Encode.required(v.c, Encode.int)), ("d", Encode.required(v.d, Encode.int))])
+
+	from_json_deep : JsonValue -> Try(Deep, Decode.Error)
+	from_json_deep = |j| FromJson.within_depth(j, read_json_deep, encode_deep)
+
+	read_json_deep : JsonValue -> Try(Deep, Decode.Error)
+	read_json_deep = |j| {
+		fs = FromJson.object(j, "Deep")?
+		Ok({ a: FromJson.field(fs, "a", FromJson.int)?, b: FromJson.field(fs, "b", FromJson.int)?, c: FromJson.field(fs, "c", FromJson.int)?, d: FromJson.field(fs, "d", FromJson.int)? })
+	}
+
+	to_json_deep : Deep, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_deep = |v, e| ToJson.object(e, [("a", ToJson.required(v.a, ToJson.int)), ("b", ToJson.required(v.b, ToJson.int)), ("c", ToJson.required(v.c, ToJson.int)), ("d", ToJson.required(v.d, ToJson.int))])
+
 	## haus type `./attributes#Uses`.
 	Uses : { client : Client, shape : Shape }
 

@@ -1439,7 +1439,7 @@ pub(crate) mod tests {
         let long = " ".repeat(super::MAX_TEXTS as usize);
         assert_eq!(
             Schema::parse(&(long.clone() + "\n")).unwrap_err().code().map(|c| c.as_str()),
-            Some("too-many-files")
+            Some("file-too-large")
         );
 
         // Packages, as values and in a folder: their manifests count, too.

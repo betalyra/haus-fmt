@@ -146,6 +146,9 @@ type ctx = {
   hints_on : bool;
   rules : bool;  (** check the types' rules (off for a rule's examples, rules.md §4.4) *)
   cut : bool;  (** cut long keys in paths *)
+  encoding : bool;  (** the value is to be written, not one that was read *)
+  refuse_secrets : bool;
+  mutable differs : bool;  (** when encoding: what was decoded is written as another value *)
   mutable issues : issue list;  (** reversed *)
   mutable errors : int;
   mutable hints : int;  (** hints found, reported or not *)
@@ -160,13 +163,16 @@ type ctx = {
 exception Stop
 exception Hidden
 
-let context ?(cfg = no_config) ?(rules = true) ~first ~hints ~cut () =
+let context ?(cfg = no_config) ?(rules = true) ?(encoding = false) ?(refuse_secrets = false) ~first ~hints ~cut () =
   {
     cfg;
     first;
     hints_on = hints;
     rules;
     cut;
+    encoding;
+    refuse_secrets;
+    differs = false;
     issues = [];
     errors = 0;
     hints = 0;
@@ -228,6 +234,8 @@ let found ty (v : Value.t) =
 (* What decoding gives for a value that isn't valid, once its errors are
    reported: this very block, which no other value is ([==]). *)
 let invalid = Int "invalid"
+
+let secret_refused = "a Secret is written only with reveal_secrets (the value isn't shown)"
 
 let mismatch ctx path ty what v =
   error ctx "type-mismatch" path (fun () -> Printf.sprintf "expected %s, found %s" what (found ty v));
@@ -314,6 +322,7 @@ and hosted ctx codecs x path =
 (* An error inside a Secret is one at the secret, which says nothing of what
    is in it (spec §15). *)
 and secret ctx a v path =
+  if ctx.refuse_secrets then error ctx "cannot-encode" path (fun () -> secret_refused);
   let outer = ctx.hiding in
   ctx.hiding <- true;
   match decode ctx a v path with
@@ -331,20 +340,24 @@ and builtin ctx b ty v path =
   | BString, _ -> mismatch ctx path ty "a string" v
   | BBytes, Bytes s -> Byt s
   | BBytes, _ -> mismatch ctx path ty "a byte string" v
-  | BInt k, Number n ->
-      if not (is_whole n) then begin
-        error ctx "not-an-integer" path (fun () -> "expected a whole number for " ^ k.iname ^ ", found " ^ Error.quote n);
+  | BInt k, Number literal ->
+      if not (is_whole literal) then begin
+        error ctx "not-an-integer" path (fun () ->
+            "expected a whole number for " ^ k.iname ^ ", found " ^ Error.quote literal);
         invalid
       end
       else
-        let n = if n = "-0" then "0" else n in
+        let n = if literal = "-0" then "0" else literal in
         let below = match k.lo with Some lo -> compare_int n lo < 0 | None -> false in
         let above = match k.hi with Some hi -> compare_int n hi > 0 | None -> false in
         if below || above then begin
           error ctx "out-of-range" path (fun () -> Printf.sprintf "%s is outside the range of %s" (Error.quote n) k.iname);
           invalid
         end
-        else Int n
+        else begin
+          if n != literal then ctx.differs <- true;
+          Int n
+        end
   | BInt _, _ -> mismatch ctx path ty "a number" v
   | BFloat64, _ -> float ctx ~is32:false ty v path
   | BFloat32, _ -> float ctx ~is32:true ty v path
@@ -365,7 +378,9 @@ and float ctx ~is32 ty v path =
   match v with
   | Number n -> (
       match if is32 then Floats.to_float32 n else Floats.to_float64 n with
-      | Floats.Finite x -> Float (x, is32)
+      | Floats.Finite x ->
+          if ctx.encoding && Decoded.float_text x ~is32 <> n then ctx.differs <- true;
+          Float (x, is32)
       | Floats.Overflow ->
           error ctx "out-of-range" path (fun () ->
               Printf.sprintf "%s is too large for %s" (Error.quote n) (if is32 then "Float32" else "Float64"));
@@ -397,7 +412,10 @@ and record ctx (r : record) fs path =
             error ctx "unknown-field" (K k :: path) (fun () -> "a field the closed record doesn't list: " ^ Error.quote k);
             ok := false
           end
-          else hint ctx "unlisted-field" (fun () -> K k :: path);
+          else begin
+            ctx.differs <- true;
+            hint ctx "unlisted-field" (fun () -> K k :: path)
+          end;
           entries at out rest
         end
   in
@@ -509,142 +527,217 @@ let decode_value ?cfg ?(limits = Limits.default) ?rules ?(path = []) (d : def) (
 
 (* ── encoding (spec §15) ── *)
 
-(* Writes a decoded tree back as a value, checked as the constructors of
-   [Value] check what they build, with [limits]. The tree is the program's: it
-   may share parts (a DAG), hold itself or hold what is no haus value, so the
-   characters are counted as they are written, and more than the text limit is
-   `text-too-long` at the value given. Raises [Failed]. *)
-let encode ?(reveal_secrets = false) ?(limits = Limits.default) ?(path = []) (x : t) : Value.t =
-  let failed code p message = raise (Failed { code; path = path_string p; message; detail = None }) in
-  let most = limits.max_text_length - 2 in
-  let too_long () =
-    failed "text-too-long" path (Printf.sprintf "written out, the value would be longer than %d characters" limits.max_text_length)
-  in
-  (* the characters written so far, or a few less: it ends the writing of a
-     tree that is written longer than it is *)
-  let written = ref 0 in
-  let count n =
-    written := !written + n;
-    if !written > most then too_long ()
-  in
-  let too_deep () = failed "nesting-too-deep" path (Printf.sprintf "the value would be nested deeper than %d levels" limits.max_depth) in
-  (* a scalar built by a constructor, whose errors are at [p] *)
-  let scalar p (build : ?limits:Limits.t -> string -> Value.t) text =
-    match build ~limits text with
-    | v -> count (Value.length v); v
-    | exception Error.Haus_error e -> failed e.code (if e.code = "text-too-long" then path else p) e.message
-  in
-  let tag p t =
-    if not (Value.is_tag t) then failed "invalid-tag" p ("not a tag: " ^ Error.quote t);
-    count (String.length t)
-  in
-  (* a raw value, which may have been built with larger limits *)
-  let raw p v =
-    count (Value.length v);
-    let rec numbers = function
-      | [] -> ()
-      | [] :: rest -> numbers rest
-      | ((v : Value.t) :: more) :: rest -> (
-          match v with
-          | Number n ->
-              if String.length n > limits.max_number_length then
-                failed "number-too-long" p (Printf.sprintf "a number literal longer than %d characters" limits.max_number_length);
-              if Number.exponent_exceeds (Number.exponent_of_normalized n) limits.max_exponent then
-                failed "exponent-too-large" p (Printf.sprintf "an exponent larger than %d" limits.max_exponent);
-              numbers (more :: rest)
-          | Array (xs, _) | Variant (_, xs, _) -> numbers (xs :: more :: rest)
-          | Record (fs, _) -> numbers (List.map snd fs :: more :: rest)
-          | String _ | Bytes _ -> numbers (more :: rest))
+module Encoding : sig
+  val encode : ?cfg:config -> ?reveal_secrets:bool -> ?limits:Limits.t -> ?path:step list -> def -> t -> Value.t
+end = struct
+  exception Unwritable of { code : string; at : step list; message : string }
+
+  (* The value a tree is written as, checked as the constructors of [Value]
+     check what they build, with [limits], and not yet against a type. The tree
+     is the program's: it may share parts (a DAG), hold itself or hold what is no
+     haus value, so the characters are counted as they are written, and more than
+     the text limit is `text-too-long` at the value given. *)
+  let write ~reveal_secrets ~(limits : Limits.t) ~path (x : t) : Value.t =
+    let failed code p message = raise (Unwritable { code; at = p; message }) in
+    let most = limits.max_text_length - 2 in
+    let too_long () =
+      failed "text-too-long" path (Printf.sprintf "written out, the value would be longer than %d characters" limits.max_text_length)
     in
-    numbers [ [ v ] ];
+    (* the characters written so far, or a few less: it ends the writing of a
+       tree that is written longer than it is *)
+    let written = ref 0 in
+    let count n =
+      written := !written + n;
+      if !written > most then too_long ()
+    in
+    let too_deep () = failed "nesting-too-deep" path (Printf.sprintf "the value would be nested deeper than %d levels" limits.max_depth) in
+    (* a scalar built by a constructor, whose errors are at [p] *)
+    let scalar p (build : ?limits:Limits.t -> string -> Value.t) text =
+      match build ~limits text with
+      | v -> count (Value.length v); v
+      | exception Error.Haus_error e -> failed e.code (if e.code = "text-too-long" then path else p) e.message
+    in
+    let tag p t =
+      if not (Value.is_tag t) then failed "invalid-tag" p ("not a tag: " ^ Error.quote t);
+      count (String.length t)
+    in
+    (* a raw value, which may have been built with larger limits *)
+    let raw p v =
+      count (Value.length v);
+      let rec numbers = function
+        | [] -> ()
+        | [] :: rest -> numbers rest
+        | ((v : Value.t) :: more) :: rest -> (
+            match v with
+            | Number n ->
+                if String.length n > limits.max_number_length then
+                  failed "number-too-long" p (Printf.sprintf "a number literal longer than %d characters" limits.max_number_length);
+                if Number.exponent_exceeds (Number.exponent_of_normalized n) limits.max_exponent then
+                  failed "exponent-too-large" p (Printf.sprintf "an exponent larger than %d" limits.max_exponent);
+                numbers (more :: rest)
+            | Array (xs, _) | Variant (_, xs, _) -> numbers (xs :: more :: rest)
+            | Record (fs, _) -> numbers (List.map snd fs :: more :: rest)
+            | String _ | Bytes _ -> numbers (more :: rest))
+      in
+      numbers [ [ v ] ];
+      v
+    in
+    let keys p fields =
+      let seen = Keys.create () in
+      List.iter
+        (fun (k, _) ->
+          if not (Utf8.is_valid k) then failed "cannot-encode" p "a key that isn't valid UTF-8";
+          if not (Keys.add seen k) then failed "duplicate-key" p ("the key " ^ Error.quote k ^ " twice");
+          count (Escape.key_length k + 2))
+        fields
+    in
+    (* [depth]: the parts of the tree around [y], at most two for a level of the
+       value. It bounds the recursion; the depth of the value is looked at when
+       it is written. *)
+    let rec enc depth p y =
+      if depth > (2 * limits.max_depth) + 1 then too_deep ();
+      match y with
+      | Hosted (_, y) -> enc_wrapped depth p y 0
+      | Secret _ -> enc_wrapped depth p y 0
+      | Int s -> (
+          match scalar p Value.number s with
+          | Number n as v when is_whole n -> v
+          | _ -> failed "cannot-encode" p ("not a whole number: " ^ Error.quote s))
+      | Dec s -> scalar p Value.number s
+      | Float (x, is32) ->
+          let text = Decoded.float_text x ~is32 in
+          if Float.is_finite x then scalar p Value.number text
+          else begin
+            count (String.length text);
+            Value.Unsafe.variant text []
+          end
+      | Str s ->
+          let n = if Utf8.is_valid s then Escape.string_length s else max_int in
+          if n > most then scalar p Value.string s
+          else begin
+            count n;
+            Value.Unsafe.string s
+          end
+      | Byt s -> scalar p Value.bytes s
+      | Arr l ->
+          count 2;
+          Value.Unsafe.array (items depth p l)
+      | Map l | Rec l ->
+          count 1;
+          keys p l;
+          Value.Unsafe.record (List.map (fun (k, y) -> (k, enc (depth + 1) (K k :: p) y)) l)
+      | Case (t, [], _) ->
+          tag p t;
+          Value.Unsafe.variant t []
+      | Case (t, [ y ], true) ->
+          tag p t;
+          Value.Unsafe.variant t [ enc (depth + 1) p y ]
+      | Case (t, l, _) ->
+          tag p t;
+          Value.Unsafe.variant t (items depth p l)
+      | Unknown (t, args) ->
+          if not (Value.is_tag t) then failed "invalid-tag" p ("not a tag: " ^ Error.quote t);
+          raw p (Value.Unsafe.variant t args)
+      | Any v -> raw p v
+      | Time (t, s) ->
+          tag p t;
+          count 2;
+          Value.Unsafe.variant t [ scalar (I 0 :: p) Value.string s ]
+    and items depth p l =
+      List.mapi
+        (fun i y ->
+          if i > 0 then count 1;
+          enc (depth + 1) (I i :: p) y)
+        l
+    (* a Secret, or what a codec made, around a value: [n] of them so far *)
+    and enc_wrapped depth p y n =
+      if n > limits.max_depth + 128 then too_deep ();
+      match y with
+      | Hosted (_, y) -> enc_wrapped depth p y (n + 1)
+      | Secret s ->
+          if not reveal_secrets then failed "cannot-encode" p secret_refused;
+          (* an error inside is one at the secret, which says nothing of it *)
+          (match enc_wrapped depth p (reveal s) (n + 1) with
+          | v -> v
+          | exception Unwritable e when e.code <> "text-too-long" && e.code <> "nesting-too-deep" ->
+              failed "invalid-secret" p "the value of a Secret can't be written (it isn't shown)")
+      | y -> enc depth p y
+    in
+    let v = enc 0 path x in
+    (* as the value written has them, raw parts included *)
+    if Value.length v > most then too_long ();
+    if Value.depth v > limits.max_depth then too_deep ();
     v
-  in
-  let keys p fields =
-    let seen = Keys.create () in
-    List.iter
-      (fun (k, _) ->
-        if not (Utf8.is_valid k) then failed "cannot-encode" p "a key that isn't valid UTF-8";
-        if not (Keys.add seen k) then failed "duplicate-key" p ("the key " ^ Error.quote k ^ " twice");
-        count (Escape.key_length k + 2))
-      fields
-  in
-  (* [depth]: the parts of the tree around [y], at most two for a level of the
-     value. It bounds the recursion; the depth of the value is looked at when
-     it is written. *)
-  let rec enc depth p y =
-    if depth > (2 * limits.max_depth) + 1 then too_deep ();
-    match y with
-    | Hosted (_, y) -> enc_wrapped depth p y 0
-    | Secret _ -> enc_wrapped depth p y 0
-    | Int s -> (
-        match scalar p Value.number s with
-        | Number n as v when is_whole n -> v
-        | _ -> failed "cannot-encode" p ("not a whole number: " ^ Error.quote s))
-    | Dec s -> scalar p Value.number s
-    | Float (x, is32) ->
-        let text = Decoded.float_text x ~is32 in
-        if Float.is_finite x then scalar p Value.number text
-        else begin
-          count (String.length text);
-          Value.Unsafe.variant text []
-        end
-    | Str s ->
-        let n = if Utf8.is_valid s then Escape.string_length s else max_int in
-        if n > most then scalar p Value.string s
-        else begin
-          count n;
-          Value.Unsafe.string s
-        end
-    | Byt s -> scalar p Value.bytes s
-    | Arr l ->
-        count 2;
-        Value.Unsafe.array (items depth p l)
-    | Map l | Rec l ->
-        count 1;
-        keys p l;
-        Value.Unsafe.record (List.map (fun (k, y) -> (k, enc (depth + 1) (K k :: p) y)) l)
-    | Case (t, [], _) ->
-        tag p t;
-        Value.Unsafe.variant t []
-    | Case (t, [ y ], true) ->
-        tag p t;
-        Value.Unsafe.variant t [ enc (depth + 1) p y ]
-    | Case (t, l, _) ->
-        tag p t;
-        Value.Unsafe.variant t (items depth p l)
-    | Unknown (t, args) ->
-        if not (Value.is_tag t) then failed "invalid-tag" p ("not a tag: " ^ Error.quote t);
-        raw p (Value.Unsafe.variant t args)
-    | Any v -> raw p v
-    | Time (t, s) ->
-        tag p t;
-        count 2;
-        Value.Unsafe.variant t [ scalar (I 0 :: p) Value.string s ]
-  and items depth p l =
-    List.mapi
-      (fun i y ->
-        if i > 0 then count 1;
-        enc (depth + 1) (I i :: p) y)
-      l
-  (* a Secret, or what a codec made, around a value: [n] of them so far *)
-  and enc_wrapped depth p y n =
-    if n > limits.max_depth + 128 then too_deep ();
-    match y with
-    | Hosted (_, y) -> enc_wrapped depth p y (n + 1)
-    | Secret s ->
-        if not reveal_secrets then failed "cannot-encode" p "a Secret is written only with reveal_secrets (the value isn't shown)";
-        (* an error inside is one at the secret, which says nothing of it *)
-        (match enc_wrapped depth p (reveal s) (n + 1) with
-        | v -> v
-        | exception Failed e when e.code <> "text-too-long" && e.code <> "nesting-too-deep" ->
-            failed "invalid-secret" p "the value of a Secret can't be written (it isn't shown)")
-    | y -> enc depth p y
-  in
-  let v = enc 0 path x in
-  (* as the value written has them, raw parts included *)
-  if Value.length v > most then too_long ();
-  if Value.depth v > limits.max_depth then too_deep ();
-  v
+
+  (* What an error of [write] may say of the part of [x] that the steps lead to,
+     from [at] on. The value of a Secret may stand there without being held in
+     one, or a wrong value where the type holds a secret: then the error is at
+     that place, and shows nothing of the value (spec §15, "Secrets"). *)
+  type shown = All | Kind of step list | Nothing of step list
+
+  let rec shown (ty : ty) (x : t) at steps =
+    let ty = resolve ty in
+    let here () = if ty.secret_inside then Kind at else All in
+    match (ty.shape, x, steps) with
+    | Secret _, _, _ -> Nothing at
+    | _, Hosted (_, x), _ -> shown ty x at steps
+    | Array a, Arr l, (I i as s) :: rest -> shown a (List.nth l i) (s :: at) rest
+    | Map a, (Map l | Rec l), (K k as s) :: rest -> shown a (List.assoc k l) (s :: at) rest
+    | Record r, (Rec l | Map l), (K k as s) :: rest ->
+        let i = field r ~hint:0 k in
+        if i < 0 then here () else shown r.fields.(i).fty (List.assoc k l) (s :: at) rest
+    | Variant v, Case (tag, args, _), _ -> (
+        match (case v tag, args, steps) with
+        | Some { payload = Fields a; _ }, [ ((Rec _ | Map _) as y) ], K _ :: _ -> shown a y at steps
+        | Some { payload = Args types; _ }, _, (I i as s) :: rest when i < Array.length types ->
+            shown types.(i) (List.nth args i) (s :: at) rest
+        | _ -> here ())
+    | _ -> here ()
+
+  (* The error of a tree that can't be written, for a value of [ty] at [path]. *)
+  let unwritable ~reveal_secrets ty x ~path code at message =
+    let fail code at message = { code; path = path_string at; message; detail = None } in
+    let below = List.filteri (fun i _ -> i < List.length at - List.length path) at in
+    match code with
+    | "text-too-long" | "nesting-too-deep" -> fail code at message
+    | _ -> (
+        match shown ty x path (List.rev below) with
+        | All -> fail code at message
+        | Kind at -> fail code at "the value can't be written (it isn't shown)"
+        | Nothing at when reveal_secrets -> fail "invalid-secret" at "the value of a Secret can't be written (it isn't shown)"
+        | Nothing at -> fail "cannot-encode" at secret_refused)
+
+  (* The error of a value that decoding refuses, as an encoder gives it. *)
+  let as_encoded e =
+    match e.code with
+    | "cannot-encode" | "nesting-too-deep" -> e
+    | "invalid-secret" -> { e with message = "the value of a Secret can't be written with its type (it isn't shown)" }
+    | code ->
+        let code = if code = "unknown-field" then code else "cannot-encode" in
+        { e with code; message = "the value can't be written with this type: " ^ e.message }
+
+  (* Encodes a decoded tree with the type [d] (an item's type, for a stream):
+     the value it is written as, which the type accepts, with its rules and, for
+     the codecs of [cfg], theirs. Raises [Failed].
+
+     The tree is written, and the value decoded, so that encoding checks what
+     decoding does, in its order. What decoding drops or spells in another way
+     (a field an open record doesn't list, a float) is only in a tree built in
+     code: then the value is what the decoded one is written as. *)
+  let encode ?cfg ?(reveal_secrets = false) ?(limits = Limits.default) ?(path = []) (d : def) (x : t) : Value.t =
+    let ty = match item_type d with Ok ty -> ty | Error e -> raise (Failed e) in
+    let write ~reveal_secrets x =
+      try write ~reveal_secrets ~limits ~path x
+      with Unwritable { code; at; message } -> raise (Failed (unwritable ~reveal_secrets ty x ~path code at message))
+    in
+    let v = write ~reveal_secrets x in
+    let ctx = context ?cfg ~encoding:true ~refuse_secrets:(not reveal_secrets) ~first:true ~hints:false ~cut:false () in
+    match value ctx limits ty v path with
+    | Some x -> if ctx.differs then write ~reveal_secrets:true x else v
+    | None | (exception Stop) -> raise (Failed (as_encoded (Option.get (first_error ctx))))
+end
+
+include Encoding
 
 (* The places of the secrets in a decoded tree, long keys cut. *)
 let secrets ?(path = []) (x : t) : string list =

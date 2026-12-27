@@ -256,7 +256,7 @@ func TestRuleDeepText(t *testing.T) {
 		}
 		return b.String() + `"a"` + strings.Repeat("}", n)
 	}
-	for _, n := range []int{129, 2000, 100_000} {
+	for _, n := range []int{129, 2000, 40_000} { // under 1 MiB of text
 		for _, rule := range []string{
 			`where T(s): len(s) > ` + nest(n, "(", "1", ")"),
 			`where T(s): ` + nest(n, "not ", "len(s) > 1", ""),

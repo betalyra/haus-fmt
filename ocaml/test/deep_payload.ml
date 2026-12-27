@@ -107,7 +107,7 @@ let every_operation n =
   check n "write self-describing JSON" value (fun v -> Json_out.to_string v);
   check n "decode" value (fun v -> ok (Decode.decode_value def v));
   check n "read with the schema" text (fun s -> assert (Decode.read_text ~first:false ~hints:true def s (fun _ _ -> ()) = []));
-  check n "encode" decoded (fun x -> Decode.encode x)
+  check n "encode" decoded (fun x -> Decode.encode def x)
 
 let () =
   List.iter every_operation nestings;

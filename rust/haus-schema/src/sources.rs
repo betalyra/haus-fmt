@@ -82,18 +82,7 @@ impl Package {
         let shown_dir = files::shown_given(&real);
         cache.set_package(&real);
         let (manifest, manifest_text) = cache.manifest(&real)?;
-        if let Some(version) = crate::locator::explicit_version(&real, cache)?
-            && version != manifest.version
-        {
-            let reason = format!(
-                "the package.haus of {} says version {}, its package.json {} ({})",
-                quote(&manifest.name),
-                quote(&manifest.version),
-                quote(&version),
-                shown_dir
-            );
-            return Err(Error::new(Code::PackageVersion, reason));
-        }
+        crate::locator::check_version(&manifest, &real, cache)?;
         let path = real.join(SCHEMA);
         let schema = cache.schema(&path, Kind::PackageSchema, || {
             format!("{} has no {SCHEMA} next to its manifest ({shown_dir})", quote(&manifest.name))

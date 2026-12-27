@@ -605,6 +605,16 @@ def _warnings(units: Sequence[Unit], types: CompiledTypes) -> tuple[list[tuple[S
     return out, left_out
 
 
+MAX_SCHEMA_SIZE = 1024 * 1024
+"""A schema's text, given in code or in a file, is at most 1 MiB as UTF-8 (spec §13.3, `file-too-large`)."""
+
+
+def check_size(text: str, what: str = "the schema") -> None:
+    """`file-too-large` for a schema's text of more than 1 MiB as UTF-8, given in code or in a file (spec §13.3)."""
+    if len(text) * 4 > MAX_SCHEMA_SIZE and len(text.encode("utf-8", "surrogatepass")) > MAX_SCHEMA_SIZE:
+        raise HausSchemaFileError(f"{what} is larger than {MAX_SCHEMA_SIZE // 1024} KiB", 0, 1, 1, "file-too-large")
+
+
 def parse_schema_file(
     text: str, *, resolver: ModuleResolver | None = None, key: str | None = None, id: str | None = None
 ) -> SchemaFile:
@@ -612,8 +622,9 @@ def parse_schema_file(
 
     `resolver` finds imported packages and files (without one, only std modules can be
     imported); `key` is the root file's key for it (e.g. its path), and `id` its identity.
-    Raises `HausSchemaFileError`.
+    Raises `HausSchemaFileError`; the text is at most 1 MiB (`file-too-large`).
     """
+    check_size(text)
     return _Checker(resolver).check(text, key, id)
 
 
@@ -633,6 +644,7 @@ def compile_report(
     """
     checker = _Checker(resolver)
     try:
+        check_size(text)
         checker.check(text, key, id)
     except HausSchemaFileError as e:
         return [f"error {e.code}"]

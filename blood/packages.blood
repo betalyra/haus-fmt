@@ -238,6 +238,7 @@ priv fn parse_manifest(lim: PackageLimits, reserved: bool, where_from: str, text
 
 pub fn make_package(lim: PackageLimits, where_from: str, manifest: str, schema: str) -> SchemaPackage fails { Error } {
     let (name, version, rules_field) = parse_manifest(lim, true, where_from, manifest)?
+    check_schema_size(schema.len())?
     let major = major_of_version(version)
     SchemaPackage {
         name: move name
@@ -1038,6 +1039,7 @@ pub fn compile_text_with_packages(
     given: GivenPackages,
     lim: PackageLimits,
 ) -> CompiledBuild fails { Error } {
+    check_schema_size(text.len())?
     let tree = MemTree.new()
     tree.add_file("schema.haus", text)
     compile_from_mem(tree, lim, given, "schema.haus", .None)?

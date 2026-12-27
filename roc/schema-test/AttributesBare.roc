@@ -77,6 +77,23 @@ AttributesBare := [].{
 	encode_later : Later, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_later = |v, e| Encode.record(e, [("n", Encode.required(v.n, Encode.int)), ("m", Encode.optional(v.m, Encode.int))])
 
+	## Each argument is a value of its own: 256 levels in each, and the attribute's parentheses are none (spec §7, §14).
+	##
+	## haus type `./attributes#Deep`.
+	Deep : { a : Int, b : Int, c : Int, d : Int }
+
+	decode_deep : Value -> Try(Deep, Decode.Error)
+	decode_deep = |v| Decode.within_depth(v, read_value_deep)
+
+	read_value_deep : Value -> Try(Deep, Decode.Error)
+	read_value_deep = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ a: Decode.field(fs, "a", Decode.int)?, b: Decode.field(fs, "b", Decode.int)?, c: Decode.field(fs, "c", Decode.int)?, d: Decode.field(fs, "d", Decode.int)? })
+	}
+
+	encode_deep : Deep, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_deep = |v, e| Encode.record(e, [("a", Encode.required(v.a, Encode.int)), ("b", Encode.required(v.b, Encode.int)), ("c", Encode.required(v.c, Encode.int)), ("d", Encode.required(v.d, Encode.int))])
+
 	## haus type `./attributes#Uses`.
 	Uses : { client : Client, shape : Shape }
 

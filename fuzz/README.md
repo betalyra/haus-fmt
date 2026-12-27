@@ -257,7 +257,7 @@ position limits (`pat-1024`, `pat-256`), nesting at 128 and deep text
 (`nest-128`, `deep-text`), long chains of operators and items (`op-chain`),
 64 examples (`examples-64`) and thousands of definitions (`many-defs`); and
 security round 2's, most of them near and past the load cost budget of a
-schema (2^24, a use costing `N + P × (P + R)`, spec/rules.md §7.8; a file
+schema (2^24, a use costing `32 × N + P × (P + R)`, spec/rules.md §7.3; a file
 near the budget starts with a comment giving its cost):
 
 | Category | What | Size |

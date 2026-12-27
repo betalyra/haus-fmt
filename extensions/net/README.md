@@ -38,6 +38,9 @@ What the rules don't do:
   top-level domains. `HTTP://Example.org` and `http://example.org`, or
   `2001:DB8::1` and `2001:db8::1`, are valid and stay two values: compare
   them in your code if they should be one.
+- **`Url` has no maximum length.** RFC 3986 gives none, so only the text limit
+  of haus bounds it (16 Mi characters by default). Check the length after
+  decoding if a database column or an HTTP client has one.
 - **`Url` is not WHATWG's URL.** Browsers fix up what they're given (spaces,
   backslashes, non-ASCII); a `Url` is the text as RFC 3986 defines it, ASCII
   only, with `%` and two hex digits for anything else. Relative references

@@ -175,7 +175,7 @@ const (
 	CodePackageWrapper ErrorCode = "package-wrapper"
 	// CodeCodecUnreachable is "codec-unreachable": A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4).
 	CodeCodecUnreachable ErrorCode = "codec-unreachable"
-	// CodeFileTooLarge is "file-too-large": A schema file is larger than the tool allows (1 MiB by default). It is not read.
+	// CodeFileTooLarge is "file-too-large": A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read.
 	CodeFileTooLarge ErrorCode = "file-too-large"
 	// CodeTooManyFiles is "too-many-files": A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together.
 	CodeTooManyFiles ErrorCode = "too-many-files"
@@ -187,7 +187,7 @@ const (
 	CodeOutOfRange ErrorCode = "out-of-range"
 	// CodeMissingField is "missing-field": A record lacks a field the type requires. Only fields with `?` may be missing; `None` is not missing.
 	CodeMissingField ErrorCode = "missing-field"
-	// CodeUnknownField is "unknown-field": A field a closed record doesn't list. Open records ignore such fields (see `unlisted-field`).
+	// CodeUnknownField is "unknown-field": A field a closed record doesn't list, in data or in a value to write. Open records ignore such fields (see `unlisted-field`).
 	CodeUnknownField ErrorCode = "unknown-field"
 	// CodeUnknownTag is "unknown-tag": A tag a closed variant doesn't list. Open variants read it as an unknown value (see `unlisted-tag`).
 	CodeUnknownTag ErrorCode = "unknown-tag"
@@ -468,13 +468,13 @@ var errorCatalogue = map[ErrorCode]ErrorInfo{
 	CodePackageFiles:            {CategoryImports, "A package manager's configuration doesn't ship a file of the schema package: `package.haus` or `schema.haus`. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything.", "List `package.haus` and `schema.haus` in what the package manager ships."},
 	CodePackageWrapper:          {CategoryImports, "A package manager's file of a schema package can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `[package]`. Reported by package checks such as `haus package check`.", "Fix the file so that its package manager can read it."},
 	CodeCodecUnreachable:        {CategoryImports, "A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4).", "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs."},
-	CodeFileTooLarge:            {CategoryImports, "A schema file is larger than the tool allows (1 MiB by default). It is not read.", "Split the schema into several files, or raise the limit if you trust the file."},
+	CodeFileTooLarge:            {CategoryImports, "A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read.", "Split the schema into several files, or raise the limit if you trust the file."},
 	CodeTooManyFiles:            {CategoryImports, "A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together.", "Import fewer or smaller files, or raise the limit if you trust them."},
 	CodeTypeMismatch:            {CategoryDecoding, "A value of another kind than the type accepts: a string for an `Int`, an array for a record, a tag that isn't `True` or `False` for a `Bool`. Decoders never convert between kinds (§15).", "Write a value of the expected type; the message says which."},
 	CodeNotAnInteger:            {CategoryDecoding, "A number with a fraction or an exponent where an integer type is expected. `1.0` and `1e3` are not whole numbers by spelling (§15).", "Write the integer without a fraction or exponent."},
 	CodeOutOfRange:              {CategoryDecoding, "A number outside the type's range: an `Int8` above 127, a negative `UInt32`, a float too large for `Float32`. Never wrapped or clamped.", "Write a value within the range, or use a larger type (`Int`, `Float64`, `Decimal`)."},
 	CodeMissingField:            {CategoryDecoding, "A record lacks a field the type requires. Only fields with `?` may be missing; `None` is not missing.", "Add the field, or mark it optional in the schema with `?` after its name."},
-	CodeUnknownField:            {CategoryDecoding, "A field a closed record doesn't list. Open records ignore such fields (see `unlisted-field`).", "Remove the field, fix its spelling, or add it to the schema."},
+	CodeUnknownField:            {CategoryDecoding, "A field a closed record doesn't list, in data or in a value to write. Open records ignore such fields (see `unlisted-field`).", "Remove the field, fix its spelling, or add it to the schema."},
 	CodeUnknownTag:              {CategoryDecoding, "A tag a closed variant doesn't list. Open variants read it as an unknown value (see `unlisted-tag`).", "Use one of the variant's tags, fix the spelling, or add the tag to the schema."},
 	CodeWrongPayload:            {CategoryDecoding, "A listed tag with another payload than its case says: arguments for a tag without payload, the wrong number of arguments, a positional payload where a record is expected, such as `Circle(1.5)` for the case `Circle { r: Float64 }` (§15).", "Write the payload the schema gives the tag: none, one record, or its positional arguments; the message says which."},
 	CodeInvalidTime:             {CategoryDecoding, "A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15).", "Write the date or time as its type's rule says (spec/std/time.schema.haus); the message names the type."},

@@ -7,7 +7,7 @@
 //! standard module std/uuid, loaded from its text.
 
 use haus::ErrorCode;
-use haus_schema::{Package, Schema, Sources};
+use haus_schema::{Decoded, EncodeOptions, Package, Schema, Sources};
 
 /// `@acme/codes`: `Code` has a rule, three capital letters.
 const CODES: &str = "type Code = < >\n  by \"three capital letters\"\n  where tag is upper*3 otherwise \"not three \
@@ -178,4 +178,43 @@ fn an_import_of_the_former_uuid_package_points_to_std_uuid() {
     // Other packages that nothing gives: no word of it.
     let e = compile("import @acme/ids@1 (Id)\ntype R = Id", []).unwrap_err();
     assert!(!e.reason().contains("std/uuid"), "{e}");
+}
+
+/// Writing a field that a closed record doesn't list is `unknown-field`, as
+/// reading it is (spec §15, "Encoding").
+#[test]
+fn a_field_a_closed_record_does_not_list_is_not_written() {
+    let schema = Schema::parse(
+        "type Base = { id: Int }\n\
+         type C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }\n\
+         type V = < K closed { a: Int } | O { a: Int } >\n\
+         type O = { id: Int }",
+    )
+    .unwrap();
+    let reveal = EncodeOptions { reveal_secrets: true, ..EncodeOptions::default() };
+    for (ty, value, want) in [
+        ("C", "{ id: 1, extra: 2 }", Some((ErrorCode::UnknownField, "$.extra"))),
+        ("C", "{ id: 1, inner: { a: 1, extra: 2 } }", Some((ErrorCode::UnknownField, "$.inner.extra"))),
+        ("V", "K { a: 1, extra: 2 }", Some((ErrorCode::UnknownField, "$.extra"))),
+        ("C", "{ id: 1, k: { a: 1, hunter2: 2 } }", Some((ErrorCode::InvalidSecret, "$.k"))),
+        ("V", "O { a: 1, extra: 2 }", None),
+        ("O", "{ id: 1, extra: 2 }", None),
+    ] {
+        let value = Decoded::Value(haus::parse_one(value).unwrap());
+        let e = schema.encode_with(ty, &value, &reveal).err();
+        assert!(!format!("{e:?}").contains("hunter2"), "{e:?}");
+        let got = e.map(|e| (e.code, e.path_string()));
+        assert_eq!(got, want.map(|(code, path)| (code, path.to_owned())), "{value}");
+    }
+}
+
+/// A schema's text given in code has the limit of a file (spec §13.3).
+#[test]
+fn a_schema_text_has_at_most_1_mib() {
+    let text = |bytes: usize| format!("type A = Int //{}", "x".repeat(bytes - 15));
+    assert!(Schema::parse(&text(1 << 20)).is_ok());
+    for bytes in [(1 << 20) + 1, (16 << 20) + 1] {
+        assert_eq!(Schema::parse(&text(bytes)).unwrap_err().code(), Some(ErrorCode::FileTooLarge));
+        assert_eq!(haus_schema::syntax::parse(&text(bytes)).unwrap_err().code, ErrorCode::FileTooLarge);
+    }
 }

@@ -754,8 +754,8 @@ Code {
 Code {
   code: "file-too-large",
   category: Imports,
-  means: "A schema file is larger than the tool allows (1 MiB by default). It is not read.",
-  at: "The import that reaches the file.",
+  means: "A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read.",
+  at: "The import that reaches the file; none for a text given in code.",
   example: Text("an imported common.schema.haus of 3 MiB"),
   fix: "Split the schema into several files, or raise the limit if you trust the file.",
 },
@@ -805,7 +805,7 @@ Code {
 Code {
   code: "unknown-field",
   category: Decoding,
-  means: "A field a closed record doesn't list. Open records ignore such fields (see `unlisted-field`).",
+  means: "A field a closed record doesn't list, in data or in a value to write. Open records ignore such fields (see `unlisted-field`).",
   at: "The field: `$.extra`.",
   example: Decode { schema: "type Root = closed { id: Int }", data: "{ id: 1, extra: 2 }" },
   fix: "Remove the field, fix its spelling, or add it to the schema.",

@@ -181,4 +181,49 @@ class SourcesLimitTest {
           assertThrows(HausException.class, () -> files.openRelative(module, entry)).code());
     }
   }
+
+  /** Writing a field that a closed record doesn't list is an error, as reading it is (spec §15, "Encoding"). */
+  @Test
+  void anUnlistedFieldIsNotWritten() {
+    Schema schema = Schema.parse("""
+        type Base = { id: Int }
+        type C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }
+        type V = < K closed { a: Int } | O { a: Int } >
+        type O = { id: Int }
+        """);
+    DecodeOptions reveal = DecodeOptions.DEFAULT.withRevealSecrets(true);
+    String[][] cases = {
+      {"C", "{ id: 1, extra: 2 }", "unknown-field", "$.extra"},
+      {"C", "{ id: 1, inner: { a: 1, extra: 2 } }", "unknown-field", "$.inner.extra"},
+      {"V", "K { a: 1, extra: 2 }", "unknown-field", "$.extra"},
+      {"C", "{ id: 1, k: { a: 1, hunter2: 2 } }", "invalid-secret", "$.k"},
+    };
+    for (String[] c : cases) {
+      SchemaType type = schema.type(c[0]);
+      Value v = Haus.parse(c[1]);
+      for (HausException e : new HausException[] {
+          assertThrows(HausException.class, () -> type.encode(v, reveal)),
+          assertThrows(HausException.class, () -> type.toJson(v, reveal))}) {
+        assertEquals(c[2] + " " + c[3], e.code().code() + " " + e.path(), c[1]);
+        assertTrue(!e.getMessage().contains("hunter2"), e.getMessage());
+      }
+    }
+    assertEquals(Haus.parse("{ id: 1 }"), schema.type("O").encode(Haus.parse("{ id: 1, extra: 2 }")));
+    assertEquals(Haus.parse("O { a: 1 }"), schema.type("V").encode(Haus.parse("O { a: 1, extra: 2 }")));
+  }
+
+  /** A schema's text given in code has the limit of a file, in UTF-8 bytes (spec §13.3). */
+  @Test
+  void aTextHasAtMost1MiB() {
+    String text = "type A = Int //";
+    int rest = SchemaFiles.MAX_FILE - text.length();
+    String fits = text + "x".repeat(rest);
+    Schema.parse(fits);
+    Schema.parse(Source.utf8(fits));
+    for (String over : new String[] {fits + "x", text + "\u00e9".repeat(rest / 2) + "xx"}) {
+      assertEquals(ErrorCode.FILE_TOO_LARGE, assertThrows(HausException.class, () -> Schema.parse(over)).code());
+      assertEquals(ErrorCode.FILE_TOO_LARGE,
+          assertThrows(HausException.class, () -> Schema.parse(Source.utf8(over))).code());
+    }
+  }
 }

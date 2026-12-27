@@ -234,7 +234,7 @@ test "conformance: json/schema-based.cases.haus" {
                     match try from_schema_json_bytes(schema, di, jbs.view_of(), lim) {
                         .Err(e) => failures.push("sb[${idx}] Ok(${tname}) read: ${e.code} at ${e.path}: ${e.message}")
                         .Ok(dec2) => {
-                            match try encode_decoded(dec2, !secrets_want.is_empty(), lim) {
+                            match try encode_decoded(schema, di, dec2, !secrets_want.is_empty(), lim) {
                                 .Err(e) => failures.push("sb[${idx}] Ok(${tname}) re-encode: ${e.code}")
                                 .Ok(v2) => {
                                     if !equals(v2, want_out) {
@@ -258,7 +258,7 @@ test "conformance: json/schema-based.cases.haus" {
                     match try from_schema_json_bytes(schema, di, jbs.view_of(), lim) {
                         .Err(e) => failures.push("sb[${idx}] Read(${tname}): ${e.code} at ${e.path}: ${e.message}")
                         .Ok(dec) => {
-                            match try encode_decoded(dec, true, lim) {
+                            match try encode_decoded(schema, di, dec, true, lim) {
                                 .Err(e) => failures.push("sb[${idx}] Read(${tname}) enc: ${e.code}")
                                 .Ok(v) => {
                                     if !equals(v, want_out) {
@@ -328,5 +328,49 @@ test "conformance: json/schema-based.cases.haus" {
         }
         let summary = std.text.join(failures, "\n")
         assert summary == ""
+    }
+}
+
+test "schema JSON: an unlisted field of a closed record is unknown-field, of an open one left out" {
+    let schema = check_schema_text("type Base = { id: Int }\ntype C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }\ntype V = < K closed { a: Int } | O { a: Int } >\ntype O = { id: Int }")?
+    let lim = Limits.default()
+    let cases: Vec<(str, str, str, str)> = [
+        ("C", "{ id: 1, extra: 2 }", "unknown-field", "$.extra"),
+        ("C", "{ id: 1, inner: { a: 1, extra: 2 } }", "unknown-field", "$.inner.extra"),
+        ("V", "K { a: 1, extra: 2 }", "unknown-field", "$.extra"),
+        ("C", "{ id: 1, k: { a: 1, hunter2: 2 } }", "invalid-secret", "$.k"),
+        ("V", "O { a: 1, _tag: 2 }", "", ""),
+        ("O", "{ id: 1, extra: 2 }", "", ""),
+    ]
+    for (tname, text, code, path) in cases {
+        let di = schema.entry_defs.lookup(tname) ?? 0
+        let bs = std.bytes.of_str(text)
+        let v = parse_bytes_with(bs.view_of(), lim)?
+        match try to_schema_json(schema, di, .Any(move v), true, lim) {
+            .Ok(_) => assert code == ""
+            .Err(e) => {
+                assert e.code == code
+                assert e.path == path
+                assert !std.text.contains(e.message, "hunter2")
+            }
+        }
+    }
+}
+
+test "a schema text has at most 1 MiB" {
+    let text = std.bytes.Bytes.with_capacity(1048577)
+    text.push_str("type A = Int //")
+    while text.len() < 1048576 {
+        text.push_byte('x')
+    }
+    assert (try check_schema_bytes(text.view_of())) is .Ok(_)
+    text.push_byte('x')
+    match try check_schema_bytes(text.view_of()) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.code == "file-too-large"
+    }
+    match try compile_text_with_packages(text.to_str() ?? "", GivenPackages.empty(), PackageLimits.default()) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.code == "file-too-large"
     }
 }

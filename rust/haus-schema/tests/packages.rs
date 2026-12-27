@@ -10,7 +10,7 @@
 
 use haus::Value;
 use haus::json::Json;
-use haus_schema::{Error, Explicit, FileCache, Location, Locator, Options, Schema};
+use haus_schema::{Error, Explicit, FileCache, Location, Locator, Options, Package, Schema};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -365,5 +365,28 @@ fn copies_are_checked_in_either_order() {
         let e = Schema::load(dir.path().join("app/app.schema.haus"), &Nearest).expect_err(root);
         assert_eq!(e.code().map(|c| c.as_str()), Some("duplicate-package"), "{e}");
         assert!(e.to_string().contains("1.2.0") && e.to_string().contains("1.4.0"), "{e}");
+    }
+}
+
+/// Text of a `package.json` that is no version is in no message (spec §9.2),
+/// however the package is read.
+#[test]
+fn text_that_is_no_version_is_not_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("schemas/common");
+    write(&package.join("package.haus"), "{ name: \"@acme/common\", version: \"1.0.0\" }");
+    write(&package.join("schema.haus"), "type Address = Int");
+    write(&package.join("package.json"), "{ \"version\": \"1.0.0 do-not-print\" }");
+    let app = dir.path().join("app.schema.haus");
+    write(&app, "import @acme/common@1 (Address)\ntype Root = Address");
+    let folder = Explicit::new().folder(dir.path().join("schemas")).unwrap();
+    for (e, code) in [
+        (Explicit::new().package(&package).unwrap_err(), "package-version"),
+        (Package::read(&package).unwrap_err(), "package-version"),
+        (Schema::load(&app, &folder).unwrap_err(), "import-not-found"),
+    ] {
+        assert_eq!(e.code().map(|c| c.as_str()), Some(code), "{e}");
+        assert!(!e.to_string().contains("do-not-print"), "{e}");
+        assert!(e.to_string().contains("semantic version"), "{e}");
     }
 }

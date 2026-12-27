@@ -798,3 +798,50 @@ def test_values_built_in_code_count_empty_containers_as_levels() -> None:
         with pytest.raises(HausEncodeError, match="nesting"):
             s["X"].to_json(v, limits=one)
         assert s["X"].encode(v, limits=Limits(max_depth=2)) == v
+
+
+def test_an_unlisted_field_of_a_closed_record_is_not_written() -> None:
+    """`unknown-field`, as when it is read (spec §15, "Encoding")."""
+    s = compile_schema("""
+        type Base = { id: Int }
+        type C = closed { ...Base, inner?: closed { a: Int }, k?: Secret (closed { a: Int }) }
+        type V = < K closed { a: Int } | O { a: Int } >
+        type O = { id: Int }
+    """)
+    cases: list[tuple[str, object, str, str]] = [
+        ("C", {"id": 1, "extra": 2}, "unknown-field", "$.extra"),
+        ("C", {"id": 1, "inner": {"a": 1, "extra": 2}}, "unknown-field", "$.inner.extra"),
+        ("V", Tagged("K", {"a": 1, "extra": 2}), "unknown-field", "$.extra"),
+        ("C", {"id": 1, "k": Secret({"a": 1, "hunter2": 2})}, "invalid-secret", "$.k"),
+        # A missing field comes first, as in decoding; a key that is no string is no field.
+        ("C", {"extra": 2}, "cannot-encode", "$"),
+        ("C", {"id": 1, 2: 3}, "cannot-encode", "$[2]"),
+    ]
+    for name, value, code, path in cases:
+        for write in (s[name].encode, s[name].to_json):
+            with pytest.raises(HausEncodeError) as e:
+                write(value, reveal_secrets=True)
+            assert (e.value.code, format_path(e.value.path)) == (code, path), value
+            assert "hunter2" not in str(e.value)
+    assert s["O"].encode({"id": 1, "extra": 2}) == Record({"id": Number("1")})
+    assert s["V"].to_json(Tagged("O", {"a": 1, "extra": 2})) == '{"_tag":"O","a":"1"}'
+
+
+def test_a_schema_text_has_at_most_1_mib() -> None:
+    """Text given in code has the limit of a file, in UTF-8 bytes (spec §13.3)."""
+    text = "type A = Int //"
+    rest = haus.schema.MAX_SCHEMA_SIZE - len(text)
+    fits, over = text + "x" * rest, text + "é" * (rest // 2) + "xx"
+    assert len(over) < haus.schema.MAX_SCHEMA_SIZE
+    app = "import ./a (A)\ntype B = A"
+    loads: list[Callable[[str], object]] = [
+        compile_schema,
+        haus.schema.parse_schema_file,
+        lambda t: haus.compile(haus.Sources.make(app, {"a.schema.haus": t})),
+    ]
+    for load in loads:
+        load(fits)
+        for t in (over, fits + "x"):
+            with pytest.raises(haus.schema.HausSchemaFileError) as e:
+                load(t)
+            assert e.value.code == "file-too-large"

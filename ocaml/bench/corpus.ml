@@ -32,8 +32,8 @@ let write_stream = Layout.write_all ~options:(Layout.options ~stream:true ()) La
 let decode def value =
   match Decode.decode_value def value with Ok decoded -> decoded | Error e -> raise (Decode.Failed e)
 
-(* The typed write: the decoded value encoded, with the checks of a value built in code. *)
-let typed_write decoded = minimised (Decode.encode decoded)
+(* The typed write: the decoded value encoded, checked against its type. *)
+let typed_write def decoded = minimised (Decode.encode def decoded)
 
 (* JSON text as a haus value with every number's literal, to compare two
    texts by haus's equality (exact numbers, member order aside). The binding
@@ -55,7 +55,7 @@ let check c =
     about d.id (fun () ->
         if minimised value <> d.haus then fail "%s: parse, then write minimised, is not the same text" d.id;
         if not (Canonical.equals (Parser.parse d.pretty) value) then fail "%s: the pretty text reads as another value" d.id;
-        ignore (decode def (Parser.parse (typed_write decoded))))
+        ignore (decode def (Parser.parse (typed_write def decoded))))
   in
   List.iter2 document c.documents (List.combine c.values (List.combine c.defs c.decoded));
   let stream = about "all.haus" (fun () -> Parser.parse_all c.all_haus) in

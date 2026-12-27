@@ -96,7 +96,6 @@ from ._resolve import (
     MANIFEST,
     MAX_FOLDER_ENTRIES,
     MAX_MANIFEST_SIZE,
-    MAX_SCHEMA_SIZE,
     PACKAGE_SCHEMA,
     Manifest,
     Packages,
@@ -109,6 +108,7 @@ from ._resolve import (
 from ._schema_file import (
     ATTRIBUTES,
     BUILTINS,
+    MAX_SCHEMA_SIZE,
     ArrayType,
     Attribute,
     BuiltinType,

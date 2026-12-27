@@ -36,10 +36,10 @@ let run_case ~check dir name (c : Value.t) (find : string -> Types.def option) =
           match (kind, got) with
           | "Ok", Ok x -> (
               let want = match field c "output" with Some o -> o | None -> input in
-              match Decode.encode ~reveal_secrets:true x with
+              match Decode.encode ~reveal_secrets:true d x with
               | exception e -> check dir name false (fun () -> "encode: " ^ err_str e)
               | v ->
-                  let again = try Ok (Decode.encode x) with Decode.Failed e -> Error e in
+                  let again = try Ok (Decode.encode d x) with Decode.Failed e -> Error e in
                   let secrets = strings c "secrets" in
                   let ok_secret =
                     match (secrets, again) with
@@ -54,7 +54,7 @@ let run_case ~check dir name (c : Value.t) (find : string -> Types.def option) =
               let code = str c "code" and path = str c "path" in
               check dir name (e.code = code && e.path = path) (fun () -> Printf.sprintf "want %s at %s, got %s" code path (show_err e))
           | "Ok", Error e -> check dir name false (fun () -> "rejected: " ^ show_err e)
-          | _, Ok x -> check dir name false (fun () -> "accepted: " ^ Canonical.canonical (Decode.encode ~reveal_secrets:true x))
+          | _, Ok x -> check dir name false (fun () -> "accepted: " ^ Canonical.canonical (Decode.encode ~reveal_secrets:true d x))
           | _ -> check dir name false (fun () -> "bad case")))
   | _ -> check dir name false (fun () -> "bad case")
 
@@ -131,7 +131,7 @@ let stream_typed ~root ~check =
           let d = Option.get (Schema.find sc (str c "type")) in
           let out = ref [] in
           let text = match field c "text" with Some (Value.Bytes b) -> b | _ -> str c "text" in
-          let issues = Decode.read_text ~cut:false ~first:true ~hints:false d text (fun _ x -> out := Decode.encode x :: !out) in
+          let issues = Decode.read_text ~cut:false ~first:true ~hints:false d text (fun _ x -> out := Decode.encode d x :: !out) in
           let errs = List.filter (function Decode.Hint _ -> false | _ -> true) issues in
           match (kind, errs) with
           | "Ok", [] ->

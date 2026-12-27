@@ -489,10 +489,10 @@ Schema packages are versioned separately, with the rules of §13.3.
 *(Informative; this section goes when 1.0 is released.)* The limits of §7, §13.3, §14 and [`rules.md`](rules.md) §7 are new, or replace others. What was valid under draft 0.1 and no longer is, with the default limits:
 
 - **Data:** a text given whole of more than 16 Mi characters, also one that a formatter or the pretty layout would write; a value of a stream, or one built in code, between 16 Mi and 64 Mi; a JSON text or a line of JSON Lines of more than 16 Mi. (A larger limit can be set for each.) An `indent` above 16.
-- **Schemas:** `Secret`s directly around each other more than 4 deep, through names too; a load cost over the budget, such as a chain of more than about 1,000 records that each spread the one before; more than 16 MiB of schema text in one build, or imports beside more than 1,048,576 directory entries; a `@deprecated` text of more than 512 characters, or with a control or bidirectional character.
+- **Schemas:** a schema text of more than 1 MiB given in code, as a schema file; `Secret`s directly around each other more than 4 deep, through names too; a load cost over the budget, such as a chain of more than about 1,000 records that each spread the one before; more than 16 MiB of schema text in one build, or imports beside more than 1,048,576 directory entries; a `@deprecated` text of more than 512 characters, or with a control or bidirectional character.
 - **Rules:** more than 32 operations of a tag clause or 96 of a case clause for one value, where a set counts the logarithm of its elements; more than 64 steps for one character, such as more than 32 `is` on one string, or a pattern that keeps more than 32 positions live (`c* "a" c*31`).
 - **Packages:** a package given by its directory whose `package.json` has another version is always an error.
-- **Behaviour:** a stream reader reports errors item by item (§6); long keys are cut in the path that a message shows (§15); checks stop at 200 errors, and report at most 200 hints and 200 warnings.
+- **Behaviour:** writing a field that a closed record doesn't list is `unknown-field` (§15); a stream reader reports errors item by item (§6); long keys are cut in the path that a message shows (§15); checks stop at 200 errors, and report at most 200 hints and 200 warnings.
 - **Codes:** `text-too-long` replaces `value-too-long`, `string-too-long`, `key-too-long`, `tag-too-long` and `too-many-nodes`; `schema-too-large` is new and replaces `rule-too-large` for the load budget, and `growing-recursion` and `type-too-deep` for schemas that are only too big.
 
 Gone are the limits on strings, keys and tags, on the number of instances, on expanded types, and on the positions, counts, captures, condition nodes, functions' parameters, character-set runs and examples of rules: what they were for is now counted as cost.
@@ -968,6 +968,9 @@ These limits MUST be enforced by default and MAY be raised by the user. They are
 | all the texts of one build together: schema files, manifests and `package.json` files, read from files or given as values (not those built into the binding) | 16 MiB | `too-many-files` |
 | entries of all other directories that a build lists to check how names are spelled, together | 1,048,576 | `too-many-files` |
 
+<!-- rule: packages.limits.text-in-code -->
+Schema text given in code has the limit of a schema file: every function that takes one refuses more than 1 MiB of UTF-8 with `file-too-large`, before it is parsed, and no option raises it.
+
 What the schema in these files may cost to load is a limit of its own (`schema-too-large`, §14), and so is the number of warnings about it (§14). Every other loop of a build over something a file holds (its imports, its definitions) is bounded by the length of the file.
 
 How packages are published and distributed (there is no haus registry) is [`packages.md`](packages.md) §5.
@@ -1116,7 +1119,7 @@ Inside a `Secret` (§15) they report no hints: no `unlisted-field`, `unlisted-ta
   <!-- rule: schema.check.all-errors-once -->
 - Each error once, at its place of §15 (`$.items[2].price`). Several errors can share a place: a record missing two fields has two `missing-field` errors, both at the record.
   <!-- rule: schema.check.all-errors-nothing-below -->
-- Nothing below a value that failed at its own level: a value of another kind (an array where a record is expected), an unknown tag of a closed variant, a tag with another payload than its case takes, or a value its type rejects (a number out of range, a `Date` that doesn't exist) is one error, and what it holds is not looked at. A record checks every field: each missing one is `missing-field` at the record, each one a closed record doesn't list `unknown-field` at the field, and the others are checked. An array, a map and a stream check every element, and a positional payload every argument (`P("1", 2)` for `P Int String` has two errors, at `$[0]` and `$[1]`). A type with a rule (§15, "Rules") checks its shape and every part first; if any part fails, its rule does not run. When every part succeeds and the rule rejects the value, it reports at most one `rule-rejected` error at the value's place (the first failing condition in `where` order, [`rules.md`](rules.md) §9.3), never one error per condition. A `Secret` with any error inside — whether a shape error, missing or unknown field, or a rule rejection — is a single `invalid-secret` error at the secret (§15), with no hints inside.
+- Nothing below a value that failed at its own level: a value of another kind (an array where a record is expected), an unknown tag of a closed variant, a tag with another payload than its case takes, or a value its type rejects (a number out of range, a `Date` that doesn't exist) is one error, and what it holds is not looked at. A record checks every field: each missing one is `missing-field` at the record, each one a closed record doesn't list `unknown-field` at the field, and the others are checked. An array, a map and a stream check every element, and a positional payload every argument (`P("1", 2)` for `P Int String` has two errors, at `$[0]` and `$[1]`). A type with a rule (§15, "Rules") checks its shape and every part first; if any part fails, its rule does not run. When every part succeeds and the rule rejects the value, it reports at most one `rule-rejected` error at the value's place (of the first condition that fails, in the order of [`rules.md`](rules.md) §9.1), never one error per condition. A `Secret` with any error inside — whether a shape error, missing or unknown field, or a rule rejection — is a single `invalid-secret` error at the secret (§15), with no hints inside.
   <!-- rule: schema.check.all-errors-no-order -->
 - No order: which errors are reported is specified, their order is not, and a tool may sort them by place for display. The error of a check that stops at the first is one of them.
   <!-- rule: schema.check.all-errors-cap -->
@@ -1181,7 +1184,7 @@ An attribute is added to this list only if it passes three tests: it doesn't cha
 <!-- rule: schema.attributes.unknown-accepted -->
 <!-- rule: schema.attributes.unknown-warn -->
 <!-- rule: schema.attributes.none-of-own -->
-Tools MUST accept an attribute this version doesn't define, MUST NOT give it a meaning, and SHOULD warn about it, so that a schema using an attribute of a later version still works with older tools. Implementations MUST NOT define attributes of their own. An attribute's arguments are haus values parsed with the default limits of §7.
+Tools MUST accept an attribute this version doesn't define, MUST NOT give it a meaning, and SHOULD warn about it, so that a schema using an attribute of a later version still works with older tools. Implementations MUST NOT define attributes of their own. An attribute's arguments are haus values, each parsed as a value of its own with the default limits of §7: its nesting is counted from the value, and the attribute's parentheses are no level.
 
 <!-- rule: schema.rules.where -->
 <!-- rule: schema.rules.definitions -->
@@ -1490,6 +1493,9 @@ Any other type describes a single document (§6): a text with no value, or with 
 
 <!-- rule: decode.encode.proxy -->
 So a service that decodes with a schema and encodes again drops the fields its schema doesn't list, also those a newer minor version of the schema added (§13.3). A proxy that passes data on forwards the original bytes, or keeps the parts it doesn't own as `Any`.
+
+<!-- rule: decode.encode.closed-unlisted-field -->
+A field that a `closed` record doesn't list is an error when it is written, as when it is read: `unknown-field` at the field (`$.extra`), also in the record of a case, in schema-based JSON (§16.3), and wherever else a value of the host language can hold such a field. Inside a `Secret` it is `invalid-secret` at the secret, as every error there, and doesn't name the field.
 
 <!-- rule: decode.encode.integers-decimals -->
 Integers are written as decimal integers, and decimals as their literal, scale included (§3).

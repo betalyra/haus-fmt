@@ -215,8 +215,8 @@ priv fn bench_source(
         compact_bytes += haus.stringify(v, .Compact)?.len()
     }
     let typed_write_bytes: u64 = 0
-    for dec in decoded {
-        let ev = haus.encode_decoded(dec, false, lim)?
+    for i in 0..decoded.len() {
+        let ev = haus.encode_decoded(schema, defs[i], decoded[i], false, lim)?
         typed_write_bytes += haus.stringify(ev, .Minimised)?.len()
     }
 
@@ -342,8 +342,8 @@ priv fn bench_source(
 
     let (r12, c12) = measure_task(quick, warmup_ms, time_ms, BenchSpec { group: "write", input: "per doc", format: "haus", impl_name: "haus.encode_decoded + stringify minimised (typed)" }, typed_write_bytes, ndocs, || -> u64 {
         let acc: u64 = 0
-        for dec in decoded {
-            if (try haus.encode_decoded(dec, false, lim)) is .Ok(v) {
+        for i in 0..decoded.len() {
+            if (try haus.encode_decoded(schema, defs[i], decoded[i], false, lim)) is .Ok(v) {
                 if (try haus.stringify(v, .Minimised)) is .Ok(s) { acc += s.len() }
             }
         }
