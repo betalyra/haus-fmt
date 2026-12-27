@@ -21,6 +21,9 @@ const (
 	// depthFloor is the least time that counts for the shallow value: an
 	// operation that shares its parts takes a few microseconds.
 	depthFloor = 100 * time.Microsecond
+	// depthTime is how long an operation is repeated for one timing: a clock can
+	// have steps of a millisecond (Windows), longer than some operations take.
+	depthTime = 5 * time.Millisecond
 	// depthTries is how many times the two are timed, the best of each counting.
 	depthTries = 8
 )
@@ -73,8 +76,12 @@ func assertDepth(t *testing.T, n nesting, work func(levels int) func()) {
 	shallow, deep := work(n.shallow), work(n.deep)
 	best := func(old time.Duration, f func()) time.Duration {
 		start := time.Now()
-		f()
-		return min(old, time.Since(start))
+		for runs := time.Duration(1); ; runs++ {
+			f()
+			if took := time.Since(start); took >= depthTime {
+				return min(old, took/runs)
+			}
+		}
 	}
 	few, many := time.Hour, time.Hour
 	var ratio float64
