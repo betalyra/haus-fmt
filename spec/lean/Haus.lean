@@ -75,6 +75,7 @@ import Haus.SchemaFile.WellFormed
 import Haus.Version
 import Haus.Json.Data
 import Haus.Json.Base64
+import Haus.Json.NumberPrefix
 import Haus.Json.Text
 import Haus.Json.TextRoundTrip
 import Haus.Json.SelfDescribing

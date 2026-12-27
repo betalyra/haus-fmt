@@ -650,12 +650,15 @@ normalized literals and its tags are tags, as every parsed value is
 | `hex_decode_encode`, `hex_encode_decode` | The same for lowercase hex (self-describing `_bytes`) |
 | `normalizeNumber_normal` | A normalized literal normalizes to itself, so a `Decimal` reads back unchanged |
 | `parse_wf`, `hausJson_parsed`, `schemaBased_parsed` | Every value the parser returns is well formed, so both round trips hold for every value of every haus text |
-| `JSON.parse_write`, `JSON.parse_sound`, `JSON.parse_write_iff` | `JSON.parse L (JSON.write j) = .ok j` exactly when `j` is well formed (`JSON.WellFormed`: number tokens, no duplicate member names) and within the limits (`JSON.Fits`) |
+| `JSON.parse_write`, `JSON.parse_sound`, `JSON.parse_write_iff` | `JSON.parse L (JSON.write j) = .ok j` exactly when `j` is well formed (`JSON.WellFormed`: number tokens, no duplicate member names) and within the limits (`JSON.Fits`), and its text within the text limit (§16) |
+| `JSON.parseText_too_long`, `JSON.parseText_length` | JSON text is counted before it is parsed: one over the text limit is `text-too-long`, whatever it holds |
+| `JSON.overLimit_none` | `JSON.overLimit` finds what a value read from JSON has over the limits, with its code and its place in the JSON (§16.3); it finds nothing exactly when the depth and every number are within them |
+| `numberPrefix_eq_fast` (Json/NumberPrefix) | The longest JSON number that a wrong number starts with, which decides its error code, is found by reading it once |
 | `JSON.parseLines_writeLines`, `JSON.parseLines_sound` | The same for JSON Lines: the compact writer writes nothing below U+0020 (`JSON.write_chars`), so each value is one line |
 | `JSON.write_clean` | The writer writes no control character (C0, DEL, C1), no bidi control and no U+2028, U+2029 raw: it escapes them all (§16). The strict reader rejects only the first two raw (`strictRejects`) |
 | `JSON.hausJson_wellFormed`, `toJson_wellFormed` | The self-describing and the schema-based JSON of a value without duplicate keys are well formed: number tokens (`spell_json`: a float's spelling is a JSON number), distinct member names |
 | `JSON.hausJson_fits`, `toJson_fits` | The self-describing and the schema-based JSON of a value within the haus limits (`Value.fits`) are within the JSON limits (`JSON.Fits`; nesting `4 · maxDepth + 2` with the envelope, `4 · maxDepth + 1` without), when the limits leave room for the forms' member names and numbers (`SelfDescribingOk`, `SchemaBasedOk`: true of the defaults) |
-| `JSON.readHausJson_writeHausJson`, `readJson_write`, `hausJson_text_parsed`, `schemaBased_text_parsed` | The self-describing and schema-based round trips through JSON text, for a value without duplicate keys within the limits |
+| `JSON.readHausJson_writeHausJson`, `readJson_write`, `hausJson_text_parsed`, `schemaBased_text_parsed` | The self-describing and schema-based round trips through JSON text, for a value without duplicate keys within the limits, whose text is within the reader's text limit; `readHausJson_writeHausJson_raised` and `readJson_write_raised`: for a text of any length, with the limit raised to it |
 | `JSON.readHausJsonLines_writeHausJsonLines`, `hausJsonLines_text_parsed` | The same for self-describing JSON Lines, one envelope per line: a parsed file's values read back from them |
 | `older_reads_newer`, `older_reads_newer_name`, `older_reads_newer_parsed` | An older reader accepts a newer writer (§13.3, §16.3): when `env'` is a later minor version of `env` (`Env.Minor`) and `t'` the newer version of `t` (`MinorTy`), the older reader reads the newer writer's schema-based JSON of every value `t'` decodes (well formed, no duplicate keys: every parsed value) without an error, as the value with each case the older schema doesn't list read as an unknown value and each field it doesn't list left out (`Older`); for every fuel `F` of the `Maybe` chains, the same on both sides |
 | `JSON.toValue_uniqueKeys`, `JSON.readImport_uniqueKeys` | What the JSON import returns has no duplicate keys (`UniqueKeys`), as `parse_uniqueKeys` says of the haus parser |
@@ -815,9 +818,10 @@ and later have no lookup ([`packages.md`](../packages.md) §2).
 **The package layer's compile** ([`packages.md`](../packages.md) §3, §4,
 §6), in [`Packages/Compile.lean`](Haus/Packages/Compile.lean), runs on top
 of the resolver, which it doesn't change, so the theorems above hold as they
-are. `compile tree config root`: a package given with an official package's
-name must be byte for byte the built-in one (`officialCopies`,
-`duplicate-package`); the built-in packages
+are. `compile tree config root`: first the packages given are compared
+(`checkGiven`): two with one name must be byte for byte the same, and one
+with an official package's name the built-in one, else `duplicate-package`,
+imported or not; the built-in packages
 ([`Packages/Official.lean`](Haus/Packages/Official.lean), the files of
 `extensions/` read with `include_str`) are written into the tree and given
 by their directory; then `resolveIn`; then, on success, every package

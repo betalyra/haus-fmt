@@ -447,17 +447,18 @@ def toJsonC (env : Env) (F : Nat) (b : Bool) (o : String) (c : Ty) : Typed → E
       match nullArg? env F o (.variant closed cases), args with
       | some _, [] => .ok .null
       | some a, [y] =>
-        match whnf env env.fuel a with
-        | .ok (_, c') => toJsonC env F (boolTy env a) (origin env o a) c' y
-        | .error r => fail r (whnfCode r)
+        under (.arg tag 0) (match whnf env env.fuel a with
+          | .ok (_, c') => toJsonC env F (boolTy env a) (origin env o a) c' y
+          | .error r => fail r (whnfCode r))
       | some _, _ => mismatch c
       | none, args =>
         if isEnum (.variant closed cases) then .ok (.str tag) else
         match caseOf? env cases tag, args with
         | some (.bare _), _ => .ok (.obj [("_tag", .str tag)])
         | some (.record _ _ fields), [.record fs] =>
-          if hasReservedField fields then .error ⟨[.arg tag 0], reservedFieldReason, some .noJsonForm⟩
-          else (under (.arg tag 0) (toJsonFields env F o fields fs)).map fun ms => .obj (("_tag", .str tag) :: ms)
+          -- The case itself, and its fields as steps from it (§15): no step for the payload.
+          if hasReservedField fields then reject .noJsonForm reservedFieldReason
+          else (toJsonFields env F o fields fs).map fun ms => .obj (("_tag", .str tag) :: ms)
         | some (.positional _ []), _ => .ok (.obj [("_tag", .str tag)])
         | some (.positional _ [t1]), [y] =>
           (under (.arg tag 0) (match whnf env env.fuel t1 with
@@ -762,12 +763,152 @@ def errorText (e : Error) : String := s!"{e.place}: {e.reason}"
 /-- An error in JSON text, at the value's root. -/
 def textError (e : JSON.Error) : Error := { path := [], reason := e.reason, code := some e.code }
 
-/-- Schema-based JSON text read with a type, within the limits: the value it encodes to (§15) must fit them. -/
+/-- What is over a limit, inside the part of a value at `p`. -/
+def insideJ (p : List Seg) : Option (List Seg × Code) → Option (List Seg × Code)
+  | some (q, c) => some (p ++ q, c)
+  | none => none
+
+/-- The members of an object, or none. -/
+def membersOf : JSON → List (String × JSON)
+  | .obj ms => ms
+  | _ => []
+
+/-- The items of an array, or none. -/
+def itemsOf : JSON → List JSON
+  | .arr js => js
+  | _ => []
+
+/-- The first member's value, or `null`. -/
+def firstOf : List (String × JSON) → JSON
+  | (_, j) :: _ => j
+  | [] => .null
+
+/-- Whether a decoded value encodes to a record: as the one argument of a payload, it shares its level (§7.3). -/
+def isRecord : Typed → Bool
+  | .secret x => isRecord x
+  | .any (.record _) | .map _ | .record _ => true
+  | _ => false
+
+def numberOver (L : Limits) (s : String) : Option (List Seg × Code) :=
+  if JSON.numberFits L s.toList then none else some ([], JSON.tokenCode L s.toList)
+
+/-- A part of a value whose own JSON is self-describing, or imported. -/
+def valueOver (L : Limits) (imported : Bool) (d : Nat) (v : Value) : Option (List Seg × Code) :=
+  (JSON.overLimit L imported d v).map fun (p, c) => (jsonPlace p, c)
+
+mutual
+/--
+**What a decoded value has over the limits, with its place in the JSON `j` it
+was read from** (§16.3 "Places"), the first in the order of the text: a level
+of the value it encodes to below the `d` levels left, or a number of it. The
+type (`c`, after references and secrets) says how `j` is written, as in
+`toJsonC`. A level is where the JSON of its value is; a `Some` written as its
+argument's JSON is there. Inside a `Secret`, it is the secret (§15).
+`JSON.overLimit` of the value it encodes to decides whether there is anything.
+-/
+def overLimitC (L : Limits) (env : Env) (F : Nat) (o : String) (c : Ty) (d : Nat) (j : JSON) :
+    Typed → Option (List Seg × Code)
+  | .secret x => (overLimitC L env F o c d j x).map fun _ => ([], .invalidSecret)
+  | .str _ | .bytes _ | .case _ [] | .unknown _ [] => none
+  | .int n => numberOver L (intLit n)
+  | .float k f => match encodeFloat k f with
+    | .num s => numberOver L s
+    | _ => none
+  | .decimal l => numberOver L l
+  | .time _ _ | .uuid _ => if d = 0 then some ([], .nestingTooDeep) else none
+  | .any v => valueOver L false d v
+  | .arr xs => if d = 0 then some ([], .nestingTooDeep) else
+    match c with
+    | .array t => overLimitItems L env F o t (d - 1) 0 (itemsOf j) xs
+    | _ => none
+  | .map fs => if d = 0 then some ([], .nestingTooDeep) else
+    match c with
+    | .map t => overLimitEntries L env F o t (d - 1) (membersOf j) fs
+    | _ => none
+  | .record fs => if d = 0 then some ([], .nestingTooDeep) else
+    match c with
+    | .record _ fields => overLimitFields L env F o fields (d - 1) (membersOf j) fs
+    | _ => none
+  | .unknown tag vs =>
+    match (membersOf j).filter (·.1 != "_tag"), vs with
+    -- A newer writer's record payload: its fields are the object's other members, imported.
+    | [("_args", _)], vs => valueOver L false d (.variant tag vs)
+    | _, [v] => valueOver L true d v
+    | _, _ => none
+  | .case tag args => if d = 0 then some ([], .nestingTooDeep) else
+    match c with
+    | .variant closed cases =>
+      match nullArg? env F o (.variant closed cases), args with
+      | some a, [y] => match whnf env env.fuel a with
+        | .ok (_, c') => overLimitC L env F (origin env o a) c' (if isRecord y then d else d - 1) j y
+        | .error _ => none
+      | _, args =>
+        match caseOf? env cases tag, args with
+        | some (.record _ _ fields), [.record fs] => overLimitFields L env F o fields (d - 1) (membersOf j) fs
+        | some (.positional _ [t1]), [y] => match whnf env env.fuel t1 with
+          | .ok (_, c') =>
+            insideJ [.key "value"] (overLimitC L env F (origin env o t1) c' (if isRecord y then d else d - 1)
+              (((membersOf j).lookup "value").getD .null) y)
+          | .error _ => none
+        | some (.positional _ ts), args =>
+          insideJ [.key "values"]
+            (overLimitArgs L env F o (d - 1) 0 ts (itemsOf (((membersOf j).lookup "values").getD .null)) args)
+        | _, _ => none
+    | _ => none
+
+def overLimitItems (L : Limits) (env : Env) (F : Nat) (o : String) (t : Ty) (d i : Nat) (js : List JSON) :
+    List Typed → Option (List Seg × Code)
+  | [] => none
+  | x :: xs =>
+    (match whnf env env.fuel t with
+      | .ok (_, c) => insideJ [.index i] (overLimitC L env F (origin env o t) c d (js.headD .null) x)
+      | .error _ => none).or (overLimitItems L env F o t d (i + 1) js.tail xs)
+
+def overLimitEntries (L : Limits) (env : Env) (F : Nat) (o : String) (t : Ty) (d : Nat) (ms : List (String × JSON)) :
+    List (String × Typed) → Option (List Seg × Code)
+  | [] => none
+  | (k, x) :: fs =>
+    (match whnf env env.fuel t with
+      | .ok (_, c) => insideJ [.key k] (overLimitC L env F (origin env o t) c d (firstOf ms) x)
+      | .error _ => none).or (overLimitEntries L env F o t d ms.tail fs)
+
+/-- The fields decoded are members of the object, in their order: the others are passed over. -/
+def overLimitFields (L : Limits) (env : Env) (F : Nat) (o : String) (fields : List Field) (d : Nat)
+    (ms : List (String × JSON)) : List (String × Typed) → Option (List Seg × Code)
+  | [] => none
+  | (k, x) :: fs =>
+    let ms := ms.dropWhile (·.1 != k)
+    (match fieldOf? fields k with
+      | some f => match whnf env env.fuel f.ty with
+        | .ok (_, c) => insideJ [.key k] (overLimitC L env F (origin env o f.ty) c d (firstOf ms) x)
+        | .error _ => none
+      | none => none).or (overLimitFields L env F o fields d ms.tail fs)
+
+def overLimitArgs (L : Limits) (env : Env) (F : Nat) (o : String) (d i : Nat) :
+    List Ty → List JSON → List Typed → Option (List Seg × Code)
+  | t :: ts, js, x :: xs =>
+    (match whnf env env.fuel t with
+      | .ok (_, c) => insideJ [.index i] (overLimitC L env F (origin env o t) c d (js.headD .null) x)
+      | .error _ => none).or (overLimitArgs L env F o d (i + 1) ts js.tail xs)
+  | _, _, _ => none
+end
+
+/--
+Schema-based JSON text read with a type, within the limits: the depth and the
+numbers are those of the value it encodes to (§15, §16). What is over them is
+placed in the JSON (`overLimitC`).
+-/
 def readJson (L : Limits) (env : Env) (t : Ty) (text : Text) : Except Error Typed := do
-  let j ← (JSON.parseDepth (JSON.textLimits L text) (JSON.jsonDepth L) text).mapError textError
+  let j ← (JSON.parseDepth L (JSON.jsonDepth L) text).mapError textError
   let x ← fromJson env t j
-  if (encode x).fits L then .ok x
-  else .error { path := [], reason := "outside the limits", code := some ((encode x).limitCode L) }
+  match JSON.overLimit L false L.maxDepth (encode x) with
+  | none => .ok x
+  | some (_, code) =>
+    let at? := match whnf env env.fuel t with
+      | .ok (_, c) => overLimitC L env (nullFuel env t) (origin env "" t) c L.maxDepth j x
+      | .error _ => none
+    let (path, code) := at?.getD ([], code)
+    .error { path, reason := if code = .invalidSecret then "not valid (in a Secret, so the value is not shown)" else "outside the limits", code := some code }
 
 /--
 **Encoding within the limits** (§9.8, §15): the value a decoded result
@@ -784,6 +925,25 @@ def encodeChecked (L : Limits) (x : Typed) : Except Error Value :=
     .error { path := [], reason := s!"more than {L.maxTextLength} characters to write", code := some .textTooLong }
   else if (encode x).fits L then .ok (encode x)
   else .error { path := [], reason := "outside the limits", code := some ((encode x).limitCode L) }
+
+/-- The place of the first secret on the way `p` into a decoded value, if there is one. -/
+def secretOn : List Seg → Typed → Option (List Seg)
+  | _, .secret _ => some []
+  | .index i :: p, .arr xs => (xs[i]?.bind (secretOn p)).map (.index i :: ·)
+  | .key k :: p, .map fs | .key k :: p, .record fs | .key k :: p, .case _ [.record fs] =>
+    ((fs.lookup k).bind (secretOn p)).map (.key k :: ·)
+  | .arg t i :: p, .case _ xs => (xs[i]?.bind (secretOn p)).map (.arg t i :: ·)
+  | _, _ => none
+
+/--
+**Writing with `revealSecrets`** (§15): what `toJson` gives, but a secret
+whose content can't be written is `invalid-secret` at the secret, and nothing
+says why.
+-/
+def toJsonRevealed (env : Env) (t : Ty) (x : Typed) : Except Error JSON :=
+  (toJson env t x).mapError fun e => match secretOn e.path x with
+    | some p => { path := p, reason := "a secret that can't be written (the value is not shown)", code := some .invalidSecret }
+    | none => e
 
 /-- The text of a decoded value's schema-based JSON. -/
 def writeJson (env : Env) (t : Ty) (x : Typed) : Except Error Text :=
@@ -880,19 +1040,46 @@ private def encodeCode (L : Limits) (x : Typed) : Option Code :=
 #guard encodeCode { maxTextLength := 8 } (.any (.arr [.arr [], .arr []])) == some .textTooLong
 #guard encodeCode { maxTextLength := 9 } (.any (.arr [.arr [], .arr []])) == none
 #guard encodeCode { maxTextLength := 9, maxDepth := 1 } (.any (.arr [.arr [], .arr []])) == some .nestingTooDeep
--- Lengths are counted on the value the result encodes to (§16, "Limits"): a member name as a key, a
--- `"_tag"` and the string of a closed enum as a tag, a string as a string.
-private def limitEnv : Env := ⟨[("M", .map .string), ("Open", .variant false [.bare "A"]),
-  ("Enum", .variant true [.bare "A", .bare "Abcdefg"]), ("S", .string)]⟩
+-- The text limit counts the characters of the text (§16, "Limits"). What the text holds has no
+-- other limit of length: base64 is shorter than its bytes in haus.
+private def limitEnv : Env := ⟨[("M", .map .string), ("B", .bytes)]⟩
 private def limitCode (t : String) (json : String) : Option Code :=
-  match readJson { maxTextLength := 6 } limitEnv (.ref t) json.toList with
+  match readJson { maxTextLength := 10 } limitEnv (.ref t) json.toList with
   | .error e => e.code
   | .ok _ => none
-#guard limitCode "M" "{\"abcdefg\": \"x\"}" == some .textTooLong
-#guard limitCode "M" "{\"abcdef\": \"abcdefg\"}" == some .textTooLong
-#guard limitCode "Open" "{\"_tag\": \"Abcdefg\"}" == some .textTooLong
-#guard limitCode "Enum" "\"Abcdefg\"" == some .textTooLong
-#guard limitCode "S" "\"abcdefg\"" == some .textTooLong
-#guard limitCode "Open" "{\"_tag\": \"Abcdef\"}" == none
+#guard limitCode "M" "{\"ab\":\"c\"}" == none && limitCode "M" "{\"ab\":\"cd\"}" == some .textTooLong
+#guard limitCode "B" "\"AAAAAAAA\"" == none && limitCode "B" "\"AAAAAAAA\" " == some .textTooLong
+
+-- What is over a limit is at its place in the JSON (§16.3 "Places"): a number in a string at the string, a level at
+-- the JSON of its value, inside a secret at the secret.
+private def placeEnv : Env := ⟨[("R", .record false [.mk "d" true .decimal, .mk "a" true (.array (.ref "R")),
+  .mk "v" true (.variant false [.positional "Two" [.decimal, .ref "R"], .positional "One" [.decimal]]),
+  .mk "m" true (.map .any), .mk "s" true (.secret .decimal)])]⟩
+private def limitPlace (json : String) : Option (String × Option Code) :=
+  match readJson { maxDepth := 3 } placeEnv (.ref "R") json.toList with
+  | .error e => some (e.place, e.code)
+  | .ok _ => none
+#guard limitPlace "{\"x\": 1, \"d\": \"1e6145\"}" == some ("$.d", some .exponentTooLarge)
+#guard limitPlace "{\"a\": [{}, {\"d\": \"1e6145\"}]}" == some ("$.a[1].d", some .exponentTooLarge)
+#guard limitPlace "{\"a\": [{\"a\": []}]}" == some ("$.a[0].a", some .nestingTooDeep) && limitPlace "{\"a\": [{}]}" == none
+#guard limitPlace "{\"v\": {\"_tag\": \"Two\", \"values\": [\"1\", {\"d\": \"1e6145\"}]}}" == some ("$.v.values[1].d", some .exponentTooLarge)
+#guard limitPlace "{\"a\": [{\"v\": {\"_tag\": \"One\", \"value\": \"1\"}}]}" == some ("$.a[0].v", some .nestingTooDeep)
+#guard limitPlace "{\"v\": {\"_tag\": \"New\", \"x\": [[]]}}" == some ("$.v.x[0]", some .nestingTooDeep)
+#guard limitPlace "{\"m\": {\"k\": {\"_tag\": \"T\", \"_args\": [[]]}}}" == some ("$.m.k._args[0]", some .nestingTooDeep)
+#guard limitPlace "{\"s\": \"1e6145\"}" == some ("$.s", some .invalidSecret)
+
+-- What has no JSON form is at its place in the value (§15): the case, an argument, or the secret around it.
+private def oddEnv : Env := ⟨[("Odd", .variant false [.record "Odd" false [.mk "_tag" false (.int (.signed 32))]]),
+  ("In", .variant false [.record "In" false [.mk "a" false (.ref "Odd")]]), ("Arg", .variant false [.positional "Arg" [.ref "Odd"]]),
+  ("Sec", .record false [.mk "s" false (.secret (.ref "Odd"))])]⟩
+private def writePlace (t : String) (v : Value) : Option (String × Option Code) :=
+  match decode oddEnv (.ref t) v >>= toJsonRevealed oddEnv (.ref t) with
+  | .error e => some (e.place, e.code)
+  | .ok _ => none
+private def odd : Value := .variant "Odd" [.record [("_tag", .num "1")]]
+#guard writePlace "Odd" odd == some ("$", some .noJsonForm)
+#guard writePlace "In" (.variant "In" [.record [("a", odd)]]) == some ("$.a", some .noJsonForm)
+#guard writePlace "Arg" (.variant "Arg" [odd]) == some ("$[0]", some .noJsonForm)
+#guard writePlace "Sec" (.record [("s", odd)]) == some ("$.s", some .invalidSecret)
 
 end Haus.Schema

@@ -863,7 +863,7 @@ theorem recordCase_older (hE : env.Minor env') {F : Nat} {o : String} {cl : Bool
         obtain ⟨ys', rfl, hys⟩ := IH hr'
         simp only [hn, he, Bool.false_eq_true, ↓reduceIte, hc, hr'] at h
         obtain ⟨ms, hms, rfl⟩ := map_ok.mp h
-        obtain ⟨hk, hkeys, hread⟩ := hys ms (under_ok.mp hms)
+        obtain ⟨hk, hkeys, hread⟩ := hys ms hms
         rcases caseOf?_minor hE hmc tag with ⟨-, h2⟩ | ⟨c0, c0', h1, h2, h3⟩ | ⟨h1, hcl, hti, -⟩
         · rw [hc] at h2; cases h2
         · rw [hc] at h2
@@ -922,10 +922,10 @@ theorem positional_older (hE : env.Minor env') {F : Nat} {o : String} {cl : Bool
         obtain ⟨y1, rfl, hy1⟩ := IHone a rfl
         simp only [hn] at h
         cases hw' : whnf env' env'.fuel a with
-        | error r => simp [hw', fail] at h
+        | error r => simp [hw', fail, under] at h
         | ok p =>
           obtain ⟨s1, c1'⟩ := p
-          simp only [hw'] at h
+          simp only [hw', under_ok] at h
           have hj : j ≠ .null := fun e => toJsonC_null (nullArg?_next hn hw') y1 (e ▸ h)
           obtain ⟨c1, hw1, -⟩ := whnf_minor_ok hE ha0 hw'
           rw [hn] at hN

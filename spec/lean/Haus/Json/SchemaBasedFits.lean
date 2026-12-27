@@ -161,14 +161,14 @@ theorem recordCase_fits {env : Env} {F : Nat} {o : String} {closed : Bool} {case
       obtain ⟨ys, rfl, hys⟩ := IH
       simp only [hn, he, Bool.false_eq_true, ↓reduceIte, hc] at h
       by_cases ht : hasReservedField fields = true
-      · simp [ht] at h
+      · simp [ht, fail] at h
       · simp only [ht, Bool.false_eq_true, ↓reduceIte] at h
         obtain ⟨ms, hms, rfl⟩ := map_ok.mp h
         simp only [encode, encodeList, Value.leaves, Value.leavesList, Bool.and_true, Bool.and_eq_true,
           decide_eq_true_eq] at hl
         simp only [encode, encodeList, need_variant, Value.depth] at hd
         obtain ⟨d', rfl⟩ := fits_succ (d := d) (by omega)
-        exact fits_tagged hL hl.1 (hys d' ms hl.2 (by omega) (under_ok.mp hms))
+        exact fits_tagged hL hl.1 (hys d' ms hl.2 (by omega) hms)
 
 theorem positional_fits {env : Env} {F : Nat} {o : String} {closed : Bool} {cases : List Case} {tag tag' : String}
     {ts : List Ty} {ys : List Typed} {b : Bool} {j : JSON} {d : Nat} (hL : L.SchemaBasedOk)
@@ -199,7 +199,7 @@ theorem positional_fits {env : Env} {F : Nat} {o : String} {closed : Bool} {case
         simp only [encodeList, Value.leavesList, Bool.and_true] at hl
         have := need_args (t := "Some") (xs := [encode y]) (by simp) (x := encode y) (by simp)
         simp only [encodeList] at hd
-        exact hy d j hl.2 (by omega) h
+        exact hy d j hl.2 (by omega) (under_ok.mp h)
     | none =>
       have he := isEnum_false (closed := closed) hc rfl
       simp only [hn, he, Bool.false_eq_true, ↓reduceIte, hc] at h

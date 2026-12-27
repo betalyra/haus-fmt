@@ -26,12 +26,12 @@ numbers are normalized literals and its tags are tags, as for every value
 the parser returns. A `Value` built by hand can hold any string as a
 number. `hausJson_equiv_iff` needs nothing.
 
-The limits (§7) are checked separately, on the value read (`Value.fits`):
-`readHausJson` reads text with the JSON reader in strict mode, which
-rejects a raw DEL, C1 or bidi control in a string or member name where it
-meets it (`control-character`, `bidi-control`), maps it and checks the
-limits; `readImport` does the same for the import, which accepts those
-characters raw.
+The text limit is checked on the text (`parseText`), the depth and the
+numbers on the value read (`overLimit`): `readHausJson` reads text with
+the JSON reader in strict mode, which rejects a raw DEL, C1 or bidi control
+in a string or member name where it meets it (`control-character`,
+`bidi-control`), maps it and checks the limits; `readImport` does the same
+for the import, which accepts those characters raw.
 -/
 
 namespace Haus
@@ -163,6 +163,79 @@ end
 /-- The code (spec §17) of a value that doesn't `fit`: nested too deeply, or a leaf too large. -/
 def limitCode (L : Limits) (v : Value) : Code :=
   if v.depth > L.maxDepth then .nestingTooDeep else (leafCode L v).getD .nestingTooDeep
+
+mutual
+/-- With a larger text limit, what fitted fits. -/
+theorem leaves_widen {L : Limits} {n : Nat} (hn : L.maxTextLength ≤ n) :
+    ∀ v : Value, leaves L v = true → leaves { L with maxTextLength := n } v = true
+  | .num _, h => h
+  | .str _, h | .bytes _, h => by simp only [leaves, decide_eq_true_eq] at h ⊢; omega
+  | .arr xs, h => leavesList_widen hn xs h
+  | .record fs, h => leavesFields_widen hn fs h
+  | .variant t xs, h => by
+    simp only [leaves, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+    exact ⟨by omega, leavesList_widen hn xs h.2⟩
+
+theorem leavesList_widen {L : Limits} {n : Nat} (hn : L.maxTextLength ≤ n) :
+    ∀ xs : List Value, leavesList L xs = true → leavesList { L with maxTextLength := n } xs = true
+  | [], _ => rfl
+  | x :: xs, h => by
+    simp only [leavesList, Bool.and_eq_true] at h ⊢
+    exact ⟨leaves_widen hn x h.1, leavesList_widen hn xs h.2⟩
+
+theorem leavesFields_widen {L : Limits} {n : Nat} (hn : L.maxTextLength ≤ n) :
+    ∀ fs : List (String × Value), leavesFields L fs = true → leavesFields { L with maxTextLength := n } fs = true
+  | [], _ => rfl
+  | (k, x) :: fs, h => by
+    simp only [leavesFields, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+    exact ⟨⟨by omega, leaves_widen hn x h.1.2⟩, leavesFields_widen hn fs h.2⟩
+end
+
+theorem fits_widen {L : Limits} {n : Nat} (hn : L.maxTextLength ≤ n) {v : Value} (h : v.fits L = true) :
+    v.fits { L with maxTextLength := n } = true := by
+  simp only [fits, Bool.and_eq_true] at h ⊢
+  exact ⟨h.1, leaves_widen hn v h.2⟩
+
+mutual
+/-- Every number within the limits (§7). -/
+def numbersFit (L : Limits) : Value → Bool
+  | .num s => JSON.numberFits L s.toList
+  | .arr xs | .variant _ xs => numbersFitList L xs
+  | .record fs => numbersFitFields L fs
+  | _ => true
+
+def numbersFitList (L : Limits) : List Value → Bool
+  | [] => true
+  | x :: xs => numbersFit L x && numbersFitList L xs
+
+def numbersFitFields (L : Limits) : List (String × Value) → Bool
+  | [] => true
+  | (_, x) :: fs => numbersFit L x && numbersFitFields L fs
+end
+
+mutual
+theorem numbersFit_of_leaves {L : Limits} : ∀ v : Value, leaves L v = true → numbersFit L v = true
+  | .num _, h => h
+  | .str _, _ | .bytes _, _ => rfl
+  | .arr xs, h => numbersFitList_of_leaves xs h
+  | .record fs, h => numbersFitFields_of_leaves fs h
+  | .variant _ xs, h => by
+    simp only [leaves, Bool.and_eq_true] at h
+    exact numbersFitList_of_leaves xs h.2
+
+theorem numbersFitList_of_leaves {L : Limits} : ∀ xs : List Value, leavesList L xs = true → numbersFitList L xs = true
+  | [], _ => rfl
+  | x :: xs, h => by
+    simp only [leavesList, numbersFitList, Bool.and_eq_true] at h ⊢
+    exact ⟨numbersFit_of_leaves x h.1, numbersFitList_of_leaves xs h.2⟩
+
+theorem numbersFitFields_of_leaves {L : Limits} : ∀ fs : List (String × Value),
+    leavesFields L fs = true → numbersFitFields L fs = true
+  | [], _ => rfl
+  | (_, x) :: fs, h => by
+    simp only [leavesFields, numbersFitFields, Bool.and_eq_true] at h ⊢
+    exact ⟨numbersFit_of_leaves x h.1.2, numbersFitFields_of_leaves fs h.2⟩
+end
 
 end Value
 
@@ -310,12 +383,142 @@ def fromHausJson (j : JSON) : Except Error Value := do fromSelfDescribing (← u
 
 /-! ## Reading text -/
 
+/-- A step of a place in JSON: a member name, or an array index. -/
+inductive Step
+  | member (k : String)
+  | index (i : Nat)
+  deriving Repr, DecidableEq
+
+/-- A step as §15 writes it: `.name` for an identifier, `["…"]` for any other name, `[i]` for an index. -/
+def Step.text : Step → String
+  | .member k => if Canonical.isIdent k then "." ++ k else "[" ++ String.ofList (Canonical.string k) ++ "]"
+  | .index i => s!"[{i}]"
+
+/-- What is over a limit, inside the part of a value at `p`. -/
+def inside (p : List Step) : Option (List Step × Code) → Option (List Step × Code)
+  | some (q, c) => some (p ++ q, c)
+  | none => none
+
+mutual
+/--
+**What a value read from JSON has over the limits** (§16, "Limits"), the first
+in the order of the text: a level below the `d` levels left, or a number. The
+text was counted, and what it holds has no other limit of length.
+
+With its place in the JSON (§16.3 "Places"): a number's is its `_num`, a
+level's is where its bracket stands (§8, the first level too deep): the array,
+the object in `_rec`, the array in `_args`. With `imported`, the value is one
+that the import reads (§16.1), where a record is the object itself.
+-/
+def overLimit (L : Limits) (imported : Bool) (d : Nat) : Value → Option (List Step × Code)
+  | .num s =>
+    if numberFits L s.toList then none else some (if imported then [] else [.member "_num"], tokenCode L s.toList)
+  | .str _ | .bytes _ | .variant _ [] => none
+  | .arr xs => if d = 0 then some ([], .nestingTooDeep) else overLimitList L imported (d - 1) 0 xs
+  | .record fs =>
+    let p := if imported then [] else [.member "_rec"]
+    if d = 0 then some (p, .nestingTooDeep) else inside p (overLimitFields L imported (d - 1) fs)
+  -- `Tag { … }` is one level (§7.3).
+  | .variant _ [.record fs] =>
+    let p := [.member "_args", .index 0, .member "_rec"]
+    if d = 0 then some (p, .nestingTooDeep) else inside p (overLimitFields L imported (d - 1) fs)
+  | .variant _ xs =>
+    if d = 0 then some ([.member "_args"], .nestingTooDeep)
+    else inside [.member "_args"] (overLimitList L imported (d - 1) 0 xs)
+
+def overLimitList (L : Limits) (imported : Bool) (d i : Nat) : List Value → Option (List Step × Code)
+  | [] => none
+  | x :: xs => (inside [.index i] (overLimit L imported d x)).or (overLimitList L imported d (i + 1) xs)
+
+def overLimitFields (L : Limits) (imported : Bool) (d : Nat) : List (String × Value) → Option (List Step × Code)
+  | [] => none
+  | (k, x) :: fs => (inside [.member k] (overLimit L imported d x)).or (overLimitFields L imported d fs)
+end
+
+theorem inside_none {p : List Step} {o : Option (List Step × Code)} : inside p o = none ↔ o = none := by
+  cases o <;> simp [inside]
+
+/-- A payload that isn't written `Tag { … }`: its level, and its depth. -/
+theorem overLimit_args {L : Limits} {im : Bool} {d : Nat} {t : String} {xs : List Value} (hne : xs ≠ [])
+    (hr : ∀ fs, xs ≠ [.record fs]) :
+    overLimit L im d (.variant t xs) = (if d = 0 then some ([.member "_args"], .nestingTooDeep)
+      else inside [.member "_args"] (overLimitList L im (d - 1) 0 xs)) ∧
+    (Value.variant t xs).depth = Value.depthList xs + 1 := by
+  rcases xs with _ | ⟨x, _ | ⟨y, ys⟩⟩
+  · exact absurd rfl hne
+  · cases x with
+    | record fs => exact absurd rfl (hr fs)
+    | _ => exact ⟨by rw [overLimit.eq_def], rfl⟩
+  · cases x <;> exact ⟨by rw [overLimit.eq_def], rfl⟩
+
+mutual
+/-- **Nothing is over the limits exactly when** the depth and every number are within them. -/
+theorem overLimit_none {L : Limits} {im : Bool} : ∀ {d : Nat} {v : Value},
+    overLimit L im d v = none ↔ v.depth ≤ d ∧ v.numbersFit L = true
+  | d, .num s => by simp [overLimit, Value.depth, Value.numbersFit]
+  | d, .str _ | d, .bytes _ => by simp [overLimit, Value.depth, Value.numbersFit]
+  | d, .variant _ [] => by simp [overLimit, Value.depth, Value.numbersFit, Value.numbersFitList]
+  | d, .arr xs => by
+    have ih := overLimitList_none (L := L) (im := im) (d := d - 1) (i := 0) (xs := xs)
+    rw [overLimit]
+    split
+    · simp [Value.depth]; omega
+    · rw [ih, Value.depth, Value.numbersFit]; exact and_congr_left fun _ => by omega
+  | d, .record fs => by
+    have ih := overLimitFields_none (L := L) (im := im) (d := d - 1) (fs := fs)
+    simp only [overLimit]
+    split
+    · simp [Value.depth]; omega
+    · rw [inside_none, ih, Value.depth, Value.numbersFit]; exact and_congr_left fun _ => by omega
+  | d, .variant t (x :: xs) => by
+    by_cases hr : ∃ fs, x :: xs = [.record fs]
+    · obtain ⟨fs, he⟩ := hr
+      cases he
+      have ih := overLimitFields_none (L := L) (im := im) (d := d - 1) (fs := fs)
+      simp only [overLimit]
+      split
+      · simp [Value.depth]; omega
+      · rw [inside_none, ih, Value.depth]
+        simp only [Value.numbersFit, Value.numbersFitList, Bool.and_true]; exact and_congr_left fun _ => by omega
+    · have h := overLimit_args (L := L) (im := im) (d := d) (t := t) (List.cons_ne_nil x xs) fun fs he => hr ⟨fs, he⟩
+      have ih := overLimitList_none (L := L) (im := im) (d := d - 1) (i := 0) (xs := x :: xs)
+      rw [h.1, h.2]
+      split
+      · simp; omega
+      · rw [inside_none, ih, Value.numbersFit]; exact and_congr_left fun _ => by omega
+
+theorem overLimitList_none {L : Limits} {im : Bool} : ∀ {d i : Nat} {xs : List Value},
+    overLimitList L im d i xs = none ↔ Value.depthList xs ≤ d ∧ Value.numbersFitList L xs = true
+  | d, i, [] => by simp [overLimitList, Value.depthList, Value.numbersFitList]
+  | d, i, x :: xs => by
+    rw [overLimitList, Option.or_eq_none_iff, inside_none, overLimit_none, overLimitList_none]
+    simp only [Value.depthList, Value.numbersFitList, Bool.and_eq_true, Nat.max_le]
+    exact ⟨fun h => ⟨⟨h.1.1, h.2.1⟩, h.1.2, h.2.2⟩, fun h => ⟨⟨h.1.1, h.2.1⟩, h.1.2, h.2.2⟩⟩
+
+theorem overLimitFields_none {L : Limits} {im : Bool} : ∀ {d : Nat} {fs : List (String × Value)},
+    overLimitFields L im d fs = none ↔ Value.depthFields fs ≤ d ∧ Value.numbersFitFields L fs = true
+  | d, [] => by simp [overLimitFields, Value.depthFields, Value.numbersFitFields]
+  | d, (k, x) :: fs => by
+    rw [overLimitFields, Option.or_eq_none_iff, inside_none, overLimit_none, overLimitFields_none]
+    simp only [Value.depthFields, Value.numbersFitFields, Bool.and_eq_true, Nat.max_le]
+    exact ⟨fun h => ⟨⟨h.1.1, h.2.1⟩, h.1.2, h.2.2⟩, fun h => ⟨⟨h.1.1, h.2.1⟩, h.1.2, h.2.2⟩⟩
+end
+
+/-- A value within the limits of haus text has nothing over those of JSON text. -/
+theorem overLimit_of_fits {L : Limits} {im : Bool} {v : Value} (h : v.fits L = true) :
+    overLimit L im L.maxDepth v = none := by
+  simp only [Value.fits, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact overLimit_none.mpr ⟨h.1, Value.numbersFit_of_leaves v h.2⟩
+
+/-- A value read from JSON text, its depth and numbers within the limits. -/
 def checkFits (L : Limits) (v : Value) : Except Error Value :=
-  if v.fits L then .ok v else .error ⟨v.limitCode L, "outside the limits"⟩
+  match overLimit L false L.maxDepth v with
+  | none => .ok v
+  | some (_, c) => .error ⟨c, "outside the limits"⟩
 
 /-- The JSON import of a text, within the limits (§16.1): JSON nesting at most `d`. -/
 def readImport (L : Limits) (t : Text) : Except Error Value := do
-  checkFits L (← toValue (← parseDepth (textLimits L t) L.maxDepth t))
+  checkFits L (← toValue (← parseDepth L L.maxDepth t))
 
 /--
 One self-describing JSON text without a byte order mark, within the limits
@@ -324,7 +527,7 @@ a string or member name (§16). Only haus writes this form, and it escapes
 them.
 -/
 def readHausJsonText (L : Limits) (t : Text) : Except Error Value := do
-  let j ← parseText (textLimits L t) true (hausJsonDepth L) t
+  let j ← parseText L true (hausJsonDepth L) t
   checkFits L (← fromHausJson j)
 
 /-- **Self-describing JSON text** (§16.2), within the limits, after an optional byte order mark. -/
@@ -346,17 +549,6 @@ An error reading JSON names its place in the JSON: member names and array
 indexes from the JSON text's root. The readers above say what is wrong; the
 functions here say where, as the first part, in reading order, that the
 reader rejects. -/
-
-/-- A step of a place in JSON: a member name, or an array index. -/
-inductive Step
-  | member (k : String)
-  | index (i : Nat)
-  deriving Repr, DecidableEq
-
-/-- A step as §15 writes it: `.name` for an identifier, `["…"]` for any other name, `[i]` for an index. -/
-def Step.text : Step → String
-  | .member k => if Canonical.isIdent k then "." ++ k else "[" ++ String.ofList (Canonical.string k) ++ "]"
-  | .index i => s!"[{i}]"
 
 /-- A place as text: `$`, then its steps. -/
 def placeText (p : List Step) : String := p.foldl (fun s step => s ++ step.text) "$"
@@ -411,10 +603,17 @@ def hausJsonPlace : JSON → List Step
   | .obj [("_haus", _), ("_value", _)] | .obj [("_value", _), ("_haus", _)] => [.member "_haus"]
   | _ => []
 
-/-- The place of an error in one self-describing JSON text without a byte order mark: none for an error in the text. -/
+/--
+The place of an error in one self-describing JSON text without a byte order
+mark: `$` for an error in the text, else where the form is wrong or the value
+is over a limit (`overLimit`).
+-/
 def hausJsonTextPlace (L : Limits) (t : Text) : List Step :=
-  match parseText (textLimits L t) true (hausJsonDepth L) t with
-  | .ok j => if (fromHausJson j).toOption.isSome then [] else hausJsonPlace j
+  match parseText L true (hausJsonDepth L) t with
+  | .ok j =>
+    match fromHausJson j with
+    | .ok v => ((inside [.member "_value"] (overLimit L false L.maxDepth v)).map (·.1)).getD []
+    | .error _ => hausJsonPlace j
   | .error _ => []
 
 /-- **Self-describing JSON text** (§16.2) as `readHausJson` reads it, an error with its place. -/
@@ -1029,22 +1228,28 @@ private def placeOf (s : String) : Option String :=
 #guard placeOf "{\"_haus\": 1, \"_value\": {\"_args\": 5, \"_tag\": \"T\"}}" == some "$._value._args"
 #guard placeOf "{\"_haus\": 1, \"_value\": {\"_tag\": \"t\", \"_args\": []}}" == some "$._value"
 #guard placeOf "{\"_haus\": 1, \"_value\": \"a\"" == some "$"
+-- A `_rec` that isn't an object: the object that is no form.
+#guard placeOf "{\"_haus\": 1, \"_value\": {\"_rec\": []}}" == some "$._value"
 
--- Lengths are counted on the haus value (§16, "Limits"): a member name as a key, a `_tag` as a tag.
+-- Over a limit: a number at its `_num`, a level where its bracket stands.
+private def overAt (value : String) : Option String :=
+  match readHausJsonAt { maxDepth := 1 } ("{\"_haus\": 1, \"_value\": " ++ value ++ "}").toList with
+  | .error (p, _) => some (placeText p)
+  | .ok _ => none
+#guard overAt "[\"a\", {\"_num\": \"1e6145\"}]" == some "$._value[1]._num"
+#guard overAt "[\"a\", []]" == some "$._value[1]" && overAt "[{\"_rec\": {}}]" == some "$._value[0]._rec"
+#guard overAt "[{\"_tag\": \"T\", \"_args\": [\"a\"]}]" == some "$._value[0]._args"
+#guard overAt "[{\"_tag\": \"T\", \"_args\": [{\"_rec\": {}}]}]" == some "$._value[0]._args[0]._rec"
+#guard overAt "{\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": \"b\"}}]}" == none && overAt "[{\"_tag\": \"T\"}]" == none
+
+-- The text limit counts the characters of the text (§16, "Limits"), before anything else is looked at.
 private def codeIn (read : Text → Except Error Value) (s : String) : Option Code :=
   match read s.toList with
   | .error e => some e.code
   | .ok _ => none
-#guard codeIn (readImport { maxTextLength := 3 }) "{\"abcd\": 1}" == some .textTooLong
-#guard codeIn (readImport { maxTextLength := 3 }) "[\"abcd\"]" == some .textTooLong
-#guard codeIn (readImport { maxTextLength := 4 }) "{\"_tag\": \"Abcde\"}" == some .textTooLong
-#guard codeIn (readImport { maxTextLength := 3 }) "{\"abc\": \"abc\"}" == none
-#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_tag\": \"Abcdefg\"}}" == some .textTooLong
-#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_rec\": {\"abcdefg\": \"x\"}}}" == some .textTooLong
-#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": [\"abcdefg\"]}" == some .textTooLong
-#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_tag\": \"Abcdef\"}}" == none
--- Bytes count two characters per byte, as in the hex of a haus byte string.
-#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_bytes\": \"00112233\"}}" == some .textTooLong
+#guard codeIn (readImport { maxTextLength := 8 }) "[\"abcd\"]" == none && codeIn (readImport { maxTextLength := 7 }) "[\"abcd\"]" == some .textTooLong
+#guard codeIn (readImport { maxTextLength := 2 }) "[1}" == some .textTooLong && codeIn (readImport { maxTextLength := 3 }) "[1}" == some .jsonSyntax
+#guard codeIn (readHausJson { maxTextLength := 26 }) env1 == some .textTooLong && codeIn (readHausJson { maxTextLength := 27 }) ("\uFEFF" ++ env1) == none
 
 end JSON
 end Haus
