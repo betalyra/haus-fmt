@@ -33,7 +33,6 @@ export const KNOWN_RULES: readonly KnownRules[] = [
 
 export const KNOWN: readonly Known[] = [
   { finding: "one string read again by the rules of every nested binder", bindings: ["lean"], cells: ["binder/chain/check"], unsteady: true },
-  { finding: "parameters limited only after the work", bindings: ["lean"], cells: ["function/wide/rule-load"] },
   { finding: "a text compared again by each condition", bindings: ["go"], cells: ["clause/wide/check/texts"], unsteady: true },
   { finding: "a scan of the definitions or items for each one", bindings: ["go"], cells: ["chars/chain/rule-load"], unsteady: true },
   { finding: "a pattern with every position live", bindings: ["lean"], cells: ["is/wide/check"] },
