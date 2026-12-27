@@ -3,7 +3,7 @@
 # of the same documents as JSON and as haus. These depend only on the text, which
 # every binding writes byte for byte the same, so any machine gives the same
 # numbers (compressed sizes can differ a little with the runtime's compressor
-# builds, which compression.json records):
+# builds, which size.haus records):
 #
 #   bench/size.sh                  # writes bench/results/size-<date>-<commit>/
 #
@@ -36,16 +36,12 @@ step "compress"
 bench compress --sources "$sources"
 bench report --sources "$sources"
 
-for name in $(echo "$sources" | tr , ' '); do
-  mkdir -p "$dest/$name"
-  cp "$HAUS_BENCH_OUT/$name/tokens.json" "$HAUS_BENCH_OUT/$name/compression.json" "$dest/$name/"
-done
+mkdir -p "$dest"
 cp "$HAUS_BENCH_OUT/results.md" "$dest/results.md"
-RUN_COMMIT=$commit RUN_STARTED=$started RUN_SOURCES=$sources node - "$dest/run.json" <<'EOF'
+RUN_COMMIT=$commit RUN_STARTED=$started RUN_SOURCES=$sources node - "$HAUS_BENCH_OUT/run.json" <<'EOF'
 const { writeFileSync } = require("node:fs")
 const env = process.env
 writeFileSync(process.argv[2], JSON.stringify({
-  kind: "size",
   commit: env.RUN_COMMIT,
   started: env.RUN_STARTED,
   finished: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
@@ -53,4 +49,5 @@ writeFileSync(process.argv[2], JSON.stringify({
   node: process.version,
 }, null, 2) + "\n")
 EOF
+node bench/to-haus.ts sizes "$HAUS_BENCH_OUT" "$dest/size.haus"
 step "done: $dest"

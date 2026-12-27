@@ -22,6 +22,8 @@ bench/
     machine.sh            the machine, as the results of the last three record it
   .data/                  downloads (git-ignored)
   .out/<source>/          results (git-ignored); corpus/ is the exported corpus every language's speed benchmark reads
+  results/                the results that are kept (committed), as haus files
+  results.schema.haus     their schema; results.ts reads and writes them, to-haus.ts makes them of the programs' JSON
 ```
 
 The data is real, from seven sources in five categories, each measured and reported on its own (never averaged together, not even within a category):
@@ -204,6 +206,27 @@ One program, one thin entry per runtime; everything else is runtime-neutral (`si
 
 `<command>` is `fetch`, `convert`, `tokens`, `compress`, `speed`, `report`, `all` or `smoke` (`all` and `smoke` run `compress` after `tokens`). Downloads use Effect's fetch-based `HttpClient` on every runtime; `--use-env-proxy` makes Node's fetch use `HTTPS_PROXY` (Bun's and Deno's always do). `--expose-gc` lets the speed step collect garbage before each task (Bun always can). All three give the same conversions and token counts (checked on the smoke sample); compressed sizes differ a little, since each runtime has its own zlib, brotli and zstd builds (gzip by up to 2%, the others by less than 0.5%), so `compression.json` records the runtime; speed differs by engine (V8 for Node and Deno, JavaScriptCore for Bun), and the runtime is recorded in the results.
 
+### The result files
+
+`bench/results/` keeps results as haus files, checked against `results.schema.haus`, which describes every field:
+
+| File | Type | What it holds |
+|---|---|---|
+| `<date>-<commit>/run.haus` | `Run` | a speed run: the commit, the machine, `lscpu`, the toolchain versions, the languages that couldn't be measured |
+| `<date>-<commit>/round-N/speed.haus` | `Round` | one round: by source, the documents and each language's rows |
+| `<date>-<commit>/round-N/results.md` | | the round's tables |
+| `size-<date>-<commit>/size.haus` | `Sizes` | by source: bytes and compressed bytes of each form, and each document's tokens |
+| `worst-<date>-<commit>/worst.haus` | `Worst` | by kind of input: time, memory and steps of each language |
+
+The programs write JSON into `bench/.out/`: they measure JSON libraries, and each language writes its own file. At the end of `run.sh`, `size.sh` and `worst.sh`, `to-haus.ts` turns that JSON into these files; if a round's JSON doesn't fit the schema, `run.sh` keeps it and says how to convert it later. Programs read the files through `results.ts` (`summary.ts`, the website's Performance and Size pages). After a change of the schema:
+
+```sh
+node bench/to-haus.ts types                                                       # results.types.ts, the schema's types in TypeScript
+haus check --schema bench/results.schema.haus#Round bench/results/<run>/round-1/speed.haus
+```
+
+`results.ts` and `to-haus.ts` import the built `@haus-fmt/haus` (`pnpm --filter haus-bench prepare-haus`).
+
 ### On a quiet machine
 
 Numbers from a laptop vary with what else runs on it. The published speed numbers come from a Hetzner Cloud server with dedicated vCPUs, one run of TypeScript, Rust, Go and Python on the same machine, with the same toolchains every time:
@@ -211,7 +234,8 @@ Numbers from a laptop vary with what else runs on it. The published speed number
 | File | What it does |
 |---|---|
 | `Dockerfile` | the toolchains, pinned (Node, pnpm, Rust, Go, uv and CPython); no source is copied in |
-| `run.sh` | in a checkout: install, fetch, convert, build, then each language's speed benchmark and the report, per round; writes `bench/results/<date>-<commit>/` (`round-N/<source>/speed-<lang>.json`, `round-N/results.md`, `run.json` with the commit, the machine, `lscpu` and the toolchain versions) |
+| `run.sh` | in a checkout: install, fetch, convert, build, then each language's speed benchmark and the report, per round; writes `bench/results/<date>-<commit>/` ([the files](#the-result-files)) |
+| `size.sh` | in a checkout, on any machine: bytes, compressed bytes and tokens; writes `bench/results/size-<date>-<commit>/` |
 | `remote.sh` | on your machine: creates the server (`hcloud`, `cloud-init.yaml` installs Docker), ships the commit (`git archive`), builds the image, runs `run.sh` in it, copies `bench/results/` back and deletes the server, also on failure or Ctrl-C |
 | `worst.sh` | in a checkout: the dearest inputs that the limits allow (`fuzz/src/worst.ts`): the time for a step of the spec's cost model and the memory for a character, for each language of the image; writes `bench/results/worst-<date>-<commit>/` |
 | `remote.env` | not committed (git-ignored): your own, one line with the 1Password reference of the Hetzner API token (Read & Write, made in the project's Security → API tokens), `HCLOUD_TOKEN="op://<vault>/<item>/<field>"`, for `op run` |
@@ -233,6 +257,8 @@ The steps are [Effect](https://effect.website) programs (Effect 4): services and
 | File | |
 |---|---|
 | `sources.haus` | the manifest: the corpus sources (repository, commit, license, category, the pinned files: a single file, or a whole directory or tree by the SHA-256 of its listing; a second repository for a schema kept apart, a file downloaded over HTTPS, a file of an npm package; and the converter rules a source turns on) and the tokenizers (Hub repository, revision, files and SHA-256s). Adding a tokenizer is one entry. Read with the haus Effect binding (`@haus-fmt/effect`) into an Effect Schema; the Rust benchmark reads its source names with `haus::parse`. |
+| `results.schema.haus`, `results.ts`, `results.types.ts`, `to-haus.ts` | the committed results: their schema, its readers and writers, its types in TypeScript (generated), and the step from the programs' JSON |
+| `summary.ts` | the tables of `docs/benchmarks.md`, from a run's haus files |
 | `main.node.ts`, `main.bun.ts` | the entries: the CLI with the runtime's platform layer |
 | `size/src/cli.ts` | the commands and their flags (`effect/cli`) |
 | `size/src/steps/fetch.ts` | downloads into `bench/.data/` and checks hashes: git (child process) for the corpora, `HttpClient` for GH Archive and the tokenizers (a few at a time), and the hash of the npm package file GeoJSON's schema comes from |

@@ -1,35 +1,27 @@
 /**
  * The benchmark results the Performance page shows, read from bench/results/
  * when the site is built: the newest speed run (bench/run.sh) and the newest
- * size run (bench/size.sh). Every number is haus relative to JSON, so 1 means
+ * size run (bench/size.sh), haus files read with their schema
+ * (bench/results.ts). Every number is haus relative to JSON, so 1 means
  * "the same as JSON"; the details page (docs/benchmarks.md) has the tables.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { openResults, roundFiles, type Round, type Row, type Run } from "../../../bench/results.ts";
 
 /**
- * bench/results/, found from where the site is built (website/ or the repo root):
+ * bench/, found from where the site is built (website/ or the repo root):
  * the bundled build moves this module, so its own URL doesn't lead there.
  */
-const results = (() => {
+const bench = (() => {
   for (let dir = process.cwd(); ; dir = dirname(dir)) {
-    const candidate = join(dir, "bench", "results");
-    if (existsSync(candidate)) return candidate;
+    const candidate = join(dir, "bench");
+    if (existsSync(join(candidate, "results"))) return candidate;
     if (dirname(dir) === dir) throw new Error(`bench/results not found above ${process.cwd()}`);
   }
 })();
-
-interface SpeedRow {
-  readonly group: "parse" | "typed" | "write";
-  readonly input: "corpus" | "per doc";
-  readonly format: "json" | "haus";
-  readonly impl: string;
-  readonly mean_ms: number;
-}
-interface FormCompression {
-  readonly bytes: number;
-  readonly perDoc: Readonly<Record<string, number>>;
-}
+const results = join(bench, "results");
+const files = openResults(join(bench, "results.schema.haus"));
 
 /** One bar: haus relative to JSON (a ratio, 1 = the same), with what it is made of. */
 export interface Ratio {
@@ -61,13 +53,23 @@ const SOURCES: Readonly<Record<string, string>> = {
 };
 export const sourceName = (s: string) => SOURCES[s] ?? s;
 
-const json = <T>(...path: string[]): T => JSON.parse(readFileSync(join(results, ...path), "utf8")) as T;
-const runs = (size: boolean) =>
-  existsSync(results)
-    ? readdirSync(results)
-        .filter((d) => d.startsWith("size-") === size && existsSync(join(results, d, "run.json")))
-        .sort()
-    : [];
+/** The runs that have `file`, oldest first. */
+const runsWith = (file: string) => readdirSync(results).filter((d) => existsSync(join(results, d, file))).sort();
+const speedRuns = runsWith("run.haus");
+
+interface Loaded {
+  readonly run: Run;
+  readonly rounds: readonly Round[];
+}
+const loaded = new Map<string, Loaded>();
+/** A speed run and its rounds, read once. */
+const load = (id: string): Loaded => {
+  const known = loaded.get(id);
+  if (known !== undefined) return known;
+  const read = { run: files.run.read(join(results, id, "run.haus")), rounds: roundFiles(join(results, id)).map((path) => files.round.read(path)) };
+  loaded.set(id, read);
+  return read;
+};
 const median = (xs: readonly number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;
@@ -83,16 +85,16 @@ const typed = (impl: string) => /typed|Go types|fast-json-stringify/.test(impl);
  * for Swift: people read JSON there into their own types (Codable), so its rows are JSONDecoder's and
  * JSONEncoder's, not JSONSerialization's, which is many times slower on Linux.
  */
-const pair = <R extends SpeedRow>(rows: readonly R[], lang: string, group: "parse" | "write"): { readonly h: R; readonly j: R } | undefined => {
+const pair = (rows: readonly Row[], lang: string, group: "Parse" | "Write"): { readonly h: Row; readonly j: Row } | undefined => {
   const picked = rows.filter(
     (r) =>
-      r.input === "per doc" &&
+      r.input === "PerDoc" &&
       (lang === "swift"
-        ? r.impl.includes("Swift types") && r.group === (group === "parse" ? "typed" : "write")
+        ? r.impl.includes("Swift types") && r.group === (group === "Parse" ? "Typed" : "Write")
         : r.group === group && !typed(r.impl) && !r.impl.includes("compact")),
   );
-  const h = picked.find((r) => r.format === "haus");
-  const j = picked.find((r) => r.format === "json");
+  const h = picked.find((r) => r.format === "Haus");
+  const j = picked.find((r) => r.format === "Json");
   return h === undefined || j === undefined ? undefined : { h, j };
 };
 
@@ -110,11 +112,13 @@ export interface SpeedRun {
  * The newest speed run that measured `lang`: a run can measure only some
  * languages (`remote.sh --langs`), and each language shows its newest numbers.
  */
-const runFor = (lang: string): string | undefined =>
-  runs(false).findLast((id) =>
-    readdirSync(join(results, id)).some((round) => /^round-\d+$/.test(round) && readdirSync(join(results, id, round)).some((source) => existsSync(join(results, id, round, source, `speed-${lang}.json`)))),
-  );
-const roundsOf = (id: string) => readdirSync(join(results, id)).filter((d) => /^round-\d+$/.test(d));
+const runFor = (lang: string): Loaded | undefined => {
+  const id = speedRuns.findLast((id) => load(id).rounds.some((round) => [...round.sources.values()].some((source) => source.languages.has(lang))));
+  return id === undefined ? undefined : load(id);
+};
+/** haus's row and the JSON library's in each round of a run that measured `lang` on `source`. */
+const pairs = (own: Loaded, source: string, lang: string, group: "Parse" | "Write") =>
+  own.rounds.flatMap((round) => pair(round.sources.get(source)?.languages.get(lang)?.rows ?? [], lang, group) ?? []);
 
 /**
  * The newest speed run (its machine and rounds), and for each language its own newest run. For each language and task: per source, the median over
@@ -122,30 +126,24 @@ const roundsOf = (id: string) => readdirSync(join(results, id)).filter((d) => /^
  * of the group, as each harness lists it); the bar is the median over the sources.
  */
 export function speed(): SpeedRun | undefined {
-  const id = runs(false).at(-1);
+  const id = speedRuns.at(-1);
   if (id === undefined) return undefined;
-  const run = json<{ machine: string; sources: string[] }>(id, "run.json");
-  const rounds = roundsOf(id);
-  const ratios = (group: "parse" | "write"): Ratio[] =>
+  const { run, rounds } = load(id);
+  const ratios = (group: "Parse" | "Write"): Ratio[] =>
     LANGS.flatMap(([lang, label]) => {
       const parts: { label: string; value: number }[] = [];
       let against = "";
       const own = runFor(lang);
       if (own === undefined) return [];
-      for (const source of json<{ sources: string[] }>(own, "run.json").sources) {
-        const perRound = roundsOf(own).flatMap((round) => {
-          const file = join(results, own, round, source, `speed-${lang}.json`);
-          if (!existsSync(file)) return [];
-          const p = pair((JSON.parse(readFileSync(file, "utf8")) as { rows: SpeedRow[] }).rows, lang, group);
-          if (p === undefined) return [];
-          against = p.j.impl;
-          return [p.h.mean_ms / p.j.mean_ms];
-        });
-        if (perRound.length > 0) parts.push({ label: sourceName(source), value: median(perRound) });
+      for (const source of own.run.sources) {
+        const perRound = pairs(own, source, lang, group);
+        if (perRound.length === 0) continue;
+        against = perRound.at(-1)!.j.impl;
+        parts.push({ label: sourceName(source), value: median(perRound.map((p) => p.h.mean_ms / p.j.mean_ms)) });
       }
       return parts.length === 0 ? [] : [{ label, value: median(parts.map((p) => p.value)), parts, note: against }];
     });
-  return { id, machine: run.machine, rounds: rounds.length, sources: run.sources, parse: ratios("parse"), write: ratios("write") };
+  return { id, machine: run.machine, rounds: rounds.length, sources: run.sources, parse: ratios("Parse"), write: ratios("Write") };
 }
 
 /** One language's time for one document, haus and its standard JSON library. */
@@ -165,21 +163,14 @@ export interface PerDoc {
  * reading (`parse`) or writing (`write`): haus against the standard JSON library.
  */
 export function perDocument(group: "parse" | "write", source = "github-rest"): { rows: PerDoc[]; docBytes: number } | undefined {
-  if (runs(false).length === 0) return undefined;
+  if (speedRuns.length === 0) return undefined;
   let docBytes = 0;
   const rows = LANGS.flatMap(([lang, label]) => {
     const own = runFor(lang);
     if (own === undefined) return [];
-    const pick = roundsOf(own).flatMap((round) => {
-      const file = join(results, own, round, source, `speed-${lang}.json`);
-      if (!existsSync(file)) return [];
-      const all = (JSON.parse(readFileSync(file, "utf8")) as { rows: (SpeedRow & { us_per_doc: number; mb_s: number; bytes: number; docs: number })[] }).rows;
-      const p = pair(all, lang, group);
-      if (p === undefined) return [];
-      docBytes = p.j.bytes / p.j.docs;
-      return [p];
-    });
+    const pick = pairs(own, source, lang, group === "parse" ? "Parse" : "Write");
     if (pick.length === 0) return [];
+    docBytes = pick.at(-1)!.j.bytes / pick.at(-1)!.j.docs;
     return [{
       label,
       haus: median(pick.map((p) => p.h.us_per_doc)),
@@ -210,31 +201,31 @@ export interface SizeRun {
 
 /** The newest size run (bench/size.sh). */
 export function size(): SizeRun | undefined {
-  const id = runs(true).at(-1);
+  const id = runsWith("size.haus").at(-1);
   if (id === undefined) return undefined;
-  const run = json<{ sources: string[] }>(id, "run.json");
+  const run = files.sizes.read(join(results, id, "size.haus"));
   const bytes: Ratio[] = [];
   const compressed: Ratio[] = [];
   const tokens: Ratio[] = [];
   const tokensMin: Ratio[] = [];
   let tokenizers: { family: string; repo: string; vocab: number }[] = [];
   const datasets: { name: string; label: string; docs: number; jsonBytes: number }[] = [];
-  for (const source of run.sources) {
-    const c = json<{ codecs: string[]; forms: Record<string, FormCompression> }>(id, source, "compression.json");
-    const j = c.forms["json_min"]!, h = c.forms["haus_min"]!;
+  for (const [source, s] of run.sources) {
+    const j = s.bytes.get("json_min")!, h = s.bytes.get("haus_min")!;
     bytes.push({ label: sourceName(source), value: h.bytes / j.bytes, parts: [] });
-    const codecs = c.codecs.map((name) => ({ label: name, value: h.perDoc[name]! / j.perDoc[name]! }));
+    const codecs = s.codecs.map((name) => ({ label: name, value: h.perDoc.get(name)! / j.perDoc.get(name)! }));
     compressed.push({ label: sourceName(source), value: (codecs.find((x) => x.label.startsWith("brotli")) ?? codecs[0]!).value, parts: codecs });
-    const t = json<{ tokenizers: { name: string; family: string; repo: string; vocab: number }[]; documents: string[]; counts: Record<string, Record<string, number[]>> }>(id, source, "tokens.json");
-    tokenizers = t.tokenizers.map((k) => ({ family: k.family, repo: k.repo, vocab: k.vocab }));
-    datasets.push({ name: source, label: sourceName(source), docs: t.documents.length, jsonBytes: j.bytes });
-    const sum = (xs: readonly number[] | undefined) => (xs ?? []).reduce((a, x) => a + x, 0);
-    const ratios = (haus: string, json: string) =>
-      t.tokenizers.map((k) => ({ label: k.family, value: sum(t.counts[k.name]?.[haus]) / sum(t.counts[k.name]?.[json]) }));
+    tokenizers = s.tokenizers.map((k) => ({ family: k.family, repo: k.repo, vocab: k.vocab }));
+    datasets.push({ name: source, label: sourceName(source), docs: s.documents.length, jsonBytes: j.bytes });
+    const tokensOf = (tokenizer: string, form: string) => {
+      const column = s.forms.indexOf(form);
+      return s.documents.reduce((sum, d) => sum + (d.tokens.get(tokenizer)?.[column] ?? 0), 0);
+    };
+    const ratios = (haus: string, json: string) => s.tokenizers.map((k) => ({ label: k.family, value: tokensOf(k.name, haus) / tokensOf(k.name, json) }));
     const pretty = ratios("haus_pretty", "json_pretty");
     const min = ratios("haus_min", "json_min");
     tokens.push({ label: sourceName(source), value: geomean(pretty.map((p) => p.value)), parts: pretty });
     tokensMin.push({ label: sourceName(source), value: geomean(min.map((p) => p.value)), parts: min });
   }
-  return { id, sources: run.sources, bytes, compressed, tokens, tokensMin, tokenizers, datasets };
+  return { id, sources: [...run.sources.keys()], bytes, compressed, tokens, tokensMin, tokenizers, datasets };
 }

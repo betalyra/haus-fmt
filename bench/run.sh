@@ -135,17 +135,21 @@ for round in $(seq 1 "$rounds"); do
   for name in $(echo "$sources" | tr , ' '); do echo "$failed" > "$HAUS_BENCH_OUT/$name/speed-failed.json"; done
   bench report --sources "$sources"
   out=$dest/round-$round
-  for name in $(echo "$sources" | tr , ' '); do
-    mkdir -p "$out/$name"
-    # Only this run's languages: the directory can hold files of earlier runs.
-    for lang in $left; do cp "$HAUS_BENCH_OUT/$name/speed-$lang.json" "$out/$name/"; done
-  done
+  mkdir -p "$out"
+  # Only this run's languages: the directory can hold files of earlier runs.
+  if ! node bench/to-haus.ts round "$HAUS_BENCH_OUT" "$out/speed.haus" --sources "$sources" --langs "$(echo $left | tr ' ' ,)"; then
+    echo "!! round $round is kept as JSON: node bench/to-haus.ts round $out $out/speed.haus" >&2
+    for name in $(echo "$sources" | tr , ' '); do
+      mkdir -p "$out/$name"
+      for lang in $left; do cp "$HAUS_BENCH_OUT/$name/speed-$lang.json" "$out/$name/"; done
+    done
+  fi
   cp "$HAUS_BENCH_OUT/results.md" "$out/results.md"
 done
 
-step "run.json"
+step "run.haus"
 RUN_COMMIT=$commit RUN_STARTED=$started RUN_MACHINE=$machine RUN_SOURCES=$sources RUN_ROUNDS=$rounds RUN_QUICK=$quick RUN_PYTHON_CORE=${python_core:-} RUN_FAILED=$failed \
-  node - "$dest/run.json" <<'EOF'
+  node - "$HAUS_BENCH_OUT/run.json" <<'EOF'
 const { writeFileSync } = require("node:fs")
 const { execSync } = require("node:child_process")
 const sh = (c) => { try { return execSync(c, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() } catch { return null } }
@@ -181,5 +185,6 @@ writeFileSync(process.argv[2], JSON.stringify({
   failed: JSON.parse(env.RUN_FAILED),
 }, null, 2) + "\n")
 EOF
+node bench/to-haus.ts run "$HAUS_BENCH_OUT/run.json" "$dest/run.haus" || cp "$HAUS_BENCH_OUT/run.json" "$dest/"
 step "done: $dest"
 [ "$failed" = '{}' ] || echo "not measured: $failed"
