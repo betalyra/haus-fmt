@@ -304,3 +304,18 @@ func TestCutPath(t *testing.T) {
 		t.Errorf("the JSON form: %s", b)
 	}
 }
+
+// A text over the limit is refused without a copy of it.
+func TestTextLimitTakesNoCopy(t *testing.T) {
+	src := []byte(strings.Repeat("é", 100_000) + "\xff" + strings.Repeat("a", 100_000))
+	if n := testing.AllocsPerRun(10, func() {
+		if err := checkTextLength(src, 100_000, true); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 {
+		t.Errorf("%v allocations", n)
+	}
+	if err := checkTextLength(src, 99_999, true); codeOf(err) != CodeTextTooLong {
+		t.Error(err)
+	}
+}

@@ -461,3 +461,48 @@ fn what_cant_be_checked_exits_with_2() {
     assert_eq!(str_of(json.get("error").unwrap(), "code"), Some("import-not-found"));
     assert!(array(&json, "packages").is_empty());
 }
+
+/// Text of a package's files is shown escaped and cut, and a version only if it is one (spec §9, item 2).
+#[test]
+fn text_of_the_files_is_escaped_and_cut() {
+    let evil = "\\u001b[2J\\u202e";
+    let long = "x".repeat(100_000);
+    let changes: [&dyn Fn(&Path); 9] = [
+        &|d| edit(d, "package.json", r#""version": "1.0.0""#, &format!(r#""version": "1.0.0{evil}{long}""#)),
+        &|d| edit(d, "Cargo.toml", r#"version = "1.0.0""#, &format!(r#"version = "{evil}{long}""#)),
+        &|d| edit(d, "pyproject.toml", r#"version = "1.0.0""#, &format!(r#"version = "{evil}{long}""#)),
+        &|d| edit(d, "package.json", "@fixture/good", &format!("@fixture/{evil}{long}")),
+        &|d| edit(d, "Cargo.toml", r#"links = "fixture_good""#, &format!(r#"links = "{evil}{long}""#)),
+        &|d| edit(d, "Cargo.toml", r#"name = "fixture_good""#, &format!(r#"name = "{evil}{long}""#)),
+        &|d| edit(d, "Cargo.toml", "fixture-base = {", &format!(r#""{evil}{long}" = {{ package = "x{evil}{long}","#)),
+        &|d| edit(d, "pyproject.toml", "hatchling.build", &format!("{evil}{long}")),
+        &|d| {
+            let many: String = (0..5000).map(|i| format!("\"{evil}{i}\" = \"1\"\n")).collect();
+            edit(d, "Cargo.toml", "fixture-base = { path = \"../base\" }\n", &many);
+        },
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let dir = copy();
+        change(dir.path());
+        let (_, json) = run_json(dir.path(), &["good"]);
+        let found = found(&json);
+        assert!(!found.is_empty(), "{i}");
+        for f in found {
+            assert!(!f.message.contains(['\u{1b}', '\u{202e}']), "{i}: {}", f.message);
+            assert!(f.message.chars().count() < 1000, "{i}: {} characters", f.message.chars().count());
+        }
+        let (_, text) = run(dir.path(), &["--color", "never", "good"]);
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{i}: {text}");
+    }
+}
+
+#[test]
+fn the_examples_that_dont_hold_stop_at_the_cap() {
+    let dir = copy();
+    edit(dir.path(), "schema.haus", "bad Total(-1)", &"bad Total(1)\n  ".repeat(300));
+    let (code, json) = run_json(dir.path(), &["good"]);
+    assert_eq!((code, found(&json).len()), (1, 200));
+    assert_eq!(array(&json, "packages")[0].get("stopped"), Some(&Json::Bool(true)));
+    let (_, text) = run(dir.path(), &["--color", "never", "good"]);
+    assert!(text.contains("note: good: stopped after 200 errors; there may be more"), "{text}");
+}

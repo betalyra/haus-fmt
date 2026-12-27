@@ -90,7 +90,7 @@ from ._host import (
 )
 from ._json import Json, read_json, read_lines, schema_json_depth, write_json, write_json_to
 from ._limits import DEFAULT_LIMITS, Limits
-from ._packages import Package, Resolver, Sources, official_packages, read_package, read_sources
+from ._packages import Package, Resolver, Sources, official_packages, read_package, read_reached, read_sources
 from ._parser import Parser
 from ._resolve import (
     MANIFEST,
@@ -533,8 +533,9 @@ def load_schema(
     package_folders: Iterable[PackageSource] = (),
     root: StrPath | None = None,
 ) -> Schema:
-    """`read_sources`, then `compile`: one call that reads and compiles (packages.md §2).
+    """`read_sources`, then `compile`: one call that reads and compiles (packages.md §2). Of the packages given, it
+    reads the schemas only of those that an import reaches, or that are compared with another of their name.
 
     schema = load_schema("order.schema.haus", packages=["vendor/acme-ids"], package_folders=["schemas"])
     """
-    return compile(read_sources(path, packages=packages, folders=package_folders, root=root))
+    return compile(read_reached(path, packages=packages, folders=package_folders, root=root))

@@ -2,7 +2,7 @@
 //! result hides them, and only an explicit call reveals them.
 
 use haus::{Value, canonical};
-use haus_schema::{Decoded, Schema};
+use haus_schema::{Decoded, EncodeOptions, Schema};
 
 const SCHEMA: &str = r#"
 type Root = {
@@ -213,4 +213,20 @@ fn a_secret_without_its_some_is_not_shown() {
     }
     let e = &schema.check_text("Root", r#"{ key: None, n: "x" }"#)[0];
     assert!(e.message.ends_with(r#"found the string "x""#) && e.visible() == haus_schema::Visible::Span, "{e}");
+}
+
+/// Encoding measures what is written, with its own text limit, at `$` (spec §7.2); decoding measures nothing.
+#[test]
+fn an_encoded_value_is_within_the_encoders_text_limit() {
+    let schema = Schema::parse("type Root = { a: Array Int, s: Secret String }").unwrap();
+    // `{a:[1,2],s:"xy"}` has 16 characters, and two may follow it.
+    let value = haus::parse_one(r#"{ a: [1, 0x2], s: "xy" }"#).unwrap();
+    let within = |max_text_length| haus::Limits { max_text_length, ..haus::Limits::default() };
+    let decoded = schema.decode_with("Root", &value, &within(5)).unwrap();
+    let encode = |most| {
+        let options = EncodeOptions { reveal_secrets: true, limits: within(most) };
+        schema.encode_with("Root", &decoded, &options).map(|v| canonical(&v)).map_err(|e| (e.code, e.path_string()))
+    };
+    assert_eq!(encode(18).as_deref(), Ok(r#"{a:[1,2],s:"xy"}"#));
+    assert_eq!(encode(17), Err((haus::ErrorCode::TextTooLong, "$".to_owned())));
 }

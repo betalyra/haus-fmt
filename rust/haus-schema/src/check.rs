@@ -63,7 +63,8 @@ pub struct EncodeOptions {
     /// default: a secret is refused with `cannot-encode`, so that it leaves
     /// the program only by the program's choice.
     pub reveal_secrets: bool,
-    /// The limits the value is checked against.
+    /// The limits the value is checked against, and the text limit the one
+    /// written (`text-too-long`, spec §7.2).
     pub limits: Limits,
 }
 
@@ -352,7 +353,16 @@ impl Schema {
         };
         let value = value.clone().reveal();
         let mode = Mode::Encode { reveal: options.reveal_secrets };
-        self.decoded(ty, &value, &options.limits, mode).map(Decoded::reveal).map_err(rejected)
+        let written = self.decoded(ty, &value, &options.limits, mode).map(Decoded::reveal).map_err(rejected)?;
+        // Decoding measures nothing, encoding what is written (spec §7.2), at `$`.
+        let most = options.limits.max_text_length;
+        match written.length() > most as u64 {
+            true => {
+                let reason = format!("a value written with more than {most} characters");
+                Err(Issue { ends: true, ..Issue::error((Code::TextTooLong, reason)) })
+            }
+            false => Ok(written),
+        }
     }
 
     /// The place of the first hidden value ([`Decoded::Secret`]) in `value`,

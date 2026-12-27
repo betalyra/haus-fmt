@@ -98,11 +98,14 @@ pub use check::{
 };
 pub use cost::{Cost, MAX_LOAD_COST};
 pub use decoded::Decoded;
+pub use examples::ExamplesReport;
 pub use files::{FileCache, MAX_ENTRIES, MAX_FILE, MAX_FILES, MAX_TEXTS};
 #[doc(hidden)]
 pub use files::{Opened, Together, open_regular, read_regular};
 #[doc(hidden)]
 pub use graph::components;
+#[doc(hidden)]
+pub use locator::shown_version;
 pub use locator::{Explicit, Location, Locator, NoImports, Or};
 pub use packages::{Manifest, Packages};
 pub use report::compile_report;
@@ -279,8 +282,10 @@ type Result<T, E = Error> = std::result::Result<T, E>;
 /// Text from the input, for a message (spec §9, item 2): control and
 /// bidirectional characters escaped as `\u{…}`, and at most 40 characters as
 /// shown, a cut marked with `…`. Every message that shows text of a schema,
-/// of data or of a manifest shows it with this or [`quote_string`].
-pub(crate) fn quote(text: &str) -> String {
+/// of data or of a manifest shows it with this or [`quote_string`]; the
+/// command line's messages do too.
+#[doc(hidden)]
+pub fn quote(text: &str) -> String {
     cut(text.chars().map(escape), MAX_QUOTED)
 }
 
@@ -293,7 +298,8 @@ pub(crate) fn grouped(n: u64) -> String {
 
 /// [`quote`] for what an import names, which is shown up to 256 characters,
 /// as a file's path is ([`shown`]).
-pub(crate) fn quote_module(module: &str) -> String {
+#[doc(hidden)]
+pub fn quote_module(module: &str) -> String {
     cut(module.chars().map(escape), MAX_PATH)
 }
 

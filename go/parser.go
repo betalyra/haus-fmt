@@ -228,17 +228,23 @@ func checkTextLength[T string | []byte](src T, limit int, skipBOM bool) error {
 	if skipBOM && len(src) >= len(bom) && string(src[:len(bom)]) == bom {
 		src, col = src[len(bom):], 2
 	}
-	n := 0
-	for i := range len(src) {
-		if src[i]&0xC0 != 0x80 {
-			n++
-		}
-	}
-	if n <= limit || utf8.RuneCountInString(string(src[:invalidUTF8(src)])) <= limit {
+	if firstBytes(src) <= limit || firstBytes(src[:invalidUTF8(src)]) <= limit {
 		return nil
 	}
 	return &Error{Code: CodeTextTooLong, Line: 1, Column: col,
 		Message: fmt.Sprintf("a text of more than %d characters, the text limit", limit)}
+}
+
+// firstBytes counts the bytes that don't continue a character: the characters
+// of valid UTF-8.
+func firstBytes[T string | []byte](s T) int {
+	n := 0
+	for i := range len(s) {
+		if s[i]&0xC0 != 0x80 {
+			n++
+		}
+	}
+	return n
 }
 
 const bom = "\uFEFF"

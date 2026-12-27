@@ -5,6 +5,7 @@
 //! nothing in it can fail (§9.4).
 
 use super::literals::{Literals, Parts, Set};
+use super::wide::Wide;
 use std::cmp::Ordering;
 
 /// A comparison operator.
@@ -174,7 +175,7 @@ impl<'a> Exact<'a> {
 
 /// The result of an operation. An integer is within 64 bits for every text
 /// within the default limits (§6.5); a longer one, decoded with a larger
-/// limit, can take a sum of its lengths past them, but not past 128 bits.
+/// limit, can take a sum of its lengths past them, by any number of bits.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Done {
     Bool(bool),
@@ -210,7 +211,7 @@ pub(super) struct State {
     last: usize,
     pub done: Vec<Done>,
     /// The results beyond 64 bits.
-    wide: Vec<i128>,
+    wide: Vec<Wide>,
 }
 
 impl State {
@@ -260,11 +261,13 @@ pub(super) struct Env<'e, 'a> {
     pub captures: &'e [Located],
 }
 
-/// An operand's value, where it isn't an integer within 64 bits.
+/// An operand's value.
 #[derive(Debug, Clone, Copy)]
 enum V<'e, 'a> {
     Bool,
-    Int(i128),
+    Int(i64),
+    /// An integer beyond 64 bits.
+    Wide(&'e Wide),
     Text(&'a str),
     /// A string literal, by its index: two are compared by it.
     Literal(u32),
@@ -302,16 +305,12 @@ impl<'e, 'a> Env<'e, 'a> {
     pub fn apply(&self, op: Op, state: &mut State, steps: &mut u64) -> Done {
         let holds = |x| self.holds(x, state);
         match op {
-            Op::Neg(a) => self.integer(Operand::Int(0), a, i64::checked_sub, |a, b| a - b, state),
-            Op::Add(a, b) => self.integer(a, b, i64::checked_add, |a, b| a + b, state),
-            Op::Sub(a, b) => self.integer(a, b, i64::checked_sub, |a, b| a - b, state),
-            Op::Mul(a, b) => self.integer(a, b, i64::checked_mul, |a, b| a * b, state),
-            Op::Div(a, k) => {
-                self.integer(a, Operand::Int(k), i64::checked_div_euclid, |a, k| a.div_euclid(k.max(1)), state)
-            }
-            Op::Mod(a, k) => {
-                self.integer(a, Operand::Int(k), i64::checked_rem_euclid, |a, k| a.rem_euclid(k.max(1)), state)
-            }
+            Op::Neg(a) => self.integer(Operand::Int(0), a, i64::checked_sub, Wide::minus, state),
+            Op::Add(a, b) => self.integer(a, b, i64::checked_add, Wide::plus, state),
+            Op::Sub(a, b) => self.integer(a, b, i64::checked_sub, Wide::minus, state),
+            Op::Mul(a, b) => self.integer(a, b, i64::checked_mul, Wide::times, state),
+            Op::Div(a, k) => self.integer(a, Operand::Int(k), i64::checked_div_euclid, |a, _| a.divided(k).0, state),
+            Op::Mod(a, k) => self.integer(a, Operand::Int(k), i64::checked_rem_euclid, |a, _| a.divided(k).1, state),
             Op::Len(a) => Done::Int(self.len(a, state, steps) as i64),
             Op::Has(c) => Done::Bool(self.place(c, state).is_some()),
             Op::Default(c, d) => self.done(if self.place(c, state).is_some() { Operand::Capture(c) } else { d }, state),
@@ -374,7 +373,7 @@ impl<'e, 'a> Env<'e, 'a> {
         a: Operand,
         b: Operand,
         narrow: impl Fn(i64, i64) -> Option<i64>,
-        wide: impl Fn(i128, i128) -> i128,
+        wide: impl Fn(&Wide, &Wide) -> Wide,
         state: &mut State,
     ) -> Done {
         if let (Some(a), Some(b)) = (self.int(a, state), self.int(b, state))
@@ -382,13 +381,21 @@ impl<'e, 'a> Env<'e, 'a> {
         {
             return Done::Int(n);
         }
+        self.beyond(a, b, wide, state)
+    }
+
+    /// Two integers combined, where they or the result may be beyond 64 bits.
+    #[cold]
+    #[inline(never)]
+    fn beyond(&self, a: Operand, b: Operand, wide: impl Fn(&Wide, &Wide) -> Wide, state: &mut State) -> Done {
         let whole = |x| match self.value(x, state) {
-            V::Int(n) => n,
-            _ => 0,
+            V::Int(n) => n.into(),
+            V::Wide(n) => n.clone(),
+            _ => 0.into(),
         };
-        let n = wide(whole(a), whole(b));
-        i64::try_from(n).map_or_else(
-            |_| {
+        let n = wide(&whole(a), &whole(b));
+        n.narrow().map_or_else(
+            || {
                 state.wide.push(n);
                 Done::Wide(state.wide.len() as u32 - 1)
             },
@@ -408,14 +415,17 @@ impl<'e, 'a> Env<'e, 'a> {
         }
     }
 
-    fn value(&self, x: Operand, state: &State) -> V<'e, 'a> {
+    fn value<'s>(&self, x: Operand, state: &'s State) -> V<'s, 'a>
+    where
+        'e: 's,
+    {
         match x {
             Operand::Bool(_) => V::Bool,
-            Operand::Int(n) => V::Int(n.into()),
+            Operand::Int(n) => V::Int(n),
             Operand::Text(i) => V::Literal(i),
             Operand::Number(i) => V::Number(i),
             Operand::Arg(i) => match &self.args[i as usize] {
-                &Arg::Int(n) => V::Int(n.into()),
+                &Arg::Int(n) => V::Int(n),
                 &Arg::Text(s) => V::Text(s),
                 &Arg::Count(n) => V::Count(n),
                 Arg::Exact(x) => V::Exact(x),
@@ -424,8 +434,8 @@ impl<'e, 'a> Env<'e, 'a> {
             Operand::Capture(c) => self.capture(c, state),
             Operand::Op(i) => match state.done[i as usize] {
                 Done::Bool(_) => V::Bool,
-                Done::Int(n) => V::Int(n.into()),
-                Done::Wide(i) => V::Int(state.wide[i as usize]),
+                Done::Int(n) => V::Int(n),
+                Done::Wide(i) => V::Wide(&state.wide[i as usize]),
                 Done::Text(i) => V::Literal(i),
                 Done::Capture(c) => self.capture(c, state),
             },
@@ -442,7 +452,7 @@ impl<'e, 'a> Env<'e, 'a> {
         let Located { bind, slot, int } = self.captures[c as usize];
         // Read only where it took part.
         match int {
-            true => V::Int(state.ints[slot as usize].into()),
+            true => V::Int(state.ints[slot as usize]),
             false => self.text(bind, present(state.places[slot as usize])),
         }
     }
@@ -486,6 +496,9 @@ impl<'e, 'a> Env<'e, 'a> {
         let number = |i: u32| self.literals.number(i);
         let order = match (a, b) {
             (V::Int(x), V::Int(y)) => Some(x.cmp(&y)),
+            (V::Wide(x), V::Wide(y)) => Some(x.cmp(y)),
+            (V::Wide(x), V::Int(y)) => Some(x.cmp(&y.into())),
+            (V::Int(x), V::Wide(y)) => Some(Wide::from(x).cmp(y)),
             (V::Literal(x), V::Literal(y)) => return equal(c, x == y),
             (V::Text(x), V::Text(y)) => {
                 read(steps, x);

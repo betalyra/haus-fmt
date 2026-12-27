@@ -431,7 +431,8 @@ fn paths_are_shown_up_to_256_characters() {
     assert_eq!((long.matches('…').count(), long.chars().count() < 600), (2, true), "{long}");
 }
 
-/// A decoded value that is written longer than the text limit, and longer than it was read.
+/// A decoded value that is written longer than the text limit, and longer than it was read: an encoder
+/// writes it with a larger limit only (spec §7.2).
 #[test]
 fn a_long_decoded_value_is_revealed() {
     let schema = load(
@@ -446,9 +447,12 @@ fn a_long_decoded_value_is_revealed() {
         let value = haus::parse_one(&text).unwrap();
         let decoded = schema.decode(ty, &value).unwrap();
         assert!(decoded.has_secret());
-        let written =
-            schema.encode_with(ty, &decoded, &EncodeOptions { reveal_secrets: true, ..EncodeOptions::default() });
-        assert_eq!(written.unwrap(), value);
+        let written = |max_text_length| {
+            let limits = Limits { max_text_length, ..Limits::default() };
+            schema.encode_with(ty, &decoded, &EncodeOptions { reveal_secrets: true, limits })
+        };
+        assert_eq!(written(1 << 25).unwrap(), value);
+        assert_eq!(written(1 << 24).unwrap_err().code, haus::ErrorCode::TextTooLong);
         assert_eq!(decoded.reveal(), value);
     }
 }

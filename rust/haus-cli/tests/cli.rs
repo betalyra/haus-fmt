@@ -341,6 +341,16 @@ fn check_says_when_it_stopped_at_the_cap() {
         .assert()
         .code(1)
         .stdout(predicate::str::contains("note: x.haus: stopped after 200 errors; there may be more"));
+    // The examples of a schema file's rules, too (rules.md §10).
+    let schema = format!(
+        "type T = closed < T Int32 >\n  by \"x\"\n  where T(n): n > 0\n  ok T(1)\n{}",
+        "  bad T(1)\n".repeat(250)
+    );
+    fs::write(dir.path().join("many.schema.haus"), schema).unwrap();
+    let (code, json) = check_json(dir.path(), &["many.schema.haus"]);
+    let file = &array(&json, "files")[0];
+    assert_eq!((code, array(file, "diagnostics").len()), (1, 200));
+    assert_eq!(file.get("stopped"), Some(&Json::Bool(true)));
     // On standard input, the cap is one for the whole stream, not one per value.
     fs::write(dir.path().join("e.schema.haus"), "type Events = Stream { n: Int, m: Int }\n").unwrap();
     let out = haus()

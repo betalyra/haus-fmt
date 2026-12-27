@@ -781,6 +781,8 @@ class Compiler:
         self.places = dict(inputs)
         self.values: Values = [None] * len(inputs)
         """What a check starts from: the constants at their places, None at the others."""
+        self.took_part: dict[Op, int] = {}
+        """Of each `??`, the place of whether its capture took part in the match."""
 
     def condition(self, root: Op, floats: Iterable[Op], code: list[Instruction]) -> int:
         """Adds the instructions of a condition; the place of its result. A NaN among `floats`, which isn't equal to
@@ -802,6 +804,8 @@ class Compiler:
                 self.places[x] = self.constant(x.constant)
             elif waiting := [a for a in x.args if a not in self.places]:
                 stack.extend(reversed(waiting))
+            elif x.code == "compare" and all(isinstance(a.extra, str) for a in x.args):
+                self.places[x] = self.texts(x, code)
             else:
                 self.places[x] = self.operation(x, [self.places[a] for a in x.args], code)
         return self.places[root]
@@ -817,6 +821,21 @@ class Compiler:
         code.append((function, place := self.constant(None), a, b, c))
         return place
 
+    def texts(self, x: Op, code: list[Instruction]) -> int:
+        """Adds a comparison of two texts that may both be literals of the schema: one is the default of a `??`, the
+        other one too, or a literal. Whether two literals are the same is worked out once, here: comparing them for
+        each value would take a time that depends on their length (§7.2). In the other comparisons one is a text of the
+        value, whose length bounds them."""
+        test, (a, b) = _COMPARE[x.extra], x.args
+        place = self.constant(test(a.extra, b.extra))
+        if b.code == "??":
+            found = self.put(code, test, self.constant(a.extra), self.places[b.args[0]])
+            place = self.put(code, None, self.took_part[b], found, place)
+        if a.code == "??":
+            found = self.put(code, test, self.places[a.args[0]], self.places[b])
+            place = self.put(code, None, self.took_part[a], found, place)
+        return place
+
     def operation(self, x: Op, args: Sequence[int], code: list[Instruction]) -> int:
         """Adds the instructions of an operation on the values at `args`; the place of its result."""
         put = partial(self.put, code)
@@ -825,7 +844,7 @@ class Compiler:
             case "has":
                 return put(operator.is_not, args[0], self.constant(ABSENT))
             case "??":
-                there = put(operator.is_not, args[0], self.constant(ABSENT))
+                there = self.took_part[x] = put(operator.is_not, args[0], self.constant(ABSENT))
                 return put(None, there, args[0], self.constant(x.extra))
             case "if":
                 return put(None, *args)

@@ -245,17 +245,23 @@ impl Explicit {
     }
 
     /// With the package `package`, given as a value (packages.md §3): its
-    /// texts are used, nothing is read. Two packages with one name are
-    /// `duplicate-package`, unless they are copies (the same manifest and
+    /// texts are used, and only one of its name given by its directory or
+    /// found in a folder is read, to compare them. Two packages with one name
+    /// are `duplicate-package`, unless they are copies (the same manifest and
     /// schema texts), also when no schema imports them: an official package
     /// given again must be byte for byte the built-in one.
     pub fn value(mut self, package: Package) -> Result<Explicit> {
         let name = package.name().to_owned();
-        if let Some(given) = self.packages.iter().find(|g| g.manifest.name == name) {
-            return Err(duplicate(
-                (&given.manifest, &files::shown_given(&given.dir)),
-                (package.manifest(), &package.shown_place()),
-            ));
+        if let Some(at) = self.packages.iter().position(|g| g.manifest.name == name) {
+            let given = &self.packages[at];
+            if !same_texts(&given.dir, &package.text, &mut FileCache::new())? {
+                return Err(duplicate(
+                    (&given.manifest, &files::shown_given(&given.dir)),
+                    (package.manifest(), &package.shown_place()),
+                ));
+            }
+            // The value is used, as when it is given first.
+            self.packages.remove(at);
         }
         match self.values.iter_mut().find(|v| v.name() == name) {
             // A copy is that package.
@@ -405,7 +411,7 @@ pub(crate) fn check_version(manifest: &Manifest, dir: &Path, files: &mut FileCac
 
 /// A version of a `package.json`, for a message: text that is no semantic
 /// version is not repeated (spec §9.2).
-fn shown_version(version: &str) -> String {
+pub fn shown_version(version: &str) -> String {
     match is_semver(version) {
         true => quote(version),
         false => "one that isn't a semantic version".to_owned(),

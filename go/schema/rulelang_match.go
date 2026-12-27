@@ -419,18 +419,19 @@ func (a *automaton) runForward(text string, marks []mark) ([]mark, bool) {
 // runBack is run for any DFA: the reading is followed back from the end.
 func (a *automaton) runBack(text string, marks []mark) ([]mark, bool) {
 	d := a.dfa
-	// The entries of the table the match took, for the way back.
+	// The entries of the table the match took, for the way back: room for more
+	// only as the text is read, since most texts that don't match end early.
 	var buf [64]int32
 	taken := buf[:0]
-	if len(text) > len(buf) {
-		taken = make([]int32, 0, len(text))
-	}
 	s := int32(0)
 	for at := 0; at < len(text); {
 		class, size := a.classAt(text, at)
 		i := s + class
 		if s = d.next[i]; s < 0 {
 			return nil, false
+		}
+		if len(taken) == cap(taken) {
+			taken = slices.Grow(taken, min(max(len(taken), 1024), len(text)-at))
 		}
 		taken = append(taken, i)
 		at += size
@@ -522,6 +523,52 @@ type crossing struct {
 	at             mark
 }
 
+// trail is the crossings of the live paths, each after the one before it on
+// its path. Those of paths that ended are dropped when there are many, so
+// it stays in proportion to what the live paths crossed, however long the
+// text is (§9.6).
+type trail struct {
+	log []crossing
+	// full is the length at which the crossings of ended paths are dropped.
+	full int
+}
+
+// minTrail is the fewest crossings kept before any are dropped.
+const minTrail = 4096
+
+// compact drops the crossings that no live path took, once there are many: in
+// all a constant times the crossings made.
+func (t *trail) compact(live []livePath) {
+	if len(t.log) < max(t.full, minTrail) {
+		return
+	}
+	// By crossing: its new index and one, or 0 if no live path took it.
+	moved := make([]int32, len(t.log))
+	for _, p := range live {
+		for i := p.last; i >= 0 && moved[i] == 0; i = t.log[i].before {
+			moved[i] = 1
+		}
+	}
+	index := func(i int32) int32 {
+		if i < 0 {
+			return i
+		}
+		return moved[i] - 1
+	}
+	kept := t.log[:0]
+	for i, c := range t.log {
+		if moved[i] != 0 {
+			c.before = index(c.before)
+			kept = append(kept, c)
+			moved[i] = int32(len(kept))
+		}
+	}
+	for i := range live {
+		live[i].last = index(live[i].last)
+	}
+	t.log, t.full = kept, 4*len(kept)
+}
+
 // simulate is run on the rows of the automaton: with tags, one path for each
 // live state.
 func (a *automaton) simulate(text string, marks []mark) ([]mark, bool) {
@@ -530,7 +577,7 @@ func (a *automaton) simulate(text string, marks []mark) ([]mark, bool) {
 	}
 	var bufs [2][32]livePath // at most as many as the pattern is wide (§7.5)
 	live, next := append(bufs[0][:0], livePath{0, -1}), bufs[1][:0]
-	var crossings []crossing
+	var crossed trail
 	char := 0
 	for at, r := range text {
 		reads := a.reads.row(a.class(r))
@@ -540,8 +587,8 @@ func (a *automaton) simulate(text string, marks []mark) ([]mark, bool) {
 				for word &= reads[w]; word != 0; word &= word - 1 {
 					q := livePath{int32(w*64 + bits.TrailingZeros64(word)), p.last}
 					if e := a.crossed[int(p.state)*a.states+int(q.state)]; e != 0 {
-						crossings = append(crossings, crossing{p.last, e, mark{at, char}})
-						q.last = int32(len(crossings) - 1)
+						crossed.log = append(crossed.log, crossing{p.last, e, mark{at, char}})
+						q.last = int32(len(crossed.log) - 1)
 					}
 					next = append(next, q)
 				}
@@ -551,6 +598,7 @@ func (a *automaton) simulate(text string, marks []mark) ([]mark, bool) {
 			return nil, false
 		}
 		live, next = next, live
+		crossed.compact(live)
 		char++
 	}
 	for _, p := range live {
@@ -559,8 +607,8 @@ func (a *automaton) simulate(text string, marks []mark) ([]mark, bool) {
 		}
 		marks = resetMarks(marks, len(a.tags))
 		setMarks(marks, a.events[a.atEnd[p.state]], mark{len(text), char})
-		for i := p.last; i >= 0; i = crossings[i].before {
-			setMarks(marks, a.events[crossings[i].events], crossings[i].at)
+		for i := p.last; i >= 0; i = crossed.log[i].before {
+			setMarks(marks, a.events[crossed.log[i].events], crossed.log[i].at)
 		}
 		return marks, true
 	}

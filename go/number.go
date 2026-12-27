@@ -3,6 +3,7 @@ package haus
 import (
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -186,7 +187,7 @@ func scanLiteral(s string, pos int, lim *Limits) (end int, norm string, err *num
 		ed = "0"
 		expNeg = false
 	}
-	if lim != nil && (len(ed) > 9 || atoi(ed) > lim.MaxExponent) {
+	if lim != nil && exponentAbove(ed, lim.MaxExponent) {
 		return 0, "", &numError{code: CodeExponentTooLarge, pos: start,
 			msg: fmt.Sprintf("the exponent is larger than the limit of %d", lim.MaxExponent)}
 	}
@@ -210,11 +211,9 @@ func tooLong(start, n int, lim *Limits) *numError {
 		msg: fmt.Sprintf("a number literal of %d characters, more than the limit of %d", n, lim.MaxNumberLength)}
 }
 
-// atoi converts at most 9 decimal digits.
-func atoi(s string) int {
-	n := 0
-	for i := 0; i < len(s); i++ {
-		n = n*10 + int(s[i]-'0')
-	}
-	return n
+// exponentAbove reports whether the exponent of these digits is above limit,
+// as one is that doesn't fit an int.
+func exponentAbove(digits string, limit int) bool {
+	n, err := strconv.Atoi(digits)
+	return err != nil || n > limit
 }

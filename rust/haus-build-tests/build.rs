@@ -43,6 +43,8 @@
 //!
 //! nested.schema.haus has a type that nests in every way a type can:
 //! tests/deep_payload.rs reads and writes large values with it at 200 levels.
+//! levels.schema.haus has every way a value holds another one: tests/levels.rs
+//! reads JSON at the depth limit with it.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -88,6 +90,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .codec("@haus-test/forest@1#Price", "crate::CountedPrice")
         .compile_as("forest.schema.haus", "forest_coded")?;
     haus_build::Config::new().compile_as("nested.schema.haus", "nested")?;
+    // A case without a schema-based JSON form is there on purpose: no warnings.
+    haus_build::Config::new().quiet().compile_as("levels.schema.haus", "levels")?;
 
     let suite = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("../../test-suite/schema");
     println!("cargo::rerun-if-changed={}", suite.display());

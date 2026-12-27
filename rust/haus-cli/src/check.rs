@@ -111,7 +111,7 @@ enum Shown<'a> {
 }
 
 /// The note that a check stopped at the cap (spec §14, "Every error").
-fn stopped_note(name: &str) -> String {
+pub fn stopped_note(name: &str) -> String {
     format!("note: {name}: stopped after {MAX_ERRORS} errors; there may be more\n\n")
 }
 
@@ -386,10 +386,10 @@ impl Checker {
         let mut report = Report::new(target.name(), kind);
         let checked = match (kind, target) {
             (Kind::Schema, Target::File(path) | Target::Found(path)) => input::read_linked(path).map(|text| {
-                let diagnostics = self.check_schema(path, text.as_deref());
+                let (diagnostics, stopped) = self.check_schema(path, text.as_deref());
                 let schema = self.load(path);
                 report.warnings_left_out = schema.map_or(0, |s| s.warnings_left_out());
-                (None, diagnostics, false, 0)
+                (None, diagnostics, stopped, 0)
             }),
             (_, Target::File(path) | Target::Found(path)) => {
                 target.read().map(|bytes| self.check_data(adjacent_schema(path), &bytes))
@@ -405,20 +405,21 @@ impl Checker {
 
     /// A schema file, whose text is `text` (None if it is too large, which
     /// loading it says): its errors, or its warnings and its rules' examples
-    /// that don't hold (`rule-example`, rules.md §10).
-    fn check_schema(&mut self, path: &Path, text: Option<&str>) -> Vec<Diagnostic> {
+    /// that don't hold (`rule-example`, rules.md §10), and whether running
+    /// those stopped at the cap.
+    fn check_schema(&mut self, path: &Path, text: Option<&str>) -> (Vec<Diagnostic>, bool) {
         match self.load(path) {
-            Err(e) => vec![Diagnostic::schema(&e, Severity::Error, text)],
+            Err(e) => (vec![Diagnostic::schema(&e, Severity::Error, text)], false),
             // Shown in the text the schema was loaded from.
             Ok(schema) => {
                 let text = &schema.files()[0].text;
                 let warnings = schema.warnings().iter().map(|w| Diagnostic::schema(w, Severity::Warning, Some(text)));
                 let examples = schema.run_examples();
-                let examples = examples.iter().map(|e| Diagnostic::schema(e, Severity::Error, Some(text)));
-                let mut all: Vec<Diagnostic> = warnings.chain(examples).collect();
+                let failed = examples.errors.iter().map(|e| Diagnostic::schema(e, Severity::Error, Some(text)));
+                let mut all: Vec<Diagnostic> = warnings.chain(failed).collect();
                 // In the order of their places (a stable sort: warnings first at one place).
                 all.sort_by_key(|d| d.position);
-                all
+                (all, examples.stopped)
             }
         }
     }

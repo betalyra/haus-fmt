@@ -209,7 +209,7 @@ func (c *ruleChecker) sumPattern(p *pat, x *captures, inRep, optional bool) (pat
 		s.bound = s.longest
 		return s, f
 	case pCount:
-		if p.m >= 0 && p.m < p.n {
+		if p.below {
 			return patSum{}, c.invalid(p.pos, "a count's last end is below its first")
 		}
 		s, f := c.sumPattern(p.kids[0], x, true, optional)

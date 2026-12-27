@@ -289,3 +289,37 @@ fn collections_are_measured() {
         assert_eq!(Schema::parse(&src).unwrap_err().code(), Some(Code::RuleInvalid), "{bad}");
     }
 }
+
+/// §6.5: an integer has any size where a text limit above the default one lets a length be longer.
+#[test]
+fn integers_have_any_size_for_a_longer_text() {
+    let m = i64::MAX;
+    let schema = Schema::parse(&format!(
+        "type T = closed < T String >\n  by \"x\"\n  where T(s):\n    \
+         ((len(s) div 16777217) * {m}) * {m} * {m} > 0 otherwise \"wide\",\n    \
+         (len(s) * 536870911) mod 2 == 1 otherwise \"odd\"\n  \
+         bad T(\"a\")\n  ok T(\"\")"
+    ))
+    .unwrap();
+    let limits = haus::Limits { max_text_length: 1 << 25, ..haus::Limits::default() };
+    let of = |n: usize| {
+        let v = haus::parse_one_with(&format!("T(\"{}\")", "a".repeat(n)), &limits).unwrap();
+        schema.decode_with("T", &v, &limits).map(drop).map_err(|e| e.message.clone())
+    };
+    assert_eq!(of(16_777_217), Ok(()));
+    assert_eq!(of(16_777_216), Err("wide".to_owned()));
+    assert_eq!(of(16_777_218), Err("odd".to_owned()));
+}
+
+/// Examples cost nothing against the load budget: running them stops after 200 errors (§10).
+#[test]
+fn running_examples_stops_at_the_cap() {
+    let run = |bad: usize| {
+        let examples = "  bad T(1)\n".repeat(bad);
+        let text = format!("type T = closed < T Int32 >\n  by \"x\"\n  where T(n): n > 0\n  ok T(1)\n{examples}");
+        let report = Schema::parse(&text).unwrap().run_examples();
+        assert!(report.errors.iter().all(|e| e.code() == Some(Code::RuleExample)));
+        (report.errors.len(), report.stopped)
+    };
+    assert_eq!((run(1), run(200), run(201), run(5000)), ((1, false), (200, false), (200, true), (200, true)));
+}

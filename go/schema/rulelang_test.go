@@ -178,6 +178,8 @@ func TestRuleLoadErrors(t *testing.T) {
 		{`fn f() = 1
 type T = closed < T String >`, haus.CodeRuleInvalid},
 		{`type T = closed < T String > by "x" where T(s): s is "a" bad T("b") ok T("a`, haus.CodeUnterminatedString},
+		{`type T = closed < T String > by "x" where T(s): s is "a"*9999999999999999999..9999999999999999998 ok T("a") bad T("b")`, haus.CodeRuleInvalid},
+		{`type T = closed < T String > by "x" where T(s): s is "a"*9..10000000000000000000 ok T("a") bad T("b")`, haus.CodeSchemaTooLarge},
 		{`type T in = closed < T String >`, haus.CodeSchemaSyntax},
 	} {
 		_, err := schema.Parse([]byte(c.text))

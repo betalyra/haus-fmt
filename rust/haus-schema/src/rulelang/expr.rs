@@ -494,6 +494,11 @@ impl<'a> Exprs<'a> {
             },
             Expr::Call(f, args) => {
                 let kinds: Box<[Kind]> = args.iter().map(|&a| k(a)).collect();
+                // Whether the body uses the parameter or not (§6.4, §6.6).
+                if kinds.contains(&Kind::Fraction) {
+                    let reason = format!("{} takes no {}", quote(&f.text), Kind::Fraction.name());
+                    return invalid(f.pos, reason);
+                }
                 match &self.functions[slot].kinds {
                     Some((fixed, kind)) if *fixed == kinds => *kind,
                     Some((fixed, _)) => {

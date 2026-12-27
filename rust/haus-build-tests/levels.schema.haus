@@ -1,0 +1,29 @@
+// Every way a value holds another one, for the depth limit in schema-based
+// JSON (spec §16 "Limits"): tests/levels.rs.
+import std/time (Date)
+import std/uuid (Uuid)
+
+type Node = {
+  record?: Node,
+  maybe?: Maybe Node,
+  twice?: Maybe (Maybe Node),
+  array?: Array Node,
+  map?: Map Node,
+  variant?: Shape,
+  result?: Result Int32 Node,
+  any?: Any,
+  maybeAny?: Maybe Any,
+  maybeMap?: Maybe (Map Int32),
+  maybeDate?: Maybe Date,
+  date?: Date,
+  uuid?: Uuid,
+  secret?: Secret Node,
+  maybeSecret?: Maybe (Secret Node),
+}
+
+type Shape = < Fields { node?: Node } | Named Node | One (Array Node) | Two Int32 Node | Unit >
+
+// A case without a schema-based JSON form (spec §16.3), alone and in a secret.
+type Odd = < Odd { _tag: Int32 } >
+type Plain = Maybe (Result Int32 Odd)
+type Hidden = { key: Maybe (Secret (Array Odd)) }

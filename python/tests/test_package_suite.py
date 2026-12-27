@@ -35,7 +35,7 @@ import pytest
 import haus
 from haus import Array, Number, Record, Sources, String, Value, Variant
 from haus._packages import Resolver
-from haus.schema import HausSchemaFileError, PackageSource, parse_schema_file, read_sources
+from haus.schema import HausSchemaFileError, PackageSource, load_schema, parse_schema_file, read_sources
 
 CASES = Path(__file__).resolve().parents[2] / "test-suite" / "packages" / "cases.haus"
 RULES = CASES.with_name("rules.haus")
@@ -356,10 +356,20 @@ def within(seconds: float, run: Callable[[], None]) -> None:
 def compile_case(
     case: Case, tmp_path: Path, packages: list[PackageSource], folders: list[PackageSource]
 ) -> tuple[Sources, haus.Schema]:
-    """The case's sources read and compiled (`load_schema`)."""
+    """The case's sources read and compiled: in two steps, and in the one of `load_schema`, which reads less and gives
+    the same schema or an error with the same code."""
     root_dir = tmp_path / case.root_dir if case.root_dir is not None else None
-    sources = read_sources(tmp_path / case.root, packages=packages, folders=folders, root=root_dir)
-    return sources, haus.compile(sources)
+    try:
+        sources = read_sources(tmp_path / case.root, packages=packages, folders=folders, root=root_dir)
+        schema = haus.compile(sources)
+    except HausSchemaFileError as e:
+        with pytest.raises(HausSchemaFileError) as info:
+            load_schema(tmp_path / case.root, packages=packages, package_folders=folders, root=root_dir)
+        assert info.value.code == e.code, str(info.value)
+        raise
+    loaded = load_schema(tmp_path / case.root, packages=packages, package_folders=folders, root=root_dir)
+    assert {name: t.id for name, t in loaded.types.items()} == {name: t.id for name, t in schema.types.items()}
+    return sources, schema
 
 
 def check(case: Case, tmp_path: Path, packages: list[PackageSource], folders: list[PackageSource]) -> None:

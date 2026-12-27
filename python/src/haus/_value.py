@@ -127,7 +127,9 @@ class Number:
         """The value as an `int`. Raises `ValueError` unless it is written as an integer."""
         if not self.is_integer_literal():
             raise ValueError(f"not an integer literal: {quote_for_message(self.text)}")
-        return int(self.text)
+        from ._number import to_int  # it imports the values
+
+        return to_int(self.text)
 
     def to_decimal(self) -> Decimal:
         """The exact value. `Decimal` keeps the scale: `19.90` stays `19.90`."""

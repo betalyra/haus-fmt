@@ -130,7 +130,7 @@ define, uses of deprecated types, record cases with a field named `_tag` or
 Its rules, in the rule language (spec/rules.md), and those of every file,
 package and standard module it reaches are loaded as every binding loads them
 (`rule-invalid`, `rule-too-large`), and the `ok` and `bad` examples of its
-own rules are run: an example that doesn't hold is `rule-example`, at the
+own rules are run (up to 200 errors, as above): an example that doesn't hold is `rule-example`, at the
 example (rules.md §10). Data is checked with every rule: `Money(19.90,
 Bitcoin)` is `rule-rejected`, and its JSON form names the type
 (`"type":"@haus-fmt/money@1#Currency"`); std/time's strings give

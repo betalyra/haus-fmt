@@ -78,7 +78,7 @@ impl<'a> Object<'a> {
     /// `json` as a record, at `d`; `what` names the expected type in errors.
     pub fn new(json: &'a Json, d: Decoder, what: &str) -> R<Object<'a>> {
         let object = Object::any(json, d, what)?;
-        Ok(Object { d: object.d.nested()?, in_tag: d.is_in_tag(), ..object })
+        Ok(Object { d: object.d.record_level()?, in_tag: d.is_in_tag(), ..object })
     }
 
     /// `json` as an object, at `d`.
@@ -93,10 +93,15 @@ impl<'a> Object<'a> {
         }
     }
 
-    /// Where the fields or values are read: inside the record, or inside a
-    /// tag's payload.
-    pub fn inner(&self) -> R<Decoder> {
+    /// Where the fields are read: inside the record, or inside a tag's payload.
+    fn inner(&self) -> R<Decoder> {
         if self.tagged { self.d.nested() } else { Ok(self.d) }
+    }
+
+    /// Where the `n` payload values of a positional case are read (see
+    /// [`Decoder::args`]).
+    pub fn payload(&self, n: usize) -> R<Decoder> {
+        self.d.args(n)
     }
 
     /// The members other than `"_tag"`, if the object is a tag's.
@@ -180,11 +185,7 @@ impl<'a> Object<'a> {
         let args = match (self.fields().collect::<Vec<_>>().as_slice(), self.index.get("_args")) {
             ([], _) => vec![],
             (["_args"], Some(Json::Array(items))) if !items.is_empty() => {
-                // `Tag { … }`: the record is the payload's only level, as in self-describing JSON.
-                let inner = match items.as_slice() {
-                    [Json::Object(m)] if super::haus_json::is_record(m) => self.d,
-                    _ => self.d.nested()?,
-                };
+                let inner = self.d.args(items.len())?;
                 let read = |(i, x)| Value::from_json_with(x, inner).map_err(|e| e.index(i).field("_args"));
                 items.iter().enumerate().map(read).collect::<R<_>>()?
             }
@@ -232,7 +233,7 @@ pub fn arg<const N: usize, T>(i: usize, json: &Json, d: Decoder, f: impl FnOnce(
 /// object `json`, whose members other than `"_tag"` are its fields, as for
 /// `Box { w: Int32 }`.
 pub fn record_case<T>(json: &Json, d: Decoder, f: impl FnOnce(&Json, Decoder) -> R<T>) -> R<T> {
-    f(json, d.in_tag())
+    f(json, d.payload()?.in_tag())
 }
 
 /// A closed variant whose tags have no payload, at `d`: the tag as a string. A
@@ -276,7 +277,7 @@ pub fn map<T>(json: &Json, d: Decoder, f: impl Fn(&Json, Decoder) -> R<T>) -> R<
     let d = d.read_json(json)?;
     match json {
         Json::Object(members) => {
-            let inner = d.nested()?;
+            let inner = d.record_level()?;
             members.iter().map(|(k, x)| Ok((k.clone(), f(x, inner).map_err(|e| e.field(k))?))).collect()
         }
         _ => Err(other_kind("an object (Map)", json)),
@@ -285,16 +286,17 @@ pub fn map<T>(json: &Json, d: Decoder, f: impl Fn(&Json, Decoder) -> R<T>) -> R<
 
 /// `Maybe a`, at `d`: `null` or `a`, when `a`'s JSON can't be `null`
 /// (`nullable` is false); otherwise `{"_tag": "None"}` or `{"_tag": "Some",
-/// "value": …}`. `Some` is a level of the haus value either way.
+/// "value": …}`. `Some` is a level of the haus value either way, which a
+/// record in it shares (`Some { … }`).
 pub fn maybe<T>(json: &Json, d: Decoder, nullable: bool, f: impl FnOnce(&Json, Decoder) -> R<T>) -> R<Option<T>> {
     match (nullable, json) {
         (false, Json::Null) => d.read_json(json).map(|_| None),
-        (false, _) => f(json, d.nested()?).map(Some),
+        (false, _) => f(json, d.payload()?).map(Some),
         (true, _) => match variant(json, d, "Maybe")? {
             ("None", o) => o.args::<0>().map(|[]| None),
             ("Some", o) => {
                 let [x] = o.args::<1>()?;
-                arg::<1, _>(0, x, o.inner()?, f).map(Some)
+                arg::<1, _>(0, x, o.payload(1)?, f).map(Some)
             }
             (tag, _) => Err(crate::de::unknown_tag(tag, &["None", "Some"])),
         },
@@ -311,11 +313,11 @@ pub fn result<A, E>(
     match variant(json, d, "Result")? {
         ("Ok", o) => {
             let [x] = o.args::<1>()?;
-            arg::<1, _>(0, x, o.inner()?, ok).map(Ok)
+            arg::<1, _>(0, x, o.payload(1)?, ok).map(Ok)
         }
         ("Err", o) => {
             let [x] = o.args::<1>()?;
-            arg::<1, _>(0, x, o.inner()?, err).map(Err)
+            arg::<1, _>(0, x, o.payload(1)?, err).map(Err)
         }
         (tag, _) => Err(crate::de::unknown_tag(tag, &["Ok", "Err"])),
     }
@@ -457,7 +459,7 @@ impl FromJson for Value {
     seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
         d.read_whole_json(json)?;
-        super::haus_json::from_value_at(json, d.limits(), d.depth())
+        super::haus_json::from_value_at(json, d)
     }
 }
 
@@ -629,6 +631,8 @@ macro_rules! times {
                 d.read_json(json)?;
                 match json {
                     Json::String(s) => {
+                        // `Date("…")`: a payload, so a level.
+                        d.nested()?;
                         crate::time::$name::new(s.as_str()).map_err(|e| DecodeError::new(Code::InvalidTime, e))
                     }
                     _ => Err(mismatch(concat!("a string (", stringify!($name), ")"), json)),

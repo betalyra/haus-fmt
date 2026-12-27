@@ -101,6 +101,59 @@ fn a_length_beyond_the_default_limit_does_not_overflow() {
     assert_eq!(p.check(0, &v, &mut 0), Ok(()));
 }
 
+/// §6.5: the interval of `d = len(s) div 16777217` is `0..0`, so any product of it loads.
+#[test]
+fn a_product_beyond_any_width_is_exact() {
+    const MOST: Operand = Operand::Int(i64::MAX);
+    let limits = crate::Limits { max_text_length: 1 << 26, ..crate::Limits::default() };
+    let s = Value::string_with("a".repeat((1 << 24) + 1), &limits).unwrap();
+    let v = Value::variant_with("T", vec![s], &limits).unwrap();
+    // `holds` of len(s), of d, and of d * (2^63 − 1) three times.
+    let check = |holds: &dyn Fn(&mut Builder, &mut Operations, [Operand; 3]) -> Operand| {
+        let p = rule(&[ArgKind::Text], |b, ops| {
+            let n = ops.add(Op::Len(A));
+            let d = ops.add(Op::Div(n, 16_777_217));
+            let product = (0..3).fold(d, |x, _| ops.add(Op::Mul(x, MOST)));
+            holds(b, ops, [n, d, product])
+        });
+        assert_eq!(p.check(0, &v, &mut 0), Ok(()));
+    };
+    let is = |ops: &mut Operations, x, n| ops.add(Op::Compare(CmpOp::Eq, x, Operand::Int(n)));
+    check(&|_, ops, [.., p]| ops.add(Op::Compare(CmpOp::Gt, p, Operand::Int(0))));
+    check(&|_, ops, [.., p]| ops.add(Op::Compare(CmpOp::Gt, p, MOST)));
+    check(&|_, ops, [.., p]| {
+        let below = ops.add(Op::Neg(p));
+        ops.add(Op::InRange(Operand::Int(i64::MIN), below, p))
+    });
+    check(&|_, ops, [.., p]| {
+        let rest = ops.add(Op::Mod(p, i64::MAX));
+        is(ops, rest, 0)
+    });
+    check(&|_, ops, [.., p]| {
+        let less = ops.add(Op::Sub(p, Operand::Int(1)));
+        let one = ops.add(Op::Sub(p, less));
+        is(ops, one, 1)
+    });
+    // Back within 64 bits: the quotients of the product by the same factors.
+    check(&|_, ops, [_, d, p]| {
+        let back = (0..3).fold(p, |x, _| ops.add(Op::Div(x, i64::MAX)));
+        ops.add(Op::Compare(CmpOp::Eq, back, d))
+    });
+    check(&|b, ops, [.., p]| {
+        let set = b.set(&[Operand::Int(0), MOST]).unwrap();
+        let (one, found) = (ops.add(Op::Compare(CmpOp::Ne, p, MOST)), ops.add(Op::InSet(p, set)));
+        let chosen = ops.add(Op::If(found, Operand::Int(0), p));
+        let (same, not) = (ops.add(Op::Compare(CmpOp::Eq, chosen, p)), ops.add(Op::Not(found)));
+        let both = ops.add(Op::And(same, not));
+        ops.add(Op::And(one, both))
+    });
+    check(&|_, ops, [n, ..]| {
+        let product = ops.add(Op::Mul(n, Operand::Int(536_870_911)));
+        let odd = ops.add(Op::Mod(product, 2));
+        is(ops, odd, 1)
+    });
+}
+
 /// §7.2: `f11(len(s)) == 1` with `f1(x) = x` and `fi(x) = f(i−1)(x) + f(i−1)(x)` is 12 operations.
 #[test]
 fn equal_operations_are_one() {

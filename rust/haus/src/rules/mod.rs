@@ -81,6 +81,7 @@ mod literals;
 mod skip;
 #[cfg(test)]
 mod tests;
+mod wide;
 mod wire;
 
 pub use automaton::{Alphabet, Automaton, Class, Follow, Sequences, Tag};

@@ -15,7 +15,9 @@ use crate::output::{self, Status, count};
 use haus::ErrorCode;
 use haus::json::Json;
 use haus_schema::packages::{MANIFEST, SCHEMA};
-use haus_schema::{Explicit, Locator, MAX_FILE, Manifest, Opened, Options, Schema, syntax};
+use haus_schema::{
+    Explicit, Locator, MAX_FILE, Manifest, Opened, Options, Schema, quote, quote_module, shown_version, syntax,
+};
 use ignore::Match;
 use ignore::gitignore::GitignoreBuilder;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -28,6 +30,8 @@ use toml::de::{DeTable, DeValue};
 /// The most package directories followed through path dependencies, to
 /// find the packages a schema imports.
 const MAX_PACKAGES: usize = 256;
+/// The most dependencies that a message lists.
+const MAX_LISTED: usize = 20;
 /// The crates of haus itself: dependencies that are no schema packages.
 const HAUS_CRATES: [&str; 3] = ["haus-fmt", "haus-fmt-schema", "haus-fmt-build"];
 /// npm's fields of dependencies that count for a package's `schema.haus` (spec §13.3).
@@ -43,6 +47,8 @@ struct Report {
     /// Why the directory couldn't be read.
     error: Option<String>,
     diagnostics: Vec<Diagnostic>,
+    /// Running the examples of its rules stopped at the cap.
+    stopped: bool,
 }
 
 impl Report {
@@ -62,6 +68,7 @@ impl Report {
         m.add("ok", b(self.ok()));
         m.opt("error", self.error.as_deref().map(s));
         m.add("diagnostics", Json::Array(self.diagnostics.iter().map(Diagnostic::to_json).collect()));
+        m.opt("stopped", self.stopped.then(|| b(true)));
         m.into()
     }
 }
@@ -107,6 +114,9 @@ fn text(reports: &[Report], renderer: &annotate_snippets::Renderer) -> String {
         }
         for d in &r.diagnostics {
             out += &format!("{}\n\n", d.render_alone(renderer));
+        }
+        if r.stopped {
+            out += &check::stopped_note(&output::escaped(&r.path));
         }
     }
     let total = |severity| reports.iter().map(|r| r.count(severity)).sum::<usize>();
@@ -186,17 +196,19 @@ struct Declared {
 struct Package<'a> {
     dir: &'a Path,
     out: Vec<Diagnostic>,
+    stopped: bool,
 }
 
 impl Package<'_> {
     fn check(dir: &Path, given: &Explicit) -> Report {
-        let mut report = Report { path: output::name(dir), manifest: None, error: None, diagnostics: vec![] };
+        let mut report =
+            Report { path: output::name(dir), manifest: None, error: None, diagnostics: vec![], stopped: false };
         match fs::metadata(dir) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => return Report { error: Some("not a directory".into()), ..report },
             Err(e) => return Report { error: Some(e.to_string()), ..report },
         }
-        let mut p = Package { dir, out: vec![] };
+        let mut p = Package { dir, out: vec![], stopped: false };
         if dir.join(MANIFEST).symlink_metadata().is_err() {
             // Not a package: nothing else to check.
             let message = format!("{} is not a schema package: it has no {MANIFEST}", output::shown(dir));
@@ -219,6 +231,7 @@ impl Package<'_> {
         }
         report.manifest = manifest;
         report.diagnostics = p.out;
+        report.stopped = p.stopped;
         report
     }
 
@@ -300,9 +313,11 @@ impl Package<'_> {
                 for w in schema.warnings() {
                     self.report(Diagnostic::schema(w, Severity::Warning, Some(&text)), SCHEMA, None);
                 }
-                for e in schema.run_examples() {
-                    self.report(Diagnostic::schema(&e, Severity::Error, Some(&text)), SCHEMA, None);
+                let examples = schema.run_examples();
+                for e in &examples.errors {
+                    self.report(Diagnostic::schema(e, Severity::Error, Some(&text)), SCHEMA, None);
                 }
+                self.stopped = examples.stopped;
                 (Some(schema), text)
             }
             // The manifest's field rules, reported at the manifest.
@@ -338,7 +353,7 @@ impl Package<'_> {
                         Err(e) => {
                             let message = format!(
                                 "the dependency {} ({}) is not a valid schema package: {}",
-                                dep.name,
+                                quote(&dep.name),
                                 output::shown(dir),
                                 e.reason()
                             );
@@ -358,9 +373,11 @@ impl Package<'_> {
                         file,
                         at,
                         format!(
-                            "the dependency on {name} renames the crate {krate} to {}: generated code names a schema \
+                            "the dependency on {} renames the crate {} to {}: generated code names a schema \
                              package's crate by its library name",
-                            dep.name
+                            quote_module(name),
+                            quote(krate),
+                            quote(&dep.name)
                         ),
                         "Depend on the crate under its own name: remove package = … and use its name as the key.",
                     );
@@ -368,6 +385,7 @@ impl Package<'_> {
             }
             for import in imports {
                 let found: Vec<&Dep> = names.iter().filter(|(name, _)| name == import).map(|(_, dep)| *dep).collect();
+                let import = quote_module(import);
                 match (d.wrapper, found.as_slice()) {
                     (Wrapper::Npm, []) => self.report(
                         Diagnostic::new(
@@ -408,13 +426,14 @@ impl Package<'_> {
                          reports a conflict when installing (spec §13.3).",
                     ),
                     (_, []) => {
-                        let unknown: Vec<&str> = d
-                            .deps
-                            .iter()
-                            .filter(|dep| dep.dir.is_none() && !dep.haus)
-                            .map(|dep| dep.name.as_str())
-                            .collect();
-                        match unknown.is_empty() {
+                        let mut unknown =
+                            d.deps.iter().filter(|dep| dep.dir.is_none() && !dep.haus).map(|dep| quote(&dep.name));
+                        let mut listed: Vec<String> = unknown.by_ref().take(MAX_LISTED).collect();
+                        let more = unknown.count();
+                        if more > 0 {
+                            listed.push(format!("{more} more"));
+                        }
+                        match listed.is_empty() {
                             true => self.report(
                                 Diagnostic::new(
                                     Severity::Error,
@@ -435,7 +454,7 @@ impl Package<'_> {
                                 format!(
                                     "schema.haus imports {import}: {file} has no path dependency with that name, and \
                                      which package its other dependencies are ({}) can't be told from the files here",
-                                    unknown.join(", ")
+                                    listed.join(", ")
                                 ),
                                 "Check that one of them is the package, or build the package once, which checks it.",
                             ),
@@ -484,7 +503,8 @@ impl Package<'_> {
     ) {
         let file = wrapper.file();
         if let Some(m) = manifest.filter(|m| m.version != version) {
-            let message = format!("package.haus says version {}, {file} {version}", m.version);
+            let (says, theirs) = (quote(&m.version), shown_version(version));
+            let message = format!("package.haus says version {says}, {file} {theirs}");
             self.report(Diagnostic::new(Severity::Error, ErrorCode::PackageVersion, message), file, at);
         }
     }
@@ -520,7 +540,7 @@ impl Package<'_> {
                     ErrorCode::PackageWrapper,
                     file,
                     at,
-                    format!("package.json is not valid JSON: {}", e.reason),
+                    format!("package.json is not valid JSON: {}", quote_module(&e.reason)),
                     "Fix package.json.",
                 );
                 return None;
@@ -532,7 +552,7 @@ impl Package<'_> {
                 ErrorCode::PackageName,
                 file,
                 at("name"),
-                format!("package.json names the package {name}, its package.haus {}", m.name),
+                format!("package.json names the package {}, its package.haus {}", quote(name), quote_module(&m.name)),
                 "On npm, a schema package is published under its manifest's name: make them the same.",
             ),
             (Some(Json::String(_)), _) => {}
@@ -649,7 +669,7 @@ impl Package<'_> {
                     ErrorCode::PackageWrapper,
                     file,
                     at,
-                    format!("Cargo.toml is not valid TOML: {}", e.message()),
+                    format!("Cargo.toml is not valid TOML: {}", quote_module(e.message())),
                     "Fix Cargo.toml.",
                 );
                 return None;
@@ -689,6 +709,7 @@ impl Package<'_> {
         let lib = get(&root, &["lib", "name"])
             .and_then(|v| v.get_ref().as_str().map(str::to_owned))
             .unwrap_or_else(|| name.replace('-', "_"));
+        let shown = quote(&lib);
         match get(package.get_ref(), &["links"]) {
             Some(links) if links.get_ref().as_str() == Some(&lib) => {}
             Some(links) => self.error(
@@ -696,18 +717,18 @@ impl Package<'_> {
                 file,
                 at(links),
                 format!(
-                    "links is {}, but the library is {lib}: crates that use the package's types name its crate by \
+                    "links is {}, but the library is {shown}: crates that use the package's types name its crate by \
                      its links",
-                    links.get_ref().as_str().map_or_else(|| "not a string".to_owned(), |l| format!("\"{l}\""))
+                    links.get_ref().as_str().map_or_else(|| "not a string".to_owned(), |l| format!("\"{}\"", quote(l)))
                 ),
-                &format!("Set links = \"{lib}\", the library's name."),
+                &format!("Set links = \"{shown}\", the library's name."),
             ),
             None => self.error(
                 ErrorCode::PackageCrate,
                 file,
                 at(package),
                 "Cargo.toml has no links: crates that depend on the package find its schema through it".into(),
-                &format!("Add links = \"{lib}\" (the library's name) to [package]."),
+                &format!("Add links = \"{shown}\" (the library's name) to [package]."),
             ),
         }
         let patterns = |key| -> Option<Vec<String>> {
@@ -752,7 +773,7 @@ impl Package<'_> {
                     ErrorCode::PackageWrapper,
                     file,
                     at,
-                    format!("pyproject.toml is not valid TOML: {}", e.message()),
+                    format!("pyproject.toml is not valid TOML: {}", quote_module(e.message())),
                     "Fix it.",
                 );
                 return None;
@@ -801,7 +822,7 @@ impl Package<'_> {
                 get(&root, &["build-system"]).and_then(at),
                 format!(
                     "which files the wheel ships can't be told from the files with the build backend {}",
-                    other.unwrap_or("of setuptools (none given)")
+                    other.map_or_else(|| "of setuptools (none given)".to_owned(), quote)
                 ),
                 "Check that the wheel ships package.haus and schema.haus, or use hatchling, whose configuration is \
                  checked.",
