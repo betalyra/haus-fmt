@@ -325,7 +325,7 @@ theorem kinded_inl {D : FileSt} (hD : FileOk D) (S : Sem D call str) : ∀ (nf :
     obtain ⟨hf, F, hF, hsz⟩ := hw
     obtain ⟨F', hF', hkF⟩ := h3 f as hn
     rw [hF] at hF'; cases hF'
-    simp only [nodeKind, Except.ok.injEq, Prod.mk.injEq] at h1
+    have h1 := given_ok h1
     obtain ⟨g1, ks', g2, g3⟩ := hD.kinded f F _ c hF hkF
     have hbF := hD.wf f F hF
     have hargs : SlotsAre κ may (kindSlots (as.map (ks[·]!))) ((as.toList.map (X[·]!)).getD · default) F.arity := by
@@ -339,7 +339,7 @@ theorem kinded_inl {D : FileSt} (hD : FileOk D) (S : Sem D call str) : ∀ (nf :
       exact ⟨g4, fun h => (by cases h), fun _ => g5⟩
     have hr := ihf f hf hbF g2 hargs (F.body.size - 1) (by have := hbF.tree.pos; omega)
     simp only [nodeInl, S.call f F hF, callInl_kind, callInl_WK, rootInl]
-    refine ⟨by rw [hr.1, g3]; exact h1.1, fun _ => ⟨fun a ha => ?_, hr.2 hbF.tree.last⟩⟩
+    refine ⟨by rw [hr.1, g3]; exact h1.2.1, fun _ => ⟨fun a ha => ?_, hr.2 hbF.tree.last⟩⟩
     obtain ⟨b, hb', rfl⟩ := List.mem_map.mp ha
     exact (kid b (by simpa [RNode.kids] using hb')).2
 
@@ -352,8 +352,8 @@ theorem frees {slots : Array Slot} {body : Array RNode} {ks : Array Kind} {c : K
       ∃ a lo hi, n = .range a lo hi ∧ (j = lo ∨ j = hi) ∧ ks[a]! = .cmp t := by
   have nil : fs = [] → False := by rintro rfl; cases hj
   cases n with
-  | num _ | str _ | name _ | paren _ | call _ _ => simp only [nodeKind] at h; cases h; exact (nil rfl).elim
-  | slot _ | has _ | dflt _ _ _ | len _ | neg _ | not _ | bin _ _ _ | and _ _ | or _ _ | set _ _ _ =>
+  | num _ | str _ | name _ | paren _ => simp only [nodeKind] at h; cases h; exact (nil rfl).elim
+  | slot _ | has _ | dflt _ _ _ | len _ | neg _ | not _ | bin _ _ _ | and _ _ | or _ _ | set _ _ _ | call _ _ =>
     exact (nil (given_ok h).2.2.symm).elim
   | ite x a b =>
     simp only [nodeKind] at h

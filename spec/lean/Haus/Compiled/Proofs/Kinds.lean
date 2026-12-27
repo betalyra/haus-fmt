@@ -88,8 +88,17 @@ theorem BodyWF.of_reads {sc : Scope} {D : FileSt} {e : Exp} {body : Array RNode}
 /-- A node's kind rests on its parts only. -/
 theorem nodeKind_congr {slots : Array Slot} {body : Array RNode} {ks ks' : Array Kind} {call : Kind} {n : RNode}
     (h : ∀ a ∈ n.kids, ks'[a]! = ks[a]!) : nodeKind slots body ks' call n = nodeKind slots body ks call n := by
-  cases n <;> simp only [RNode.kids, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at h <;>
-    simp only [nodeKind, h]
+  cases n with
+  | call f as =>
+    have same : (as.all fun a => ks'[a]! != .frac) = as.all fun a => ks[a]! != .frac := by
+      rw [← Array.all_toList, ← Array.all_toList]
+      apply Bool.eq_iff_iff.mpr
+      simp only [List.all_eq_true]
+      exact ⟨fun H a ha => by rw [← h a ha]; exact H a ha, fun H a ha => by rw [h a ha]; exact H a ha⟩
+    simp only [nodeKind, same]
+  | _ =>
+    simp only [RNode.kids, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at h <;>
+      simp only [nodeKind, h]
 
 /-- The literals a node frees are parts of it. -/
 theorem nodeKind_free {slots : Array Slot} {body : Array RNode} {ks : Array Kind} {call : Kind} {n : RNode} {k : Kind} {fs : List Nat}
@@ -102,8 +111,8 @@ theorem nodeKind_free {slots : Array Slot} {body : Array RNode} {ks : Array Kind
     · cases h; rfl
   have nil : fs = [] → ∀ j ∈ fs, j ∈ n.kids := by rintro rfl j hj; cases hj
   cases n with
-  | num _ | str _ | name _ | paren _ | call _ _ => simp only [nodeKind] at h; cases h; exact nil rfl
-  | slot _ | has _ | dflt _ _ _ | len _ | neg _ | not _ | bin _ _ _ | and _ _ | or _ _ | set _ _ _ => exact nil (given h)
+  | num _ | str _ | name _ | paren _ => simp only [nodeKind] at h; cases h; exact nil rfl
+  | slot _ | has _ | dflt _ _ _ | len _ | neg _ | not _ | bin _ _ _ | and _ _ | or _ _ | set _ _ _ | call _ _ => exact nil (given h)
   | ite c a b =>
     simp only [nodeKind] at h
     split at h
