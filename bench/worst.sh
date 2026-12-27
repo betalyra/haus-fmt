@@ -26,10 +26,12 @@ step() { printf '\n== %s (%s)\n' "$*" "$(date -u +%H:%M:%S)"; }
 
 step "install"
 pnpm --dir typescript install --frozen-lockfile
+# The TypeScript runner's package, which also writes the results (to-haus.ts).
+pnpm --dir typescript --filter ./packages/haus build
 # Only the rule runners, which decode whole values: not every part of fuzz/build.sh.
 build() {
   case $1 in
-    typescript) pnpm --dir typescript --filter ./packages/haus build ;;
+    typescript) ;; # built above
     rust) cargo build -q --release --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner ;;
     go) mkdir -p fuzz/.build && go -C go build -o ../fuzz/.build/go-rule-runner ./internal/cmd/haus-rule-runner ;;
     zig) cd zig && zig build rule-runner -Doptimize=ReleaseSafe -Dcpu=baseline ;;
@@ -72,6 +74,7 @@ done
 [ -n "$built" ] || { echo "bench/worst.sh: no runner could be built" >&2; exit 1; }
 
 step "run"
+json=$(mktemp -d)/worst.json
 free=$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || true)
 # At most three quarters of the memory that is free, for each run.
 rss=$(( ${free:-2700} * 3 / 4 ))
@@ -79,6 +82,7 @@ export HAUS_JVM_OPTIMIZE=1
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xmx$(( rss * 3 / 4 ))m"
 printf 'commit %s\nmachine %s\nnode %s, %s, %s\n\n' "$commit" "$machine" "$(node --version)" "$(rustc --version 2>/dev/null)" "$(go version 2>/dev/null)" > "$dest/results.txt"
 [ -z "$failed" ] || printf 'not measured, the build failed (the log says why):%s\n\n' "$failed" | tee -a "$dest/results.txt"
-node fuzz/src/worst.ts --runners "$built" --rss "$rss" --out "$dest/worst.json" ${BENCH_QUICK:+--quick} | tee -a "$dest/results.txt" \
+node fuzz/src/worst.ts --runners "$built" --rss "$rss" --out "$json" ${BENCH_QUICK:+--quick} | tee -a "$dest/results.txt" \
   || echo "a runner failed: the numbers of the others are in $dest"
+if [ -f "$json" ]; then node bench/to-haus.ts worst "$json" "$dest/worst.haus" || cp "$json" "$dest/"; fi
 step "done: $dest"

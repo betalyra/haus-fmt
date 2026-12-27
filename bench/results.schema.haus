@@ -1,0 +1,152 @@
+// The benchmark results kept in bench/results/, by file:
+//
+//   <run>/run.haus               Run     a speed run (bench/run.sh)
+//   <run>/round-<n>/speed.haus   Round   what one of its rounds measured
+//   size-<run>/size.haus         Sizes   bytes, compression and tokens (bench/size.sh)
+//   worst-<run>/worst.haus       Worst   the dearest inputs (bench/worst.sh)
+//
+// The programs that measure write JSON; bench/to-haus.ts makes these files of it.
+// After a change here, `node bench/to-haus.ts types` writes results.types.ts again.
+
+import std/time (Instant)
+
+// ── a speed run ──────────────────────────────────────────────
+
+type Run = closed {
+  commit: String,                 // "unknown" outside a git checkout
+  started: Instant,
+  finished: Instant,
+  machine: String,                // "hetzner ccx23 fsn1"
+  sources: Array String,          // in the order of the tables
+  rounds: UInt32,
+  quick: Bool,                    // short runs, to check the scripts
+  cpu?: String,                   // what lscpu prints (macOS: the processor's name)
+  cpus?: String,
+  memory?: String,                // the MemTotal line of /proc/meminfo (macOS: bytes)
+  kernel?: String,
+  toolchains: Map String,         // each as it prints its version; one that isn't installed is left out
+  failed?: Map String,            // languages that couldn't be measured, and why
+}
+
+type Round = closed { sources: Map SourceSpeed }
+
+type SourceSpeed = closed {
+  documents: Array String,        // ids of the documents every language read, in order
+  languages: Map Speed,           // by the names of BENCH_LANGS: "rust", "typescript"
+}
+
+// One language on one source.
+type Speed = closed {
+  harness: String,                // "criterion 0.8.2"
+  machine: Machine,
+  options: closed { time_ms: UInt32, warmup_ms: UInt32, quick: Bool },
+  jsonNotStable: UInt32,          // documents that the JSON library doesn't give back as they were
+  typedBaselines?: TypedBaselines,
+  rows: Array Row,
+  checksum: UInt64,               // of what the tasks read and wrote, so that no work is optimized away
+}
+
+type Machine = closed {
+  cpu: String,
+  cores: UInt32,
+  memory_gb: UInt32,              // 0: not known
+  os: String,
+  runtime: String,                // "rustc 1.99.0 (…)"
+  gc: Bool,                       // garbage is collected before each task
+}
+
+// One task: what it does, and the time of one iteration.
+type Row = closed {
+  group: closed < Parse | Typed | Write >,   // Typed: parse with a schema
+  input: closed < Corpus | PerDoc >,         // all documents as one text, or each on its own
+  format: closed < Json | Haus >,
+  impl: String,                   // the library and its function
+  bytes: UInt32,                  // read or written by an iteration
+  docs: UInt32,
+  hz: Float64,                    // iterations per second
+  mean_ms: Float64,
+  p75_ms: Float64,
+  p99_ms: Float64,
+  samples: UInt32,
+  mb_s: Float64,
+  us_per_doc: Float64,
+  allocs?: Float64,               // per iteration, where the harness counts them
+  alloc_bytes?: Float64,
+}
+
+// The checks of the JSON libraries that the typed tasks are compared with.
+type TypedBaselines = closed {
+  versions: Map String,           // by library
+  mutated?: Map UInt32,           // broken documents made, by kind of mutation
+  rejected: Map UInt32,           // those that every library rejected
+  typedWriteOtherText: UInt32,    // documents that a typed haus write gives other text for
+  jsonWriterOtherText: UInt32,    // the same for the typed JSON writer
+  jsonWriterKeyedAsAny?: Array String,
+  roundTrip?: Map RoundTrip,      // by library
+}
+
+// Documents that a library's typed round trip changes, by what changes.
+type RoundTrip = closed { numbersRounded: UInt32, timesRespelled: UInt32, nullsDropped: UInt32, otherText: UInt32 }
+
+// ── a size run ───────────────────────────────────────────────
+
+// A form is a way to write a document: "json_min", "haus_pretty".
+type Sizes = closed {
+  commit: String,
+  started: Instant,
+  finished: Instant,
+  node: String,
+  sources: Map SourceSize,
+}
+
+type SourceSize = closed {
+  runtime: String,                // its compressors decide the exact sizes
+  codecs: Array String,           // "brotli 11": codec and level
+  bytes: Map FormBytes,           // by form
+  tokenizers: Array Tokenizer,
+  streamTokens: Map (Map UInt32), // by tokenizer and form: all documents as one stream
+  forms: Array String,            // the columns of each document's tokens
+  documents: Array DocumentTokens,
+}
+
+type FormBytes = closed {
+  bytes: UInt32,                  // of all documents, without the line breaks of a stream
+  streamBytes: UInt32,
+  perDoc: Map UInt32,             // by codec: each document compressed on its own, the sum
+  stream: Map UInt32,             // by codec: all documents compressed as one stream
+}
+
+type Tokenizer = closed {
+  name: String,
+  family: String,
+  repo: String,                   // on the Hugging Face Hub
+  revision: String,
+  vocab: UInt32,
+  seconds: Float64,               // that counting took
+}
+
+type DocumentTokens = closed {
+  id: String,
+  tokens: Map (Array UInt32),     // by tokenizer: a count for each of `forms`
+}
+
+// ── the dearest inputs ───────────────────────────────────────
+
+type Worst = closed {
+  limits: closed { limitMs: UInt32, rssMb: UInt32, enough: UInt32 },   // enough: ms after which a text grows no more
+  cells: Array Cell,
+}
+
+type Cell = closed {
+  name: String,
+  about: String,                  // what the input is
+  runs: Map CellRun,              // by language
+}
+
+type CellRun = closed {
+  size: UInt32,                   // characters of the text, or points of load cost
+  ms: Float64,
+  mb: Float64,
+  steps: UInt64,                  // of the spec's cost model, or points of load cost
+  note?: String,                  // why it stopped before the limit
+}
