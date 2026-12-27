@@ -188,7 +188,8 @@ inside a `Redacted` name the secret's place, never a path into it.
 The error channel holds `HausParseError` (text that isn't haus or JSON, with
 `line` and `column`; invalid UTF-8 in a byte stream is `invalid-utf8`, without
 them), `HausSchemaError` (a value that doesn't fit the schema,
-or can't be encoded) and `HausLimitsError`; reading and compiling a schema
+or can't be encoded; with the `line` and `column` of the value from
+`Haus.decode` and `Haus.fromJson`, which have the text) and `HausLimitsError`; reading and compiling a schema
 fail with `HausCompileError` (with `line` and `column` for a schema file's
 error) and, for a mistake in the program's configuration, `HausConfigError`
 (without a code). Each but the last has a `code` (spec §17), the
@@ -201,7 +202,7 @@ const Cart = Schema.Struct({ items: Schema.Array(Schema.Struct({ qty: Schema.Big
 const error = yield* Effect.flip(Haus.decode(Cart)(`{ items: [{ qty: 1.5 }] }`))
 Haus.errorJson(error)
 // { code: "not-an-integer", message: "expected a whole number, got the number 1.5",
-//   path: "$.items[0].qty", hint: "Write the integer without a fraction or exponent.",
+//   line: 1, column: 18, path: "$.items[0].qty", hint: "Write the integer without a fraction or exponent.",
 //   docs: "https://haus-fmt.org/docs/errors#not-an-integer" }
 ```
 
@@ -221,6 +222,7 @@ of Effect's own decoder, also in schemas you write by hand:
 | a codec rejecting a value its type's schema and rule accept (`DateTime` for a zone `Intl` doesn't know): a `HausCodecRejected` with `type` and your error as `cause` | `codec-rejected` |
 | any other check or transformation that fails | `type-mismatch` |
 | encoding a value the schema can't write | `cannot-encode` |
+| encoding a field that a closed record of a schema file doesn't list (a property that is `undefined` counts as missing; an open record leaves it out) | `unknown-field` |
 | more than one value where one is expected | `not-one-value` |
 
 `path` is where the error is in the decoded value (`["items", 0, "qty"]`, as
@@ -228,7 +230,8 @@ in Effect's messages); `place` is where it is in the haus value, as the core
 writes it (`$.items[0].qty`; a variant's argument as `[i]`, the text of
 `Date("…")` as `$.on[0]`), and the JSON form's `path`. A `HausLimitsError` is
 `unsupported-depth`. Stream errors keep their `index`, and their `place`
-starts with it (`$[3].price`).
+starts with it (`$[3].price`); they have no `line` and `column`, since a
+stream's text is not kept.
 
 Encoding, `path` is where the error is in the value you gave the encoder,
 wherever it is found (by Effect's encoder, by the conversion to haus after it,

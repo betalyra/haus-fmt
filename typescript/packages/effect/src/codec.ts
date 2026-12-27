@@ -15,8 +15,9 @@
  * rejected, and the haus text never changes. Codecs find their type by its
  * id (`@haus-fmt/money@1#Money`), the same in every language.
  */
-import { causeMessage } from "@haus-fmt/haus/internal"
+import { causeMessage, MAX_SUPPORTED_DEPTH } from "@haus-fmt/haus/internal"
 import { Effect, Result, Schema, SchemaIssue, SchemaTransformation } from "effect"
+import { checkEncodable, ConversionError } from "./convert.js"
 import { CAUSE, CODE, CODEC_TYPE, type HausCodecRejected } from "./errors.js"
 
 // ── type-level plumbing ──────────────────────────────────────
@@ -125,6 +126,32 @@ const fromPair = (id: string, pair: CodecPair<unknown, unknown, unknown>) => (ba
         encode: (b: unknown) => {
           const r = pair.encode(b)
           return Result.isSuccess(r) ? Effect.succeed(r.success) : Effect.fail(new SchemaIssue.InvalidValue({ message: causeMessage(r.failure) }))
+        },
+      }),
+    ),
+  )
+
+/**
+ * The base schema of a type that holds a closed record, for a codec: what
+ * the codec's `encode` gives is checked for fields the record doesn't list
+ * (spec §15), which Effect's encoder of the base would drop. The program's
+ * own values are checked before Effect encodes them (`checkEncodable`).
+ */
+export const listedOnly = (base: Schema.Top): Schema.Top =>
+  (base as Schema.Codec<unknown>).pipe(
+    Schema.decodeTo(
+      host,
+      SchemaTransformation.transformEffect({
+        decode: (a: unknown) => Effect.succeed(a),
+        encode: (a: unknown) => {
+          try {
+            checkEncodable(a, base.ast, { maxDepth: MAX_SUPPORTED_DEPTH, maxTextLength: Infinity }, true)
+            return Effect.succeed(a)
+          } catch (e) {
+            if (!(e instanceof ConversionError)) throw e
+            const issue = new SchemaIssue.InvalidValue({ message: e.message, [CODE]: e.code })
+            return Effect.fail(e.path.length === 0 ? issue : new SchemaIssue.Pointer(e.path, issue))
+          }
         },
       }),
     ),

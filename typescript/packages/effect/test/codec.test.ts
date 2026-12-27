@@ -212,8 +212,9 @@ describe("a codec as a typed pair: its error, typed, in the error channel (D15)"
     expect(e).toMatchObject({ _tag: "HausCodecRejected", code: "codec-rejected", type: "@haus-fmt/money@1#Currency", place: "$.total[1]" })
     expect(e.cause).toBeInstanceOf(UnsupportedCurrency)
     expect(e.cause.currency).toBe("CHF")
+    expect([e.line, e.column]).toEqual([1, text.indexOf("EUR") + 1])
     // The JSON form has the type and no cause (spec §17).
-    expect(Haus.errorJson(e)).toEqual({ code: "codec-rejected", message: e.message, path: "$.total[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
+    expect(Haus.errorJson(e)).toEqual({ code: "codec-rejected", message: e.message, line: e.line, column: e.column, path: "$.total[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
     const told = (input: string) =>
       Effect.runSync(Haus.decode(Order, shopCurrency)(input).pipe(
         Effect.as("ok"),

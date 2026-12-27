@@ -45,7 +45,12 @@ describe("the load cost of a schema (spec §14)", () => {
     expect(compileReport(parseSchemaFile(STD_UUID_SCHEMA))).toBe("argument ./schema#Uuid Uuid $[0] 2\ncost 5408 52 3744\ntype ./schema#Uuid 3 1\nuse ./schema#Uuid 0 46 36 68 1")
   })
   it("is one budget for every file of a schema", () => {
-    const two = (a: number, b: number) => codeOf(() => parseSchemaFile(`import ./b (B)\n${costing("A", a)}`, { resolver: files({ b: costing("B", b) }) }))
+    // As `costing`, in a short text: a record of 1000 fields, 2001 entries, and its spreads, 1001 each.
+    const spread = (name: string, entries: number): string => {
+      const n = Math.floor((entries - 2001) / 1001) - 1
+      return costing(`${name}P`, 2001) + Array.from({ length: n }, (_, i) => `type ${name}S${i} = { ...${name}P }\n`).join("") + costing(name, entries - 2001 - 1001 * n)
+    }
+    const two = (a: number, b: number) => codeOf(() => parseSchemaFile(`import ./b (B)\n${spread("A", a)}`, { resolver: files({ b: spread("B", b) }) }))
     expect(two(BUDGET / 2, BUDGET / 2)).toBeUndefined()
     expect(two(BUDGET / 2, BUDGET / 2 + 1)).toBe("schema-too-large")
   })

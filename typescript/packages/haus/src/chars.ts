@@ -76,6 +76,9 @@ export const highSurrogates = (s: string, from = 0): number => {
   return n
 }
 
+/** Whether `s` has more than `max` bytes in UTF-8. */
+export const overBytes = (s: string, max: number): boolean => s.length > max || (s.length * 3 > max && new TextEncoder().encode(s).length > max)
+
 /** The number of code points (characters, as the limits and widths count them): a surrogate pair counts once. */
 export const codePoints = (s: string): number => s.length - highSurrogates(s)
 

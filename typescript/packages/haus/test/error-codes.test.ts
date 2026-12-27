@@ -131,7 +131,7 @@ describe("the JSON form (spec §17)", () => {
     }
   })
 
-  it("of a decoding error: the path, and the catalogue's fix as the hint", () => {
+  it("of a decoding error in a text: the position, the path, and the catalogue's fix as the hint", () => {
     const schema = h.Record({ items: h.Array(h.Record({ price: h.Int })) })
     try {
       h.parse(schema, "{ items: [{ price: 1 }, { price: 1.5 }] }")
@@ -140,6 +140,8 @@ describe("the JSON form (spec §17)", () => {
       expect(errorJson(e)).toEqual({
         code: "not-an-integer",
         message: "expected Int, found number 1.5",
+        line: 1,
+        column: 34,
         path: "$.items[1].price",
         expected: "Int",
         found: "number 1.5",

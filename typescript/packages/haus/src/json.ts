@@ -10,7 +10,7 @@
  * and in `h.toJson` / `h.fromJson` for schemas.
  */
 import { codePoints, hex4, isBidiControl, quoteText, TAG } from "./chars.js"
-import { decodeErrorAt, decodeTooDeep, encodeTooDeep, errorCode, guardStack, HausDecodeError, HausEncodeError, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin, type Path, type Problem, type ValueDecodeError } from "./errors.js"
+import { decodeTooDeep, encodeTooDeep, errorCode, guardStack, HausDecodeError, HausEncodeError, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin, type Path, type Position, type Problem, type ValueDecodeError } from "./errors.js"
 import { toHex } from "./format.js"
 import { isNormalizedNumber, numberLimitIssue } from "./number.js"
 import { defineOwn } from "./own.js"
@@ -137,6 +137,40 @@ class Reader {
     this.space()
     if (this.pos < this.src.length) this.fail("json-syntax", `unexpected ${this.found()} after the JSON value`, this.pos, { expected: "the end of the JSON text", found: this.found() })
     return value
+  }
+
+  /**
+   * The offset of the value at `path` (a member's name, where the error is
+   * about the member itself), or of the innermost one on the way to it. One
+   * pass: what is not on the path is read and dropped.
+   */
+  offsetOf(path: Path, code: ErrorCode): number {
+    this.space()
+    for (let i = 0; ;) {
+      const at = this.pos
+      const step = path[i]
+      const open = this.src[at]
+      if (typeof step === "number" ? open !== "[" : typeof step === "string" ? open !== "{" : true) return at
+      this.open(i)
+      for (let n = 0; ; n++) {
+        if (this.src[this.pos] === "]" || this.src[this.pos] === "}") return at
+        const start = this.pos
+        const name = open === "{" ? this.string() : n
+        if (open === "{") {
+          this.space()
+          this.pos++ // the colon
+          this.space()
+        }
+        if (name === step) {
+          if (++i === path.length && (code === "unknown-field" || code === "unexpected-member")) return start
+          break
+        }
+        this.value(i + 1)
+        this.space()
+        if (this.src[this.pos] === ",") this.pos++
+        this.space()
+      }
+    }
   }
 
   private fail(code: ErrorCode, reason: string, at = this.pos, details?: ErrorDetails): never {
@@ -331,6 +365,25 @@ export const readJson = (text: string, limits: Limits, origin: Origin = START, r
 }
 
 /**
+ * Where the error `code` at `path` is in the JSON text `text`, which starts
+ * at `origin` and was read within `limits` (a haus value's): the place in the
+ * JSON that `atJsonPlace` gives, as line and column, found after a failure
+ * as `placeInText` finds one in haus text. Undefined when the text doesn't
+ * lead there.
+ */
+export const placeInJson = (text: string, path: Path, code: ErrorCode, limits: Partial<Limits> = {}, origin: Origin = START): Position | undefined => {
+  try {
+    const skipped = origin.offset === 0 && text.charCodeAt(0) === 0xfeff ? 1 : 0
+    const start = locate(text, skipped, origin)
+    const json = text.slice(skipped)
+    return locate(json, new Reader(json, jsonTextLimits(withDefaults(limits)), start, false).offsetOf(path, code), start)
+  } catch {
+    // The error is reported without a place, never replaced by one of looking for it.
+    return undefined
+  }
+}
+
+/**
  * Read one JSON text, strictly: RFC 8259 restricted to I-JSON (RFC 7493),
  * within the limits of spec §7 (`maxDepth` counts arrays and objects, at most
  * `hausJsonDepth(MAX_SUPPORTED_DEPTH)`, 2050). Numbers keep their exact text.
@@ -511,7 +564,7 @@ export class JsonPlaces {
  */
 export const atJsonPlace = <E>(e: ValueDecodeError<E>, read: (places: JsonPlaces) => Value, skip = 0): ValueDecodeError<E> => {
   const places = new JsonPlaces()
-  return decodeErrorAt(e, places.locate(read(places), e.path.slice(skip)))
+  return e.at(places.locate(read(places), e.path.slice(skip)))
 }
 
 /** A short description of a JSON value, for errors. */

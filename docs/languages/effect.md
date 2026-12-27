@@ -40,19 +40,19 @@ const program = Effect.gen(function* () {
 
 ## Errors
 
-A value that doesn't fit fails with a `HausSchemaError`. `Haus.errorJson` gives its code, its place in the haus value and a hint:
+A value that doesn't fit fails with a `HausSchemaError`. `Haus.errorJson` gives its code, its position in the text, its place in the haus value and a hint:
 
 ```ts
 const Cart = Schema.Struct({ lines: Schema.Array(Schema.Struct({ qty: Schema.BigInt })) })
 const error = yield* Effect.flip(Haus.decode(Cart)(`{ lines: [{ qty: 1.5 }] }`))
 Haus.errorJson(error)
 // { code: "not-an-integer", message: "expected a whole number, got the number 1.5",
-//   path: "$.lines[0].qty", hint: "Write the integer without a fraction or exponent.", … }
+//   line: 1, column: 18, path: "$.lines[0].qty", hint: "Write the integer without a fraction or exponent.", … }
 ```
 
 Text that isn't haus is a `HausParseError`, with a line and column. A value a rule rejects is a `HausRuleRejected`, and one your codec rejects a `HausCodecRejected` (below), so `Effect.catchTags` tells them apart.
 
-A value that can't be encoded is a `HausSchemaError` too (`cannot-encode`, or the limit it is beyond), with its `path` in the value you gave the encoder, which its message ends with:
+A value that can't be encoded is a `HausSchemaError` too (`cannot-encode`, or the limit it is beyond), with its `path` in the value you gave the encoder, which its message ends with. A field that a `closed` record of a schema file doesn't list is `unknown-field`:
 
 ```ts
 const Order = Schema.Struct({ items: Schema.Array(Schema.Struct({ price: Schema.Finite })), note: Schema.Option(Schema.Struct({ weight: Haus.Float32 })) })

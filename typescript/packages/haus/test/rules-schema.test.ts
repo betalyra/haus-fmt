@@ -111,7 +111,7 @@ describe("rules in schema files: decoding", () => {
   it("gives the error's JSON form with the type and no rule name", () => {
     const r = Schema.decode(schema, Order, order(line(undefined, "Passengers(10)")))
     expect(r._tag === "Failure" ? errorJson(r.failure) : undefined).toEqual({
-      code: "rule-rejected", message: "at most 9 passengers", path: "$.lines[0].qty", type: "./app#Passengers",
+      code: "rule-rejected", message: "at most 9 passengers", line: expect.any(Number), column: expect.any(Number), path: "$.lines[0].qty", type: "./app#Passengers",
       hint: expect.any(String), docs: "https://haus-fmt.org/docs/errors#rule-rejected",
     })
   })

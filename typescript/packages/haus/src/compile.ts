@@ -24,16 +24,17 @@
  * after it was built is a programming error, `value-changed`).
  */
 import { quoteText } from "./chars.js"
-import { decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, type ErrorCode, type HausError } from "./errors.js"
+import { HausConfigError, HausPackageError, isHausError, isValueDecodeError, placed, type ErrorCode, type HausError } from "./errors.js"
 import { wholeOptionIssue, type FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
 import { checkSchemaText, Package, rulesFieldProblem, sameTexts, shownPackage, utf8Length } from "./package.js"
 import { withDefaults } from "./parser.js"
+import { placeInText } from "./places.js"
 import { wholeItems } from "./stream.js"
 import { BUILT_IN_TYPE_IDS, type CodecWarning } from "./codec-ids.js"
 import { attempt, Result } from "./result.js"
 import * as h from "./schema.js"
-import { fromSchemaFile, type CompiledSchemaFile } from "./schema-compile.js"
+import { fromSchemaFile, schemaDeclarations, type CompiledSchemaFile, type DeclarationOptions } from "./schema-compile.js"
 import { BuildTooLargeError, MAX_BUILD_BYTES, ModuleError, parseSchemaFile, PRELUDE_ARITY, type Definition, type Instance, type ModuleResolver, type ParseSchemaOptions, type ResolvedModule, type SchemaFile, type SchemaWarning, type Type as SchemaType } from "./schema-file.js"
 import { checkEntryNames, readSources, readSourcesSync, type ReadSourcesOptions } from "./read.js"
 import type { FilesSync } from "./files.js"
@@ -587,7 +588,8 @@ const run = <A>(f: () => A): Result<A, HausError> => attempt(f, isDecodeError)
 /** The decoded value of a whole text: one value, or for a stream type every item. */
 const decodeText = (s: h.AnySchema, stream: boolean, text: string, options: DecodeOptions): unknown => {
   if (!stream) return h.parse(s, text, options)
-  return Object.freeze(wholeItems(text, withDefaults(options), (v, i) => decodeItem(s, v, options, i)))
+  return Object.freeze(wholeItems(text, withDefaults(options), (v, i) =>
+    placed(() => decodeItem(s, v, options, i), (path, code) => placeInText(text, path, code, options, undefined, true))))
 }
 
 /** Item `i` of a stream, its errors at `$[i]`. */
@@ -595,7 +597,7 @@ const decodeItem = (s: h.AnySchema, v: Value, options: DecodeOptions, i: number)
   try {
     return h.decode(s, v, options)
   } catch (e) {
-    if (isValueDecodeError(e)) throw decodeErrorAt(e, [i, ...e.path])
+    if (isValueDecodeError(e)) throw e.at([i, ...e.path])
     throw e
   }
 }
@@ -742,6 +744,23 @@ const optimize = <H, E>(schema: Schema<H, E>, type: Type): Schema<H, E> => {
 }
 
 /**
+ * A TypeScript module (the text of a `.ts` file) with the types of the
+ * schema's entry file and their handles, typed: write it next to the schema,
+ * import from it, and `Schema.decode(schema, Order)` knows its type.
+ *
+ *   writeFileSync("order.types.ts", text)
+ *   import { Order } from "./order.types.ts"          // the type and its handle
+ *
+ * The handles name the types by id (`./order#Order`), so they fit every
+ * compile of the schema from the same root. Without a file to keep in step:
+ * `@haus-fmt/import`, which makes the same module for an import of the
+ * schema file. Fails (HausConfigError) for a schema whose types would be
+ * written out in more than 64 Mi characters of names.
+ */
+const declarations = (schema: Schema<unknown, unknown>, options: DeclarationOptions = {}): Result<string, HausConfigError> =>
+  attempt(() => schemaDeclarations(schema.file, { ...options, handles: "made" }), (e): e is HausConfigError => e instanceof HausConfigError)
+
+/**
  * Compiled schemas (spec §14, §15, packages.md §7):
  *
  * - `Schema.compile(sources)`: `Result<Schema, HausError>`.
@@ -752,8 +771,9 @@ const optimize = <H, E>(schema: Schema<H, E>, type: Type): Schema<H, E> => {
  *   `Schema.fromJson`, `Schema.toJson`: `(schema, type)(input)` or
  *   `(schema, type, input)`, each a Result.
  * - `Schema.decodeStream`, `Schema.standard`, `Schema.optimize`.
+ * - `Schema.declarations(schema)`: a TypeScript module of its types and handles.
  */
-export const Schema = Object.freeze({ compile, withCodec, decode, decodeValue, encode, stringify, fromJson, toJson, decodeStream, standard, optimize, is: isSchema })
+export const Schema = Object.freeze({ compile, withCodec, decode, decodeValue, encode, stringify, fromJson, toJson, decodeStream, standard, optimize, declarations, is: isSchema })
 
 // ── for tools ────────────────────────────────────────────────
 

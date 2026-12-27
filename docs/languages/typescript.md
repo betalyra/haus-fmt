@@ -97,16 +97,40 @@ const remote: Files = {
 const fetched = await Sources.read("order.schema.haus", remote)
 ```
 
-Whatever the file access, the read is the same (spec §13.3): relative imports stay inside the build's root, each name is listed by its directory with that spelling, a file inside a package is imported by the package's name, and sizes are checked: at most 256 schema files, 16 MiB of all files together, 4096 entries in a folder of packages and 1,048,576 in the other directories it lists, where reading stops ([`too-many-files`](/docs/errors#too-many-files)). `Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you already have. The compiled schema has a handle for each type of the entry file by name (`schema.types.Root`, `schema.streams.Log`), each with its id (`schema.types.Root.id`, `./order#Root`). The entry file's name and the directories from the root to it must be names an import could spell (letters, digits, `_`, `-`, `.`): `My Schema.schema.haus` is [`import-not-found`](/docs/errors#import-not-found). A package's `schema.haus` given as the entry file is that package: its types have the package's ids (`@acme/orders@1#Order`) and it is among `schema.packages`. With [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import), a schema file is a module that exports its compiled `schema` and a handle per type, and a data file is a module, typed and checked by the schema next to it. It works with Node, tsx, Vite and `tsc` 7.1.
+Whatever the file access, the read is the same (spec §13.3): relative imports stay inside the build's root, each name is listed by its directory with that spelling, a file inside a package is imported by the package's name, and sizes are checked: at most 1 MiB for a schema (also one given as text: [`file-too-large`](/docs/errors#file-too-large)), 256 schema files, 16 MiB of all files together, 4096 entries in a folder of packages and 1,048,576 in the other directories it lists, where reading stops ([`too-many-files`](/docs/errors#too-many-files)). `Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you already have. The compiled schema has a handle for each type of the entry file by name (`schema.types.Root`, `schema.streams.Log`), each with its id (`schema.types.Root.id`, `./order#Root`). The entry file's name and the directories from the root to it must be names an import could spell (letters, digits, `_`, `-`, `.`): `My Schema.schema.haus` is [`import-not-found`](/docs/errors#import-not-found). A package's `schema.haus` given as the entry file is that package: its types have the package's ids (`@acme/orders@1#Order`) and it is among `schema.packages`. With [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import), a schema file is a module that exports its compiled `schema` and a handle per type, and a data file is a module, typed and checked by the schema next to it. It works with Node, tsx, Vite and `tsc` 7.1.
+
+Without it, a script writes the same types and handles to a file:
+
+```ts
+// scripts/order-types.ts: run it when the schema changes
+import { Result, Schema, Sources } from "@haus-fmt/haus"
+import { nodeFiles } from "@haus-fmt/haus/node"
+import { writeFileSync } from "node:fs"
+
+const schema = Result.flatMap(await Sources.read("order.schema.haus", nodeFiles), Schema.compile)
+Result.match(Result.flatMap(schema, (s) => Schema.declarations(s)), {
+  onSuccess: (text) => writeFileSync("order.types.ts", text),
+  onFailure: (e) => { throw e },
+})
+```
+
+```ts
+import { Order } from "./order.types.ts"
+Schema.decode(schema, Order)(text)          // Result<Order, HausError>, no cast
+```
+
+Use `@haus-fmt/import` where its loader fits: there is no file to keep in step with the schema. Use the script for any other build, an older TypeScript, or types you want to see in the repository.
 
 A value that doesn't fit is a `Failure` with its place and a code:
 
 ```ts
 Schema.decode(schema, Root)(text.replace("id: 7", `id: "7"`))
-// Failure: HausDecodeError: expected Int, found string "7" at $.id   (code "type-mismatch")
+// Failure: HausDecodeError: expected Int, found string "7" at $.id   (code "type-mismatch", line 1, column 7)
 ```
 
-`Schema.encode`, `Schema.stringify`, `Schema.toJson` and `Schema.fromJson` work the same way, and `Schema.standard(schema, Root)` is a [Standard Schema](https://standardschema.dev). `Decimal`, the `std/time` types and `Uuid` decode to zero-cost branded strings (distinct at compile time, exact text at runtime), each exported with strict `.make(text)` and `.is(u)` companions; what every haus type becomes: [host types](/docs/types#host-types-in-each-language).
+The error's `line` and `column` are where the value stands in the text, of a stream in the whole text. They are looked for only after a failure; a value given as a value (`Schema.decodeValue`) has none.
+
+`Schema.encode`, `Schema.stringify`, `Schema.toJson` and `Schema.fromJson` work the same way (writing a `closed` record with a field its type doesn't list is [`unknown-field`](/docs/errors#unknown-field), as decoding one is; an open record leaves it out), and `Schema.standard(schema, Root)` is a [Standard Schema](https://standardschema.dev). `Decimal`, the `std/time` types and `Uuid` decode to zero-cost branded strings (distinct at compile time, exact text at runtime), each exported with strict `.make(text)` and `.is(u)` companions; what every haus type becomes: [host types](/docs/types#host-types-in-each-language).
 
 ## Packages and rules
 

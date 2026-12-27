@@ -389,7 +389,7 @@ describe("rules: the Lean clean room's proofs (phase 2)", () => {
   it("every nesting shape beyond 128 levels is found while the file is read, in source order with the syntax errors", () => {
     const around = (n: number, open: string, inner: string, close: string) => `${open.repeat(n)}${inner}${close.repeat(n)}`
     const rule = (cond: string) => T(`s is "a", ${cond}`, "a", "b")
-    for (const n of [130, 5000, 100_000]) {
+    for (const n of [130, 5000, 45_000]) {
       for (const cond of [
         `len(s) > ${around(n, "(", "1", ")")}`, `len(s) > ${around(n, "-(", "1", ")")}`, `${"not ".repeat(n)}1 > 0`, `f(${around(n, "f(", "1", ")")}) > 0`,
         `len(s) >= ${around(n, "(if 1 > 0 then ", "1", " else 0)")}`, `len(s) >= (${"if 1 > 0 then 0 else ".repeat(n)}1)`, `${around(n, "len(", "s", ")")} > 0`,

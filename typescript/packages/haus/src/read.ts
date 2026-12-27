@@ -41,10 +41,10 @@
 import type { Folder, ReadFailure, Sources } from "./compile.js"
 import { HausPackageError, isHausError, type ErrorCode, type HausError } from "./errors.js"
 import type { FileKind, Files, FilesSync } from "./files.js"
-import { MAX_MANIFEST_BYTES, MAX_SCHEMA_BYTES, packageOf, readManifest, SEMVER, type Package } from "./package.js"
+import { MAX_MANIFEST_BYTES, packageOf, readManifest, SEMVER, type Package } from "./package.js"
 import { basename, dirname, inside, isAbsolute, join, relative, resolve } from "./paths.js"
 import { Result } from "./result.js"
-import { BuildTooLargeError, MAX_BUILD_BYTES, MAX_BUILD_ENTRIES, ModuleError, quoteText, schemaOutline } from "./schema-file.js"
+import { BuildTooLargeError, MAX_BUILD_BYTES, MAX_BUILD_ENTRIES, MAX_SCHEMA_BYTES, ModuleError, quoteText, schemaOutline } from "./schema-file.js"
 
 /** A schema package's manifest. */
 export const MANIFEST = "package.haus"

@@ -4,11 +4,12 @@
  * naming the maximum, not a stack overflow on deep input.
  */
 import { describe, expect, it } from "vitest"
+import { Files, Package, Sources, type HausError, type Result } from "../src/haus.js"
 import * as h from "../src/schema.js"
 import {
-  arr, canonical, format, fromHausJson, fromHausJsonLines, fromHausJsonValue, hash, hausJsonDepth, HausSyntaxError, importJson, importJsonLines, importJsonValue, jsonDepth,
-  JsonNumber, jsonObject, MAX_SUPPORTED_DEPTH, parse, parseAll, parseDocument, parseJson, parseJsonLines, parseStream, parseWithLocations, rec, StreamReader, stringify,
-  stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, variant, type Json, type Value,
+  arr, canonical, compileSchemaFile, format, fromHausJson, fromHausJsonLines, fromHausJsonValue, hash, hausJsonDepth, HausSyntaxError, importJson, importJsonLines, importJsonValue, jsonDepth,
+  JsonNumber, jsonObject, MAX_SUPPORTED_DEPTH, parse, parseAll, parseDocument, parseJson, parseJsonLines, parseSchemaFile, parseStream, parseWithLocations, rec, schemaOutline, StreamReader, stringify,
+  stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, variant, withoutAttributes, type Json, type Value,
 } from "../src/index.js"
 import { uncheckedArr, uncheckedRec, uncheckedVariant } from "../src/value.js"
 
@@ -225,12 +226,27 @@ describe("the text limit is the only limit of length (spec §7.2, §16)", () => 
   })
 
   it("an open line of JSON Lines is refused as soon as it is over the limit", async () => {
-    let given = 0
-    const source = (function* () {
-      for (; given < 1000; given++) yield "1".repeat(10)
-    })()
-    expect(await errorOf(() => collect(parseJsonLines(source, { limits: { maxTextLength: 25 } })))).toMatchObject({ code: "text-too-long", line: 1, column: 1 })
-    expect(given).toBeLessThan(5)
+    const max = { maxTextLength: 25 }
+    const readers: [string, (source: Iterable<string>) => AsyncIterable<unknown>][] = [
+      ["parseJsonLines", (source) => parseJsonLines(source, { limits: max })],
+      ["decodeJsonLines", (source) => h.decodeJsonLines(h.Int, source, max)],
+    ]
+    for (const [name, read] of readers) {
+      let given = 0
+      const source = (function* () {
+        for (; given < 1000; given++) yield "1".repeat(10)
+      })()
+      expect([name, await errorOf(() => collect(read(source)))]).toMatchObject([name, { code: "text-too-long", line: 1, column: 1 }])
+      expect([name, given < 5]).toEqual([name, true])
+    }
+  })
+
+  it("a line of JSON Lines over the default limit is read with a larger one", async () => {
+    const chunk = "x".repeat(2 ** 20)
+    const source = ['"', ...Array.from({ length: 17 }, () => chunk), '"\n']
+    expect(await errorOf(() => collect(h.decodeJsonLines(h.String, source)))).toMatchObject({ code: "text-too-long" })
+    const [value] = await collect(h.decodeJsonLines(h.String, source, { maxTextLength: 18 * 2 ** 20 }))
+    expect((value as string).length).toBe(17 * 2 ** 20)
   })
 
   it("strings, keys, tags and byte strings have none of their own", () => {
@@ -285,5 +301,42 @@ describe("an empty record, array or payload is a level, built in code as parsed 
     const Payloads = h.Array(h.Array(h.Variant({ C: h.Record({}) })))
     expect(() => h.encode(Payloads, [[{ _tag: "C" as const }]], two)).toThrow(expect.objectContaining({ code: "nesting-too-deep" }))
     expect(() => h.encode(Payloads, [[{ _tag: "C" as const }]], { maxDepth: 3 })).not.toThrow()
+  })
+})
+
+describe("a schema of more than 1 MiB is file-too-large (spec §13.3), in a file or given as text", () => {
+  const MiB = 1024 * 1024
+  /** A schema of `bytes` bytes: a type after a long comment, `fill` its characters. */
+  const schema = (bytes: number, fill = "x"): string => {
+    const start = "type T = Int\n// "
+    const width = new TextEncoder().encode(fill).length
+    const left = bytes - start.length
+    return start + fill.repeat(Math.floor(left / width)) + "x".repeat(left % width)
+  }
+  const manifest = `{ name: "@acme/big", version: "1.0.0" }`
+  const resolver = (text: string) => ({ resolver: { resolve: () => ({ key: "b", id: "./b", text }) } })
+  const importing = "import ./b (T)\ntype U = T"
+  const failed = (r: Result<unknown, HausError>) => {
+    if (r._tag === "Failure") throw r.failure
+  }
+  it.each<[string, (text: string) => unknown]>([
+    ["parseSchemaFile", (text) => parseSchemaFile(text)],
+    ["compileSchemaFile", (text) => compileSchemaFile(text)],
+    ["an import, from a resolver of the program", (text) => parseSchemaFile(importing, resolver(text))],
+    ["schemaOutline", (text) => schemaOutline(text)],
+    ["withoutAttributes", (text) => withoutAttributes(text)],
+    ["Sources.make", (text) => failed(Sources.make("a.schema.haus", { "a.schema.haus": text }))],
+    ["Sources.make, a file it imports", (text) => failed(Sources.make("a.schema.haus", { "a.schema.haus": importing, "b.schema.haus": text }))],
+    ["Sources.readSync", (text) => failed(Sources.readSync("a.schema.haus", Files.fromMap({ "a.schema.haus": text })))],
+    ["Package.make", (text) => failed(Package.make({ manifest, schema: text }))],
+  ])("%s: exactly 1 MiB, one byte more", async (_, load) => {
+    for (const fill of ["x", "é", "😀"]) {
+      load(schema(MiB, fill))
+      expect(await errorOf(() => load(schema(MiB + 1, fill)))).toMatchObject({ code: "file-too-large" })
+    }
+  })
+
+  it("is checked before anything is parsed", async () => {
+    expect(await errorOf(() => parseSchemaFile(`/* ${"x".repeat(MiB)}`))).toMatchObject({ code: "file-too-large", line: 1, column: 1 })
   })
 })

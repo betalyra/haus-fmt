@@ -12,17 +12,15 @@
  * packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in: nothing gives
  * them, and a copy given must be the built-in one byte for byte.
  */
-import { quoteText } from "./chars.js"
+import { overBytes, quoteText } from "./chars.js"
 import { HausPackageError, HausSyntaxError, isHausError, START, type ErrorCode, type HausError } from "./errors.js"
 import { Parser, withDefaults } from "./parser.js"
 import { attempt, type Result } from "./result.js"
-import { isPackageName } from "./schema-file.js"
+import { isPackageName, MAX_SCHEMA_BYTES } from "./schema-file.js"
 import type { Value } from "./value.js"
 
 /** The largest manifest, in bytes (spec §13.3). */
 export const MAX_MANIFEST_BYTES = 64 * 1024
-/** The largest schema file, in bytes (spec §13.3). */
-export const MAX_SCHEMA_BYTES = 1024 * 1024
 const MAX_NAME = 214
 /** The scope of the official packages (core §13.3 `name`, packages.md §3): no other package may have a name in it. */
 const RESERVED_SCOPE = "@haus-fmt/"
@@ -121,7 +119,7 @@ export const rulesFieldProblem = (p: Package): string | undefined =>
 /** A schema text as a package's (core §13.3): UTF-8, at most 1 MiB. */
 export const checkSchemaText = (text: string, shown: string): void => {
   if (!wellFormed(text)) fail("invalid-utf8", `${shown} is not UTF-8 text`)
-  if (utf8Length(text) > MAX_SCHEMA_BYTES) fail("file-too-large", `${shown} is larger than ${MAX_SCHEMA_BYTES / 1024 / 1024} MiB`)
+  if (overBytes(text, MAX_SCHEMA_BYTES)) fail("file-too-large", `${shown} is larger than ${MAX_SCHEMA_BYTES / 1024 / 1024} MiB`)
 }
 
 /** What `Package.make` takes: a package as plain data. */
