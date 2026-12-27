@@ -161,7 +161,9 @@ extension SchemaLoader {
                     }
                     for i in c.names.indices {
                         let n = c.names[i]
-                        cost.step(1 + inside[n.of].count)
+                        guard cost.step(1 + inside[n.of].count) else {
+                            throw LoadFailure(unit: u, pos: c.pos, code: .stepBudget, message: tooManySteps)
+                        }
                         let total = inside[n.of].reduce(n.own) { sum, at in
                             satAdd(sum, at.clause.steps[.init(of: at.nest, arg: n.arg)] ?? 0)
                         }

@@ -160,12 +160,12 @@ extension SchemaParser {
         return String(decoding: s[start..<i].filter { $0 != ASCII.underscore }, as: UTF8.self)
     }
 
-    /// The number of a count, at most ``satMax``.
-    mutating func count() throws(SchemaFailure) -> Int {
+    /// The digits of a count, without a leading zero.
+    mutating func count() throws(SchemaFailure) -> String {
         let start = pos
         let digits = try number()
         if hasFraction(digits) { throw syntax(start, "a count has no fraction") }
-        return saturated(digits)
+        return digits
     }
 
     /// Whether a lowercase word (or `_`) starts at `pos`.
@@ -537,10 +537,15 @@ extension SchemaParser {
         guard byte(pos) == ASCII.star else { return node }
         pos += 1
         guard isDigitAt(pos) else { return addPattern(&r, .star(node), at) }
-        let n = try count()
+        let least = try count()
+        let n = saturated(least)
         guard hasPrefix("..", at: pos) else { return addPattern(&r, .count(node, n, upper: n), at) }
         pos += 2
-        return addPattern(&r, .count(node, n, upper: isDigitAt(pos) ? try count() : nil), at)
+        guard isDigitAt(pos) else { return addPattern(&r, .count(node, n, upper: nil), at) }
+        let most = try count()
+        // Compared by their digits: a reversed count stays one when both ends are over ``satMax``.
+        let isReversed = (most.utf8.count, most) < (least.utf8.count, least)
+        return addPattern(&r, .count(node, n, upper: min(saturated(most), isReversed ? n - 1 : satMax)), at)
     }
 
     // ── expressions ─────────────────────────────────────────────

@@ -120,10 +120,14 @@ func quoteFromFile(_ text: String) -> String {
     capped(text) { c in isControlOrBidi(c.value) ? unicodeEscape(c.value) : String(c) }
 }
 
+/// The most characters of a path that a message shows (spec §9.2).
+let maxShownPath = 256
+
 /// A path for a message, with its control and bidirectional characters
-/// escaped (spec §9.2).
+/// escaped, at most ``maxShownPath`` characters, cut with an ellipsis (spec
+/// §9.2).
 func shown(_ path: String) -> String {
-    path.unicodeScalars.map { isControlOrBidi($0.value) ? unicodeEscape($0.value) : String($0) }.joined()
+    capped(path, at: maxShownPath) { isControlOrBidi($0.value) ? unicodeEscape($0.value) : String($0) }
 }
 
 /// A control, bidirectional or line-separator character, and the marks

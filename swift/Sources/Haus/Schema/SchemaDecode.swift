@@ -9,22 +9,22 @@
 /// With `reading`, the value is JSON read as by the import, and is read as
 /// schema-based JSON (§16.3, SchemaJSON.swift).
 ///
-/// The recursion is `value` and `begin`: a value is first planned (checked,
-/// and its parts that go one level deeper listed, ``Plan``) by a function
-/// that returns before the parts are decoded. The containers being decoded
-/// are on a stack of their own, from which the path of an error is made, and
-/// scalar parts are decoded without recursion. A debug build gives a function
-/// a stack slot for every temporary, so this keeps the frames of the
-/// recursion small, and values as deep as the depth limit decode on the
-/// 512 KiB stack of a thread of Swift's concurrency pool.
+/// It doesn't recurse: a value is first planned (checked, and its parts that
+/// go one level deeper listed, ``Plan``), and the containers being decoded are
+/// on a stack of their own, from which the path of an error is made. So values
+/// as deep as the depth limit decode on the 512 KiB stack of a thread of
+/// Swift's concurrency pool.
 struct SchemaWalker {
     let limits: Limits
     let encoding: Bool
     let reading: Bool
     /// The path of the value the walk began with.
     private let start: [PathStep]
-    /// The containers being decoded, one per level, the innermost last.
+    /// The containers being decoded, the innermost last.
     private var open: [OpenParts] = []
+    /// How many levels deep the value being decoded is, counted as spec §7.3
+    /// counts values built in code: the ``OpenParts/levels`` of `open`.
+    private(set) var depth = 0
     var meter: Meter
     /// Whether the types' rules are checked: not on a rule's examples (spec/rules.md §4.4).
     var rules = true
@@ -42,9 +42,6 @@ struct SchemaWalker {
         start = path
         meter = Meter(root)
     }
-
-    /// How many levels deep the value being decoded is.
-    var depth: Int { open.count }
 
     /// The path of the value being decoded.
     var path: [PathStep] { start + open.flatMap(\.path) }
@@ -74,7 +71,7 @@ struct SchemaWalker {
         }
     }
 
-    // ── the recursion ───────────────────────────────────────────
+    // ── the walk ────────────────────────────────────────────────
 
     /// What decoding a value takes.
     enum Plan {
@@ -82,34 +79,81 @@ struct SchemaWalker {
         case done(HausValue?)
         /// A container, whose parts decode one level deeper.
         case parts(Parts)
-        /// A record case by name, `Tag R`: the record, decoded with `R` at
-        /// the variant's level and place, is the payload of `tag`.
-        case payload(tag: HausTag, HausValue, SchemaNode)
         /// A `Secret a`: the value, decoded as `a`.
-        case secret(HausValue, SchemaNode)
+        case secret(SchemaNode)
     }
 
-    /// Decodes `v` with `t`. A container's parts are decoded here too, one
-    /// level deeper, so that the recursion has one frame per level.
+    /// Decodes `v` with `t`, an error inside a `Secret` being at the secret.
     mutating func value(_ v: HausValue, _ t: SchemaNode) throws(HausError) -> HausValue? {
-        var out: HausValue?
-        if try begin(v, t, &out) {
-            while let (part, type) = try nextPart() {
-                try end(try value(part, type))
+        do {
+            return try walk(v, t)
+        } catch {
+            guard let i = open.firstIndex(where: { $0.secret != nil }), let item = open[i].secret else { throw error }
+            open.removeLast(open.count - i)
+            throw invalidSecret(item)
+        }
+    }
+
+    /// Decodes `root` with its type. The containers around the value being
+    /// decoded are in `open`, so that no nesting takes the thread's stack.
+    private mutating func walk(_ root: HausValue, _ type: SchemaNode) throws(HausError) -> HausValue? {
+        var (v, t) = (root, type)
+        while true {
+            var out: HausValue?
+            if try !begin(v, t, &out) {
+                let inst = ruled(t)
+                if inst != nil || depth >= limits.maxDepth { try check(out ?? v, inst) }
+                if open.isEmpty { return out }
+                end(out)
             }
-            out = close()
+            // The next part, after the containers that are at their end.
+            while true {
+                if let next = try nextPart() {
+                    (v, t) = next
+                    break
+                }
+                let ended = open[open.count - 1].ruled
+                let y = close()
+                if ended != nil || depth >= limits.maxDepth {
+                    let top = open.count - 1
+                    try check(y ?? (top < 0 ? root : open[top].parts.item(open[top].at)), ended)
+                }
+                if open.isEmpty { return y }
+                end(y)
+            }
         }
-        if rules, case .ref(let inst) = t.kind, let rule = inst.last.rule {
-            try check(out ?? v, rule, of: inst.last)
+    }
+
+    /// The type `t` stands for, if it has a rule to check.
+    @inline(__always)
+    private func ruled(_ t: SchemaNode) -> Instance? {
+        guard rules, case .ref(let inst) = t.kind, inst.last.rule != nil else { return nil }
+        return inst.last
+    }
+
+    /// Checks `v`, the value that its shape decoded, and the rule of its type.
+    @inline(never)
+    private mutating func check(_ v: HausValue, _ inst: Instance?) throws(HausError) {
+        if depth >= limits.maxDepth { try checkLevel(v) }
+        if let inst, let rule = inst.rule { try check(v, rule, of: inst) }
+    }
+
+    /// Checks that `v`, decoded where no level is left, is none: a level with
+    /// nothing in it to nest is one too (spec §7.3), an empty record or array,
+    /// or a `Date` or `Uuid`, which JSON writes as a string.
+    @inline(never)
+    func checkLevel(_ v: HausValue) throws(HausError) {
+        switch v {
+        case .number, .string, .bytes: return
+        case .array, .record: throw tooDeep()
+        case .variant(_, let args): if !args.isEmpty { throw tooDeep() }
         }
-        return out
     }
 
     /// Checks the rule of the type `inst` on `v`, the value its shape
     /// decoded, after its parts (spec/rules.md §9.1): a rejection is
     /// `rule-rejected` here, with the type's id and the rule's message
-    /// (§9.5), and `cannot-encode` when encoding. Kept out of the recursion,
-    /// whose frames stay small.
+    /// (§9.5), and `cannot-encode` when encoding.
     @inline(never)
     mutating func check(_ v: HausValue, _ rule: CompiledRule, of inst: Instance) throws(HausError) {
         var steps: Int64 = 0
@@ -130,18 +174,23 @@ struct SchemaWalker {
         switch try plan(v, t) {
         case .parts(let parts):
             if depth >= limits.maxDepth && parts.keepsSome { throw tooDeep() }
+            // Tag { … } is one level, the record's (spec §7.3).
+            let levels = parts.holdOnlyRecord(json: reading) ? 0 : 1
             if open.isEmpty { open.reserveCapacity(8) }
-            open.append(OpenParts(parts))
+            // A rule stands only on a variant.
+            open.append(OpenParts(parts, ruled: parts.tag == nil ? nil : ruled(t), levels: levels))
+            depth += levels
             return true
-        case .done(let value): out = value
-        case .payload(let tag, let record, let type): out = try value(record, type).map { .unchecked(tag, [$0]) }
-        case .secret(let x, let item): out = try secret(x, item)
+        case .done(let value):
+            out = value
+            return false
+        case .secret(let item):
+            try openSecret(v, item)
+            return true
         }
-        return false
     }
 
-    /// The next part of the innermost container that takes the recursion, with
-    /// its type, after decoding the scalars before it; nil at its end.
+    /// The next part of the innermost container that isn't a scalar, with its type, after decoding the scalars before it; nil at its end.
     @inline(never)
     mutating func nextPart() throws(HausError) -> (HausValue, SchemaNode)? {
         let top = open.count - 1
@@ -153,7 +202,9 @@ struct SchemaWalker {
             let part = open[top].parts.item(open[top].at)
             guard !reading, let scalar = Scalar(type.resolved.kind) else { return (part, type) }
             try count(1 + characters(part))
-            try end(try self.scalar(part, scalar, type))
+            let y = try self.scalar(part, scalar, type)
+            if depth >= limits.maxDepth { try checkLevel(y ?? part) }
+            end(y)
         }
         return nil
     }
@@ -161,11 +212,8 @@ struct SchemaWalker {
     /// Ends the part that the innermost container is at, decoded as `y` (nil
     /// if unchanged).
     @inline(never)
-    mutating func end(_ y: HausValue?) throws(HausError) {
+    mutating func end(_ y: HausValue?) {
         let top = open.count - 1
-        // An empty record, array or record payload is a level, as when
-        // parsing (spec §7), though it has nothing in it to nest.
-        if depth >= limits.maxDepth && isEmptyLevel(y ?? open[top].parts.item(open[top].at)) { throw tooDeep() }
         if let y { open[top].set(y) }
         open[top].at += 1
     }
@@ -174,6 +222,8 @@ struct SchemaWalker {
     @inline(never)
     mutating func close() -> HausValue? {
         let last = open.removeLast()
+        depth -= last.levels
+        if last.secret != nil { return last.results?.first }
         return last.parts.assemble(last.results, fresh: reading)
     }
 
@@ -225,29 +275,19 @@ struct SchemaWalker {
         return Parts(.fields(r), .all(element))
     }
 
-    /// Decodes `v` as `item`, and replaces any error inside by one at the
-    /// secret itself, with its type only (spec §15): messages quote values,
-    /// keys and tags of the data, and paths may name keys. Encoding refuses it
-    /// (`cannot-encode`, at the secret, "decode.secret.encode-refused") unless
-    /// the program passes `revealSecrets`.
-    mutating func secret(_ v: HausValue, _ item: SchemaNode) throws(HausError) -> HausValue? {
+    /// Opens the value `v` of a `Secret item`: it is decoded as
+    /// `item`, and any error inside is replaced by one at the secret itself,
+    /// with its type only (spec §15): messages quote values, keys and tags of
+    /// the data, and paths may name keys. Encoding refuses it (`cannot-encode`,
+    /// at the secret, "decode.secret.encode-refused") unless the program passes
+    /// `revealSecrets`.
+    @inline(never)
+    mutating func openSecret(_ v: HausValue, _ item: SchemaNode) throws(HausError) {
         if encoding && !revealSecrets {
             // Nothing of what was given: it may be the secret itself.
             throw fail(.cannotEncode, secretRefused)
         }
-        // Secrets directly around one another, at most ``maxSecrets``, take no stack.
-        var inner = item
-        while case .secret(let next) = inner.resolved.kind {
-            inner = next
-            try count(1)
-        }
-        let depth = self.depth
-        do {
-            return try value(v, inner)
-        } catch {
-            open.removeLast(open.count - depth)
-            throw invalidSecret(item)
-        }
+        open.append(OpenParts(Parts(.items([v]), .all(item), steps: .none), ruled: nil, levels: 0, secret: item))
     }
 
     @inline(never)
@@ -277,7 +317,7 @@ struct SchemaWalker {
                 throw notCase(v, "None", "Some", "expected None or Some(…) (\(t.described)), found \(found(v, for: t))")
             }
         case (.secret(let item), _):
-            return .secret(v, item)
+            return .secret(item)
         case (.time(let name), _):
             return .done(try scalar(v, .time(name), t))
         case (.builtin(let b), _):
@@ -304,12 +344,21 @@ struct SchemaWalker {
             guard args.count == 1, case .record(let r) = args[0] else { throw notOneRecord(tag, args, t) }
             return .parts(Parts(.fields(r), try types(of: r, fields), tag: tag))
         case .named(let named):
-            guard args.count == 1, case .record = args[0] else { throw notOneRecord(tag, args, t) }
-            return .payload(tag: tag, args[0], named)
+            guard args.count == 1, case .record(let r) = args[0] else { throw notOneRecord(tag, args, t) }
+            return try planNamed(r, named, tag)
         case .positional(let items):
             if items.count != args.count { throw wrongArguments(tag.name, items, args.count, t) }
             return .parts(Parts(.items(args.elements), .each(items), tag: tag))
         }
+    }
+
+    /// The plan for the record `r` of a case `Tag R` by name, at the variant's
+    /// level and place as that of a case written `Tag { … }`; `r` is a value of
+    /// its own.
+    mutating func planNamed(_ r: HausRecord, _ named: SchemaNode, _ tag: HausTag) throws(HausError) -> Plan {
+        guard case .record(let fields) = named.resolved.kind else { throw mismatch(.record(r), named) }
+        try count(1)
+        return .parts(Parts(.fields(r), try types(of: r, fields, payload: reading), tag: tag))
     }
 
     @inline(never)
@@ -480,18 +529,6 @@ func fits(_ text: String, _ range: (bits: Int, signed: Bool)) -> Bool {
     }
     guard let n = UInt64(text) else { return false }
     return range.bits == 64 || n < UInt64(1) << range.bits
-}
-
-/// Whether `v` is an empty record or array, or a variant with an empty
-/// record payload (`Tag {}`): a level of nesting with nothing below it.
-func isEmptyLevel(_ v: HausValue) -> Bool {
-    switch v {
-    case .array(let items): items.isEmpty
-    case .record(let r): r.isEmpty
-    case .variant(_, let args):
-        if args.count == 1, case .record(let r) = args[0] { r.isEmpty } else { false }
-    default: false
-    }
 }
 
 /// At most 30 characters of a number's text, for messages.

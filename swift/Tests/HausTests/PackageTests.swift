@@ -755,6 +755,11 @@ struct SchemaFileTests {
             #expect(thrown(HausError.self) { try HausManifest(parsing: bad.utf8) }?.code == .packageManifest)
         }
         #expect(quoteFromFile("a\u{202E}b") == #"a\u{202E}b"#)
+        // A path: at most 256 characters as shown (spec §9.2).
+        #expect(shown(String(repeating: "x", count: 256)) == String(repeating: "x", count: 256))
+        #expect(shown(String(repeating: "x", count: 257)) == String(repeating: "x", count: 255) + "…")
+        #expect(
+            shown(String(repeating: "x", count: 250) + "\u{202E}/y") == String(repeating: "x", count: 250) + "…")
         #expect(quoteFromFile(String(repeating: "x", count: 50)) == String(repeating: "x", count: 39) + "…")
         // Escaped first, then cut within 40 as shown, never inside an escape (spec §9).
         #expect(quoteFromFile(String(repeating: "x", count: 40)) == String(repeating: "x", count: 40))
