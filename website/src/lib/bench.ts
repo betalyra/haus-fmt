@@ -46,8 +46,11 @@ const LANGS: readonly (readonly [string, string])[] = [
   ["zig", "Zig"],
   ["jvm", "Java / Kotlin"],
   ["typescript", "TypeScript"],
+  ["blood", "Blood"],
+  ["swift", "Swift"],
+  ["ocaml", "OCaml"],
   ["python", "Python"],
-];
+]; // Roc is measured too, but has no JSON library to compare with.
 const SOURCES: Readonly<Record<string, string>> = {
   "github-rest": "API responses (GitHub)",
   stripe: "API objects (Stripe)",
@@ -74,6 +77,24 @@ const geomean = (xs: readonly number[]) => Math.exp(xs.reduce((a, x) => a + Math
 
 /** A write that knows the schema (typed): left out of the plain write. */
 const typed = (impl: string) => /typed|Go types|fast-json-stringify/.test(impl);
+
+/**
+ * haus's row and the standard JSON library's, per document. Values without a type on both sides, but
+ * for Swift: people read JSON there into their own types (Codable), so its rows are JSONDecoder's and
+ * JSONEncoder's, not JSONSerialization's, which is many times slower on Linux.
+ */
+const pair = <R extends SpeedRow>(rows: readonly R[], lang: string, group: "parse" | "write"): { readonly h: R; readonly j: R } | undefined => {
+  const picked = rows.filter(
+    (r) =>
+      r.input === "per doc" &&
+      (lang === "swift"
+        ? r.impl.includes("Swift types") && r.group === (group === "parse" ? "typed" : "write")
+        : r.group === group && !typed(r.impl) && !r.impl.includes("compact")),
+  );
+  const h = picked.find((r) => r.format === "haus");
+  const j = picked.find((r) => r.format === "json");
+  return h === undefined || j === undefined ? undefined : { h, j };
+};
 
 export interface SpeedRun {
   readonly id: string;
@@ -115,14 +136,10 @@ export function speed(): SpeedRun | undefined {
         const perRound = roundsOf(own).flatMap((round) => {
           const file = join(results, own, round, source, `speed-${lang}.json`);
           if (!existsSync(file)) return [];
-          const rows = (JSON.parse(readFileSync(file, "utf8")) as { rows: SpeedRow[] }).rows.filter(
-            (r) => r.input === "per doc" && r.group === group && !typed(r.impl) && !r.impl.includes("compact"),
-          );
-          const h = rows.find((r) => r.format === "haus");
-          const j = rows.find((r) => r.format === "json");
-          if (h === undefined || j === undefined) return [];
-          against = j.impl;
-          return [h.mean_ms / j.mean_ms];
+          const p = pair((JSON.parse(readFileSync(file, "utf8")) as { rows: SpeedRow[] }).rows, lang, group);
+          if (p === undefined) return [];
+          against = p.j.impl;
+          return [p.h.mean_ms / p.j.mean_ms];
         });
         if (perRound.length > 0) parts.push({ label: sourceName(source), value: median(perRound) });
       }
@@ -157,12 +174,10 @@ export function perDocument(group: "parse" | "write", source = "github-rest"): {
       const file = join(results, own, round, source, `speed-${lang}.json`);
       if (!existsSync(file)) return [];
       const all = (JSON.parse(readFileSync(file, "utf8")) as { rows: (SpeedRow & { us_per_doc: number; mb_s: number; bytes: number; docs: number })[] }).rows;
-      const rows = all.filter((r) => r.input === "per doc" && r.group === group && !typed(r.impl) && !r.impl.includes("compact"));
-      const h = rows.find((r) => r.format === "haus");
-      const j = rows.find((r) => r.format === "json");
-      if (h === undefined || j === undefined) return [];
-      docBytes = j.bytes / j.docs;
-      return [{ h, j }];
+      const p = pair(all, lang, group);
+      if (p === undefined) return [];
+      docBytes = p.j.bytes / p.j.docs;
+      return [p];
     });
     if (pick.length === 0) return [];
     return [{

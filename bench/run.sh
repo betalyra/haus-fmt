@@ -169,7 +169,7 @@ writeFileSync(process.argv[2], JSON.stringify({
     zig: sh("zig version"),
     swift: sh("swiftc --version 2>/dev/null")?.match(/version (\S+)/)?.[1] ?? null,
     ocaml: sh("ocamlopt -version"),
-    yojson: sh("opam list --switch=haus --short --columns=version yojson"),
+    yojson: sh("opam list --switch=haus --installed --short --columns=version yojson"),
     roc: sh("roc version")?.split(" ").at(-1) ?? null,
     blood: sh("blood --version")?.split(" ")[1] ?? null,
     rustc: sh("rustc --version"),

@@ -131,6 +131,10 @@ const name = (dir: string) => dir.split("/").filter(Boolean).pop()!
 const measured = LANGS.flatMap(([lang, title]) => { const dir = dirOf(lang); return dir === undefined ? [] : [{ lang, title, dir }] })
 const used = dirs.filter((dir) => measured.some((l) => l.dir === dir))
 
+/** A toolchain's version alone. Runs before 2026-12-28 list every release of Yojson, the installed one (the newest) last. */
+const version = (v: string | null) =>
+  (v ?? "?").trim().split("\n").at(-1)!.replace(/^(rustc|go version go|uv|Python|openjdk version) ?/, "").replace(/"/g, "").split(" ")[0]
+
 const lines: string[] = []
 for (const dir of used) {
   const run = runOf(dir)
@@ -138,7 +142,7 @@ for (const dir of used) {
   lines.push(
     `${used.length > 1 ? `**${langs.join(", ")}:** run` : "Run"} \`${run.started.slice(0, 16).replace("T", " ")} UTC\`, commit [\`${run.commit.slice(0, 12)}\`](https://github.com/betalyra/haus-fmt/commit/${run.commit}), on a ${run.machine} (${model(run)}, ${run.cpus ?? "?"} dedicated vCPUs, ${memory(run)}), ${roundsOf(dir).length} rounds. Raw results: [\`bench/results/${name(dir)}\`](https://github.com/betalyra/haus-fmt/tree/main/bench/results/${name(dir)}).`,
     "",
-    `Toolchains: ${Object.entries(run.toolchains).map(([k, v]) => `${k} ${(v ?? "?").replace(/^(rustc|go version go|uv|Python|openjdk version) ?/, "").replace(/"/g, "").split(" ")[0]}`).join(", ")}.`,
+    `Toolchains: ${Object.entries(run.toolchains).map(([k, v]) => `${k} ${version(v)}`).join(", ")}.`,
     "",
   )
 }
