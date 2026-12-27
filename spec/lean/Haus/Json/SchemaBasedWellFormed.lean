@@ -320,12 +320,11 @@ theorem recordCase_wf {env : Env} {F : Nat} {o : String} {closed : Bool} {cases 
       obtain ⟨ys, rfl, hnd, hl, hys⟩ := IH
       simp only [hn, he, Bool.false_eq_true, ↓reduceIte, hc] at h
       by_cases ht : hasReservedField fields = true
-      · simp [ht] at h
+      · simp [ht, fail] at h
       · simp only [ht, Bool.false_eq_true, ↓reduceIte] at h
         obtain ⟨ms, hms, rfl⟩ := map_ok.mp h
-        have hms' := under_ok.mp hms
-        have hk := toJsonFields_keys hms'
-        exact wf_tagged (by rw [hk]; exact tag_not_listed (by simpa using ht) hl) (hk ▸ hnd) (hys ms hms')
+        have hk := toJsonFields_keys hms
+        exact wf_tagged (by rw [hk]; exact tag_not_listed (by simpa using ht) hl) (hk ▸ hnd) (hys ms hms)
 
 theorem positional_wf {env : Env} {F : Nat} {o : String} {closed : Bool} {cases : List Case} {tag tag' : String}
     {ts : List Ty} {ys : List Typed} {b : Bool} {j : JSON}
@@ -348,7 +347,7 @@ theorem positional_wf {env : Env} {F : Nat} {o : String} {closed : Bool} {cases 
       · injection h2 with _ hts
         obtain ⟨y, rfl, hy⟩ := IHone a hts
         simp only [hn] at h
-        exact hy j h
+        exact hy j (under_ok.mp h)
     | none =>
       have he := isEnum_false (closed := closed) hc rfl
       simp only [hn, he, Bool.false_eq_true, ↓reduceIte, hc] at h

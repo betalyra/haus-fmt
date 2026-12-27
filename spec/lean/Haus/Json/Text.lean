@@ -1,5 +1,7 @@
 import Haus.Json.Base64
+import Haus.Json.NumberPrefix
 import Haus.Canonical
+import Haus.Linear.KeySet
 
 /-!
 # JSON text (spec §16)
@@ -21,21 +23,23 @@ them where it meets them, so the error is the first one in the text.
 
 An error has a code (spec §17): the JSON category's, or the syntax and
 limit codes that name the same mistake in haus (`control-character`,
-`string-too-long`, …).
+`text-too-long`, …).
 
 Limits (§16, "Limits"):
 
-- a string at most `maxTextLength` characters. The three forms give the
-  reader a string limit the text can't reach (`textLimits`) and count the
-  lengths on the haus value that results, where a member name is a key and a
-  `_tag` a tag (`key-too-long`, `tag-too-long`);
+- the text, or a line of JSON Lines, at most `maxTextLength` characters
+  without a leading byte order mark, counted before it is parsed
+  (`parseText`). What it holds has no other limit of length;
 - a number token, as written, at most `maxNumberLength` characters, with an
   exponent at most `maxExponent`;
 - JSON nesting at most `4 · maxDepth + 1` for schema-based JSON (`parse`),
   one more for self-describing JSON, which adds the envelope
   (`hausJsonDepth`), and `maxDepth` for the import (`parseDepth L L.maxDepth`).
   The depth of the haus value that results is checked by the mappings
-  (`Value.fits`).
+  (`JSON.overLimit`).
+
+Time is linear (§7.1): member names are kept in a trie (`Linear.KeySet`), as
+the haus parser keeps keys, and a wrong number is read once (`numberPrefix`).
 
 A leading byte order mark is ignored (§16, as in haus). `parseLines` reads
 JSON Lines (§16, "Streams").
@@ -124,7 +128,8 @@ def mustEscape (c : Char) : Bool := strictRejects c || isLineSep c
 
 /--
 A string's characters after the opening quote, up to the closing one.
-`acc` holds the characters read, reversed, and `n` how many. With `strict`
+`acc` holds the characters read, reversed, and `n` how many; `fuel` more than
+`maxTextLength` is enough. With `strict`
 (the self-describing reader, §16), a raw character that `strictRejects` is an
 error where it stands: DEL and C1 `control-character`, a bidi control
 `bidi-control`. Without it, only C0 is (RFC 8259).
@@ -185,7 +190,7 @@ limit the JSON number they start with is outside, if it is (a reader that
 reads that number first finds it first), else `json-syntax`.
 -/
 def numberCode (L : Limits) (lit : Text) : Code :=
-  match (List.range (lit.length + 1)).reverse.find? fun k => isJsonNumber (lit.take k) with
+  match numberPrefix lit with
   | some k => if tokenFits L (lit.take k) then .jsonSyntax else tokenCode L (lit.take k)
   | none => .jsonSyntax
 
@@ -210,13 +215,13 @@ def value (L : Limits) (strict : Bool) : Nat → Nat → Text → Except Error (
       if depth = 0 then .error ⟨.nestingTooDeep, "nested too deeply"⟩ else
       match skipWs r with
       | '}' :: r' => .ok (.obj [], r')
-      | r' => members L strict fuel (depth - 1) r' [] []
+      | r' => members L strict fuel (depth - 1) r' [] .empty
     | '[' :: r =>
       if depth = 0 then .error ⟨.nestingTooDeep, "nested too deeply"⟩ else
       match skipWs r with
       | ']' :: r' => .ok (.arr [], r')
       | r' => items L strict fuel (depth - 1) r' []
-    | '"' :: r => (strChars L strict (r.length + 1) r [] 0).map fun (s, r') => (.str s, r')
+    | '"' :: r => (strChars L strict (L.maxTextLength + 2) r [] 0).map fun (s, r') => (.str s, r')
     | 't' :: _ => word "true" (.bool true) t
     | 'f' :: _ => word "false" (.bool false) t
     | 'n' :: _ => word "null" .null t
@@ -233,20 +238,20 @@ def items (L : Limits) (strict : Bool) : Nat → Nat → Text → List JSON → 
     | ']' :: r' => .ok (.arr (x :: acc).reverse, r')
     | _ => .error ⟨.jsonSyntax, "expected , or ]"⟩
 
-/-- Object members from the first one; `acc` reversed, `keys` the names so far. -/
-def members (L : Limits) (strict : Bool) : Nat → Nat → Text → List (String × JSON) → List String →
+/-- Object members from the first one; `acc` reversed, `keys` the trie of the names so far (`Linear.KeysOf`). -/
+def members (L : Limits) (strict : Bool) : Nat → Nat → Text → List (String × JSON) → Linear.KeySet →
     Except Error (JSON × Text)
   | 0, _, _, _, _ => .error ⟨.outOfFuel, "out of fuel"⟩
   | fuel + 1, depth, t, acc, keys =>
     match t with
     | '"' :: r => do
-      let (k, r) ← strChars L strict (r.length + 1) r [] 0
-      if keys.contains k then .error ⟨.duplicateKey, s!"duplicate member name \"{msgText k}\""⟩ else
+      let (k, r) ← strChars L strict (L.maxTextLength + 2) r [] 0
+      if keys.mem (Linear.keyBits k.toList) then .error ⟨.duplicateKey, s!"duplicate member name \"{msgText k}\""⟩ else
       match skipWs r with
       | ':' :: r =>
         let (x, r) ← value L strict fuel depth (skipWs r)
         match skipWs r with
-        | ',' :: r' => members L strict fuel depth (skipWs r') ((k, x) :: acc) (k :: keys)
+        | ',' :: r' => members L strict fuel depth (skipWs r') ((k, x) :: acc) (keys.insert (Linear.keyBits k.toList))
         | '}' :: r' => .ok (.obj ((k, x) :: acc).reverse, r')
         | _ => .error ⟨.jsonSyntax, "expected , or }"⟩
       | _ => .error ⟨.jsonSyntax, "expected :"⟩
@@ -258,21 +263,19 @@ def dropBom : Text → Text
   | '\uFEFF' :: t => t
   | t => t
 
-/-- One JSON text, whitespace around it, nesting at most `depth`; no byte order mark. `strict` as for `strChars`. -/
-def parseText (L : Limits) (strict : Bool) (depth : Nat) (t : Text) : Except Error JSON := do
-  let (j, r) ← value L strict (2 * t.length + 4) depth (skipWs t)
-  if skipWs r = [] then .ok j else .error ⟨.jsonSyntax, "text after the value"⟩
-
 /--
-The limits the three forms give the JSON text reader (§16, "Limits"). Lengths
-are counted on the haus value that results, not on the JSON text, so the
-reader's string limit is one the text can't reach (a string of a text is no
-longer than the text), and the forms check the lengths on the value, where
-each string's role is known: a member name is a key (`key-too-long`), a
-`_tag` or the string of a closed enum a tag (`tag-too-long`), a string a
-string (`string-too-long`). The number limits apply to JSON number tokens as
-written, unchanged.
+One JSON text, whitespace around it, nesting at most `depth`; no byte order
+mark. `strict` as for `strChars`. Its characters are counted before it is
+parsed: one over the text limit is `text-too-long`, whatever else is wrong
+with it (§7.2, §16).
 -/
+def parseText (L : Limits) (strict : Bool) (depth : Nat) (t : Text) : Except Error JSON :=
+  if t.length > L.maxTextLength then .error ⟨.textTooLong, s!"a text of more than {L.maxTextLength} characters"⟩
+  else do
+    let (j, r) ← value L strict (2 * t.length + 4) depth (skipWs t)
+    if skipWs r = [] then .ok j else .error ⟨.jsonSyntax, "text after the value"⟩
+
+/-- The limits with the text limit raised, if it must be, so that a reader takes a text as long as `t`. -/
 def textLimits (L : Limits) (t : Text) : Limits := { L with maxTextLength := max L.maxTextLength t.length }
 
 /-- JSON text nested at most `depth`, after an optional byte order mark. -/
@@ -281,7 +284,7 @@ def parseDepth (L : Limits) (depth : Nat) (t : Text) : Except Error JSON := pars
 /--
 **Reading JSON text** for schema-based JSON (§16): one value, with
 whitespace around it, within the limits `L`, nested at most `4 · d + 1`. A
-leading byte order mark is ignored.
+leading byte order mark is ignored, and isn't counted.
 -/
 def parse (L : Limits) (t : Text) : Except Error JSON := parseDepth L (jsonDepth L) t
 
@@ -294,7 +297,8 @@ def lines (t : Text) : List Text :=
 /--
 **JSON Lines** (§16, "Streams"): one JSON text per line. A missing line feed
 after the last value and CR LF line ends are accepted, an empty line is an
-error, and a byte order mark is ignored only at the start of the stream.
+error, and a byte order mark is ignored only at the start of the stream. The
+text limit is each line's, its line end not counted.
 -/
 def parseLines (L : Limits) (t : Text) : Except Error (List JSON) :=
   (lines (dropBom t)).mapM fun l =>
@@ -364,7 +368,6 @@ private def rt (s : String) : Option String :=
 #guard rt "[1] [2]" == none && rt "" == none && rt "\"a\nb\"" == none && rt "tru" == none
 #guard rt "\uFEFF1" == some "1" && rt "\uFEFF\uFEFF1" == none
 #guard rt ("\"" ++ String.ofList (List.replicate 3 'x') ++ "\"") == some "\"xxx\""
-#guard (parse { maxTextLength := 2 } "\"xxx\"".toList).toOption.isNone
 #guard (parse { maxDepth := 1 } "[[[[[1]]]]]".toList).toOption.isSome
 #guard (parse { maxDepth := 1 } "[[[[[[1]]]]]]".toList).toOption.isNone
 #guard (parseDepth { maxDepth := 1 } 1 "[[1]]".toList).toOption.isNone
@@ -386,6 +389,18 @@ private def codeOf (s : String) : Option Code :=
 #guard codeOf "[1," == some .jsonSyntax && codeOf "01" == some .jsonSyntax && codeOf "\"\\" == some .invalidEscape
 #guard codeOf "\"\\ud83d\"" == some .unpairedSurrogate && codeOf "{\"a\": 1, \"a\": 2}" == some .duplicateKey
 #guard codeOf "1e6145" == some .exponentTooLarge && codeOf "9e9999e" == some .exponentTooLarge && codeOf "1e5e" == some .jsonSyntax
+#guard codeOf "-" == some .jsonSyntax && codeOf ("1" ++ "".pushn '0' 1000 ++ ".") == some .numberTooLong
 #guard codeOf "\"a" == some .unterminatedString && codeOf "\"\\u12\"" == some .invalidUnicodeEscape
+
+-- The text limit (§16): whitespace counts, a byte order mark doesn't, and it comes before any other error.
+private def codeWithin (n : Nat) (s : String) : Option Code :=
+  match parse { maxTextLength := n } s.toList with
+  | .error e => some e.code
+  | .ok _ => none
+#guard codeWithin 5 "\"xxx\"" == none && codeWithin 4 "\"xxx\"" == some .textTooLong
+#guard codeWithin 5 "\uFEFF1    " == none && codeWithin 4 "1    " == some .textTooLong && codeWithin 4 "x    " == some .textTooLong
+-- It is each line's in JSON Lines, a CR LF not counted.
+#guard (parseLines { maxTextLength := 3 } "[1]\r\n[2]\n[3]".toList).toOption.isSome
+#guard match parseLines { maxTextLength := 3 } "1\n[2] \n".toList with | .error e => e.code == .textTooLong | .ok _ => false
 
 end Haus.JSON

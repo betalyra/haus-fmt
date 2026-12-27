@@ -628,7 +628,7 @@ def readJsonCanonical (env : Schema.Env) (type : String) (json : String) : Excep
 /-- Decode a haus value with a type and write it as schema-based JSON, with `revealSecrets` (spec §15). -/
 def writeSchemaBased (env : Schema.Env) (type : String) (v : Value) : Except String Haus.JSON := do
   let x ← (Schema.decode env (.ref type) v).mapError schemaErrorText
-  (Schema.toJson env (.ref type) x).mapError schemaErrorText
+  (Schema.toJsonRevealed env (.ref type) x).mapError schemaErrorText
 
 /-- The same without `revealSecrets`: a secret is refused, `cannot-encode` at its place (spec §15, §16.3). -/
 def writeSchemaBasedHiding (env : Schema.Env) (type : String) (v : Value) : Except Schema.Error Haus.JSON := do
@@ -814,7 +814,7 @@ def jsonLine (write : Bool) (suites : List (String × Except String Schema.Env))
           match Schema.decode env (.ref type) v with
           | .error e => errLine e
           | .ok x =>
-            match Schema.toJson env (.ref type) x with
+            match Schema.toJsonRevealed env (.ref type) x with
             | .ok j => s!"ok {jsonText j}"
             | .error e => errLine e
         | _ => "err $ - not a single value"
@@ -843,14 +843,14 @@ def hausJsonLine (line : String) : String :=
   | .ok _ => "err $ - not a single value"
   | .error e => s!"err $ - {oneLine e}"
 
-/-- One line of `--haus-json-read-batch` or `--import-batch`: JSON text read as a haus value. -/
-def readLine (read : Text → Except JSON.Error Value) (line : String) : String :=
+/-- One line of `--haus-json-read-batch` or `--import-batch`: JSON text read as a haus value, an error with its place. -/
+def readLine (read : Text → Except (List JSON.Step × JSON.Error) Value) (line : String) : String :=
   match String.fromUTF8? (unhex line) with
   | none => "err $ invalid-utf8 invalid UTF-8"
   | some text =>
     match read text.toList with
     | .ok v => s!"ok {canonicalText v}"
-    | .error e => s!"err $ {e.code} {oneLine e.reason}"
+    | .error (p, e) => s!"err {JSON.placeText p} {e.code} {oneLine e.reason}"
 
 def runLineBatch (f : String → String) (file : System.FilePath) : IO UInt32 := do
   let out ← IO.getStdout
@@ -1581,8 +1581,9 @@ def main : List String → IO UInt32
   | ["--json-batch", types, file] => runJsonBatch true types file
   | ["--json-read-batch", types, file] => runJsonBatch false types file
   | ["--haus-json-batch", file] => runLineBatch hausJsonLine file
-  | ["--haus-json-read-batch", file] => runLineBatch (readLine (Haus.JSON.readHausJson {})) file
-  | ["--import-batch", file] => runLineBatch (readLine (Haus.JSON.readImport {})) file
+  | ["--haus-json-read-batch", file] => runLineBatch (readLine (Haus.JSON.readHausJsonAt {})) file
+  -- The import's errors are errors in the text (§16.1), at `$`.
+  | ["--import-batch", file] => runLineBatch (readLine fun t => (Haus.JSON.readImport {} t).mapError (([], ·))) file
   | ["--schema-check-batch", file] => runLineBatch schemaCheckLine file
   | [file] => do
       match parseBytes (← IO.FS.readBinFile file) with

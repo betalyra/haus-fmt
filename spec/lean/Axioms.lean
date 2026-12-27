@@ -28,6 +28,10 @@ elab "#rests_on_lean " names:ident* : command => do
 #rests_on_lean
   Haus.parse_correct Haus.RoundTrip.parse_canonical Haus.RoundTrip.canonical_eq_iff Haus.Linear.parseC_cost
 
+-- JSON text: counted before it is parsed, and it reads back; what is made faster gives the same results.
+#rests_on_lean
+  Haus.JSON.parse_write_iff Haus.JSON.parseText_too_long Haus.JSON.overLimit_none Haus.numberPrefix_eq_fast Haus.Built.num_eq
+
 -- Writing with a schema: no field that a closed record doesn't list, and a decoded value as it is.
 #rests_on_lean
   Haus.Schema.decode_listed Haus.Schema.listed_closed Haus.Schema.encodeWith_closed Haus.Schema.schemaBased_round_trip

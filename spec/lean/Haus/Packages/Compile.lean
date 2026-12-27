@@ -9,14 +9,13 @@ import Haus.Compiled.Report
 it is given, on top of the resolver (`resolveIn`, which is not changed, so its
 proofs hold as they are):
 
-1. **The built-in official packages** (§3) are part of every compile:
-   `withOfficial` writes them into the tree and gives them by their
-   directory. A package given to the compile (by its directory, or in a
-   folder) whose name is an official package's must be byte for byte the
-   built-in one, its `package.haus` and `schema.haus`, else
-   `duplicate-package` (`officialCopies`), whether a schema imports it or not.
-2. **Resolution**, as before: the packages the schema reaches, or the first
-   error.
+1. **The packages given** (§3, `checkGiven`), before any schema file is
+   opened: two with one name must be byte for byte the same, `package.haus`
+   and `schema.haus`, else `duplicate-package`, whether a schema imports the
+   name or not. The built-in official packages are part of every compile
+   (`withOfficial` writes them into the tree and gives them by their
+   directory), so a package given with the name of one must be that one.
+2. **Resolution**: the packages the schema reaches, or the first error.
 3. **Every package the schema reaches** (`checkPackage`), in the order they
    were made:
    * its manifest has no field `rules` (§4: that was packages.md 0.2's way
@@ -116,74 +115,96 @@ def loadAll (tree : Tree) (base : Path) (o : Outcome) : Except Err Compiled.Sche
 
 /-! ## The official packages -/
 
-/--
-Step 1: a package given to the compile whose name is an official package's
-must be byte for byte the built-in one. Reads the given packages as the
-resolver does (`givenPackages`); an error there is left to the resolver.
--/
-def officialCopies (tree : Tree) (config : Config) : Option Err :=
-  match (((givenPackages.run { tree, config }).run).run {}).1 with
-  | .error _ => none
-  | .ok (given, _) => given.findSome? fun g =>
-    match official.find? (·.name == g.name) with
-    | none => none
-    | some b =>
-      let same (file text : String) := tree.at? (g.dir ++ [file]) == some (.file text.toUTF8.toList)
-      if same "package.haus" b.manifest && same "schema.haus" b.schema then none
-      else some ⟨.duplicatePackage, s!"{g.shown} is a copy of {b.name} that differs from the one built in; an official package can't be replaced"⟩
-
 /-- The configuration of a compile: the built-in packages first, given by their directory; their texts and directories count nothing. (Their parent `.built-in` is an entry of the tree's root here.) -/
 def Config.withOfficial (config : Config) : Config :=
   { config with builtIn := isBuiltInDir, mode := { config.mode with packages := official.map (·.path) ++ config.mode.packages } }
 
-/-! ## A compile -/
+/-! ## The packages given -/
 
 /--
-Two non-official packages given to the compile with the same name must be
-byte for byte the same in `package.haus` and `schema.haus`, whether a schema
-imports the name or not (`packages.md` §3, "One package per name"). A package
-given by its directory replaces any copy in a folder (§2) and is no duplicate
-of it.
+The `schema.haus` of a package given, read as any file of a package is: a
+regular file within its own limit, counted with the texts of the build.
+`none` if it can't be read; over the limit of all texts, it ends the build.
 -/
-def givenDuplicates (tree : Tree) (config : Config) : Option Err :=
-  match (((givenPackages.run { tree, config }).run).run {}).1 with
-  | .error _ => none
-  | .ok (given, _) =>
-    let nonOfficial := given.filter fun g => !official.any (·.name == g.name)
-    let names := (nonOfficial.map (·.name)).eraseDups
-    names.findSome? fun name =>
-      let all := nonOfficial.filter (·.name == name)
-      let byDir := all.filter (·.byDir)
-      let active := if byDir.isEmpty then all else byDir
-      match active with
-      | [] | [_] => none
-      | g0 :: rest =>
-        let sameAs (g : Given) : Bool :=
-          tree.at? (g.dir ++ ["package.haus"]) == tree.at? (g0.dir ++ ["package.haus"]) &&
-          tree.at? (g.dir ++ ["schema.haus"]) == tree.at? (g0.dir ++ ["schema.haus"])
-        rest.findSome? fun g =>
-          if sameAs g then none
-          else some ⟨.duplicatePackage, s!"two packages named {msgText name}: in {g0.shown} and in {g.shown}"⟩
+def givenSchema (g : Given) : M (Option (List UInt8)) := do
+  let limit := (← cfg).limits.schemaFile
+  tryCatch (openPackageFile g.dir "schema.haus" limit .fileTooLarge s!"{g.name} ({g.shown})") fun e => do
+    endIfRefused e
+    pure none
+
+/-- Whether two packages given are copies of one: both files can be read, and are the same bytes. -/
+def sameFiles (a b : Given) : M Bool := do
+  if a.dir == b.dir then return true
+  let some ma ← manifestOf a.dir a.shown | return false
+  let some mb ← manifestOf b.dir b.shown | return false
+  if ma.bytes != mb.bytes then return false
+  match ← givenSchema a, ← givenSchema b with
+  | some sa, some sb => return sa == sb
+  | _, _ => return false
+
+/--
+Step 1 (`packages.md` §3, "One package per name"): the packages given to a
+compile, compared before a schema file is opened. A package given by its
+directory replaces any copy in a folder (§2) and is no duplicate of it; one
+with an official package's name must be the built-in one, wherever it is.
+
+The files of a name are the same bytes when this succeeds, so its copies'
+imports reach the same packages too: every import finds its package by name.
+-/
+def checkGiven : M Unit := do
+  let (given, _) ← givenPackages
+  for g in given do
+    if let some b := official.find? (·.name == g.name) then
+      let m ← manifestOf g.dir g.shown
+      if m.map (·.bytes) != some b.manifest.toUTF8.toList || (← givenSchema g) != some b.schema.toUTF8.toList then
+        fail .duplicatePackage s!"{g.shown} is a copy of {b.name} that differs from the one built in; an official package can't be replaced"
+  for name in (given.map (·.name)).eraseDups do
+    let all := given.filter (·.name == name)
+    let byDir := all.filter (·.byDir)
+    match if byDir.isEmpty then all else byDir with
+    | [] => pure ()
+    | g :: rest =>
+      for g' in rest do
+        if !(← sameFiles g g') then
+          fail .duplicatePackage s!"two packages named {msgText name}: {← versionOf g} in {g.shown} and {← versionOf g'} in {g'.shown}"
+where
+  versionOf (g : Given) : M String := do return msgText (((← manifestOf g.dir g.shown).map (·.version)).getD "")
+
+/-! ## A compile -/
+
+/-- The bytes of the texts that a run read and counted, but for those in `other`. -/
+def textsBut (counted other : List (Counted × Nat)) : Nat :=
+  (counted.filter fun c => c.1 matches .text _ && !(other.map (·.1)).contains c.1).map (·.2) |>.sum
+
+/-- The resolver's run, with its last state: what it counted. -/
+def resolveRun (tree : Tree) (config : Config) (root : Path) (w : Walk) : Except Err Unit × St :=
+  (((main root w).run { tree, config }).run).run {}
+
+/-- Its outcome is `resolveIn`'s, which the resolver's proofs are about. -/
+theorem outcome_resolveRun (tree : Tree) (config : Config) (root : Path) (w : Walk) :
+    Outcome.of (resolveRun tree config root w) = resolveIn tree config root w := rfl
 
 /--
 A compile with packages (steps 1–3): on success the packages reached, as
-`name@version`, sorted, the built-in ones among them when reached.
+`name@version`, sorted, the built-in ones among them when reached. The texts
+read by step 1 and by resolution count together, each once.
 -/
 def compile (tree : Tree) (config : Config) (root : Path) (w : Walk := .file) : Outcome :=
-  match officialCopies tree config with
-  | some e => { result := .error e, reads := [], classes := .empty }
-  | none =>
-    let o := resolveIn (withOfficial tree) config.withOfficial root w
+  match ((checkGiven.run { tree, config }).run).run {} with
+  | (.error e, s) => { result := .error e, reads := s.reads, classes := .empty }
+  | (.ok _, s) =>
+    let t := withOfficial tree
+    let run := resolveRun t config.withOfficial root w
+    let o := Outcome.of run
+    let all := { o with reads := o.reads ++ s.reads.filter (· ∉ o.reads) }
     match o.result with
-    | .error _ => o
+    | .error _ => all
     | .ok _ =>
-      match givenDuplicates tree config with
-      | some e => { o with result := .error e }
-      | none =>
-        let t := withOfficial tree
-        match loadAll t (rootOf t config root) o with
-        | .error e => { o with result := .error e }
-        | .ok _ => o
+      if textsBut s.counted [] + textsBut run.2.counted s.counted > config.limits.texts then
+        { all with result := .error ⟨.tooManyFiles, s!"the files of this build have more than {config.limits.texts} bytes together"⟩ }
+      else match loadAll t (rootOf t config root) o with
+        | .error e => { all with result := .error e }
+        | .ok _ => all
 
 /-- The compile report (rules.md Appendix B) of the schema `root` with everything it imports, or its error. -/
 def compileReport (tree : Tree) (config : Config) (root : Path) : List String :=
@@ -216,6 +237,30 @@ private def cost (files : List (String × String)) : Option String := (report fi
 #guard report [("main.schema.haus", "import ./b (B)\ntype A = closed < A B >\n  by \"t\"\n  where A(B(s)): s != \"x\"\n  ok A(B(\"a\"))\n  bad A(B(\"x\"))"),
     ("b.schema.haus", "type B = closed < B String >\n  by \"t\"\n  where B(s): s is lower*\n  ok B(\"a\")\n  bad B(\"A\")")] ==
   ["argument ./b#B B $[0] 2", "argument ./main#A A $[0][0] 3", "cost 386 12 2", "type ./b#B 3 1", "type ./main#A 3 2", "use ./b#B 0 2 1 1 1"]
+
+-- The packages given are compared before anything else (packages.md §3).
+private def pkg (dir version schema : String) : List (Path × Entry) :=
+  [([dir, "package.haus"], .file s!"\{ name: \"@acme/a\", version: \"{version}\" }".toUTF8.toList),
+    ([dir, "schema.haus"], .file schema.toUTF8.toList)]
+
+private def codeWith (limits : Limits) (mode : Mode) (main : String) (packages : List (Path × Entry)) : Option Code :=
+  let dirs := (packages.map (·.1.dropLast)).eraseDups.map fun d => (d, Entry.dir)
+  let tree : Tree := ⟨(["main.schema.haus"], .file main.toUTF8.toList) :: dirs ++ packages⟩
+  match (compile tree { mode, limits } ["main.schema.haus"]).result with
+  | .error e => some e.code
+  | .ok _ => none
+
+private def two : Mode := { packages := [["a"], ["b"]] }
+
+-- Two packages with one name, imported or not, and before an error in the schema.
+#guard codeWith {} two "type T = Int" (pkg "a" "1.0.0" "type A = Int" ++ pkg "b" "1.0.0" "type A = String") == some .duplicatePackage
+#guard codeWith {} two "import @acme/none (X)\ntype T = X" (pkg "a" "1.0.0" "type A = Int" ++ pkg "b" "1.1.0" "type A = Int") == some .duplicatePackage
+#guard codeWith {} two "import @acme/a (A)\ntype T = A" (pkg "a" "1.0.0" "type A = Int" ++ pkg "b" "1.0.0" "type A = Int") == none
+-- Two packages without a schema.haus are no copies of one.
+#guard codeWith {} two "type T = Int" ((pkg "a" "1.0.0" "").take 1 ++ (pkg "b" "1.0.0" "").take 1) == some .duplicatePackage
+-- What is compared counts with the texts of the build, each file once.
+#guard codeWith { texts := 109 } two "type T = Int" (pkg "a" "1.0.0" "type A = Int" ++ pkg "b" "1.0.0" "type A = Int") == some .tooManyFiles
+#guard codeWith { texts := 110 } two "type T = Int" (pkg "a" "1.0.0" "type A = Int" ++ pkg "b" "1.0.0" "type A = Int") == none
 
 end Examples
 

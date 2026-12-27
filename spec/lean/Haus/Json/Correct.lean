@@ -29,12 +29,12 @@ open Schema
 namespace JSON
 
 theorem readHausJsonText_write {L : Limits} {v : Value} (hwf : v.wf = true) (hu : UniqueKeys v)
-    (hL : L.SelfDescribingOk) (hfit : v.fits L = true) :
+    (hL : L.SelfDescribingOk) (hfit : v.fits L = true) (hlen : (write (hausJson v)).length ≤ L.maxTextLength) :
     readHausJsonText L (write (hausJson v)) = .ok v := by
   have hw := hausJson_wellFormed hu
-  simp only [readHausJsonText, parseText_write (strict := true) hw ((hausJson_fits hL hfit).textLimits _), bind,
+  simp only [readHausJsonText, parseText_write (strict := true) hw (hausJson_fits hL hfit) hlen, bind,
     Except.bind,
-    fromHausJson_hausJson v hwf, checkFits, hfit, ↓reduceIte]
+    fromHausJson_hausJson v hwf, checkFits, overLimit_of_fits hfit]
 
 /--
 **Self-describing JSON text round trip** (§16.2): reading the text of the
@@ -42,17 +42,28 @@ self-describing JSON of a well-formed value without duplicate keys gives the
 value back, when the value is within the limits. Its self-describing JSON is
 then too (`hausJson_fits`), when the limits leave room for the form's member
 names, number literals and version (`SelfDescribingOk`, true of the
-defaults). Its text holds no raw character the strict reader rejects: the
+defaults). `hlen`: the text is within the reader's text limit, which a writer
+doesn't apply (§16); `readHausJson_writeHausJson_raised`
+is the same without it. The text holds no raw character the strict reader rejects: the
 writer escapes them (`JSON.write_clean`), and `JSON.parseText_write` holds
 in strict mode too.
 -/
 theorem readHausJson_writeHausJson {L : Limits} {v : Value} (hwf : v.wf = true) (hu : UniqueKeys v)
-    (hL : L.SelfDescribingOk) (hfit : v.fits L = true) :
+    (hL : L.SelfDescribingOk) (hfit : v.fits L = true) (hlen : (writeHausJson v).length ≤ L.maxTextLength) :
     readHausJson L (writeHausJson v) = .ok v := by
   obtain ⟨c, r, he, hc⟩ := write_head (hausJson_wellFormed hu)
   unfold readHausJson writeHausJson
   rw [he, dropBom_start hc, ← he]
-  exact readHausJsonText_write hwf hu hL hfit
+  exact readHausJsonText_write hwf hu hL hfit hlen
+
+/-- The same for a text of any length, with the reader's text limit raised to it (`textLimits`). -/
+theorem readHausJson_writeHausJson_raised {L : Limits} {v : Value} (hwf : v.wf = true) (hu : UniqueKeys v)
+    (hL : L.SelfDescribingOk) (hfit : v.fits L = true) :
+    readHausJson (textLimits L (writeHausJson v)) (writeHausJson v) = .ok v := by
+  have hm := Nat.le_max_left L.maxTextLength (writeHausJson v).length
+  refine readHausJson_writeHausJson hwf hu ⟨Nat.le_trans hL.1 hm, Nat.le_trans hL.2.1 hm, hL.2.2⟩ ?_
+    (Nat.le_max_right _ _)
+  exact Value.fits_widen hm hfit
 
 /--
 **Self-describing JSON Lines round trip** (§16, "Streams"): one envelope per
@@ -91,7 +102,7 @@ theorem readHausJsonLines_writeHausJsonLines {L : Limits} {vs : List Value} (hwf
       (fun x hx => hfit x (List.mem_cons_of_mem _ hx)) (fun x hx => hlen x (List.mem_cons_of_mem _ hx))
     have h2 : ¬ (write (hausJson v)).length > L.maxTextLength := Nat.not_lt.mpr (hlen v (by simp))
     simp only [List.map_cons, List.mapM_cons, h1, h2, Bool.false_eq_true, ↓reduceIte,
-      readHausJsonText_write (hwf v (by simp)) (hu v (by simp)) hL (hfit v (by simp)), ih]
+      readHausJsonText_write (hwf v (by simp)) (hu v (by simp)) hL (hfit v (by simp)) (hlen v (by simp)), ih]
     rfl
 
 end JSON
@@ -117,20 +128,32 @@ duplicate keys and its encoding is within the limits. The JSON is well formed
 (`toJson_wellFormed`) and within the JSON limits (`toJson_fits`), when the
 limits leave room for schema-based JSON's member names and numbers in
 strings (`SchemaBasedOk`, the same as `SelfDescribingOk`, true of the defaults).
+`hlen`: the text is within the reader's text limit, which a writer doesn't
+apply (§16); `readJson_write_raised` is the same without it.
 -/
 theorem readJson_write {L : Limits} {env : Env} {t : Ty} {v : Value} {x : Typed} {j : JSON}
     (h : decode env t v = .ok x) (hv : v.wf = true) (hu : UniqueKeys v) (hj : toJson env t x = .ok j)
-    (hL : L.SchemaBasedOk) (hfit : (encode x).fits L = true) :
+    (hL : L.SchemaBasedOk) (hfit : (encode x).fits L = true) (hlen : (JSON.write j).length ≤ L.maxTextLength) :
     readJson L env t (JSON.write j) = .ok x := by
-  simp [readJson, JSON.parseDepth_write (toJson_wellFormed h hu hj) ((toJson_fits hL h hfit hj).textLimits _), bind,
+  simp [readJson, JSON.parseDepth_write (toJson_wellFormed h hu hj) (toJson_fits hL h hfit hj) hlen, bind,
     Except.bind,
-    schemaBased_round_trip h hv hj, Except.mapError, hfit]
+    schemaBased_round_trip h hv hj, Except.mapError, JSON.overLimit_of_fits hfit]
 
-/-- The self-describing text round trip for every parsed value within the limits it is read with. -/
+/-- The same for a text of any length, with the reader's text limit raised to it (`textLimits`). -/
+theorem readJson_write_raised {L : Limits} {env : Env} {t : Ty} {v : Value} {x : Typed} {j : JSON}
+    (h : decode env t v = .ok x) (hv : v.wf = true) (hu : UniqueKeys v) (hj : toJson env t x = .ok j)
+    (hL : L.SchemaBasedOk) (hfit : (encode x).fits L = true) :
+    readJson (JSON.textLimits L (JSON.write j)) env t (JSON.write j) = .ok x := by
+  have hm := Nat.le_max_left L.maxTextLength (JSON.write j).length
+  exact readJson_write h hv hu hj ⟨Nat.le_trans hL.1 hm, Nat.le_trans hL.2.1 hm, hL.2.2⟩
+    (Value.fits_widen hm hfit) (Nat.le_max_right _ _)
+
+/-- The self-describing text round trip for every parsed value within the limits it is read with, its text too. -/
 theorem hausJson_text_parsed {L L' : Limits} {input : Text} {vs : List Value} (h : Parser.parse L input = .ok vs)
-    {v : Value} (hv : v ∈ vs) (hL : L'.SelfDescribingOk) (hfit : v.fits L' = true) :
+    {v : Value} (hv : v ∈ vs) (hL : L'.SelfDescribingOk) (hfit : v.fits L' = true)
+    (hlen : (JSON.writeHausJson v).length ≤ L'.maxTextLength) :
     JSON.readHausJson L' (JSON.writeHausJson v) = .ok v :=
-  JSON.readHausJson_writeHausJson (parse_wf h v hv) (parse_uniqueKeys h v hv) hL hfit
+  JSON.readHausJson_writeHausJson (parse_wf h v hv) (parse_uniqueKeys h v hv) hL hfit hlen
 
 /--
 A parsed file's values as self-describing JSON Lines (§16, "Streams"), one
@@ -148,8 +171,9 @@ theorem hausJsonLines_text_parsed {L L' : Limits} {input : Text} {vs : List Valu
 theorem schemaBased_text_parsed {L L' : Limits} {input : Text} {vs : List Value} (h : Parser.parse L input = .ok vs)
     {v : Value} (hv : v ∈ vs) {env : Env} {t : Ty} {x : Typed} {j : JSON}
     (hx : decode env t v = .ok x) (hj : toJson env t x = .ok j)
-    (hL : L'.SchemaBasedOk) (hfit : (encode x).fits L' = true) :
+    (hL : L'.SchemaBasedOk) (hfit : (encode x).fits L' = true)
+    (hlen : (JSON.write j).length ≤ L'.maxTextLength) :
     readJson L' env t (JSON.write j) = .ok x :=
-  readJson_write hx (parse_wf h v hv) (parse_uniqueKeys h v hv) hj hL hfit
+  readJson_write hx (parse_wf h v hv) (parse_uniqueKeys h v hv) hj hL hfit hlen
 
 end Haus

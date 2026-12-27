@@ -100,17 +100,35 @@ def leaf (L : Limits) (v : Value) (hv : v.Valid) : Except Code Built :=
   if writtenLength v ≤ L.maxTextLength then .ok ⟨v, writtenLength v, v.depth, hv, rfl, rfl⟩ else .error .textTooLong
 
 /--
+A hex or binary literal's value is at least 2 to this power, unless it is 0:
+each digit after the leading zeros but the first gives all its bits. 0 for a
+decimal literal.
+-/
+def radixBits (lit : Text) : Nat :=
+  let significant (ds : Text) : Nat := (ds.dropWhile (hexValue · == 0)).length - 1
+  match (Parser.lexMinus lit).2.filter (· != '_') with
+  | '0' :: 'x' :: ds => 4 * significant ds
+  | '0' :: 'b' :: ds => significant ds
+  | _ => 0
+
+/-- The digits alone say that the decimal form is over the number limit (§11): 832 hex or 3323 binary ones by default. -/
+def surelyTooLong (L : Limits) (lit : Text) : Bool := Nat.log2 (10 ^ L.maxNumberLength) < radixBits lit
+
+/--
 A number from a literal in any spelling (§11), normalized as the parser
 does: `1E+05` is `1e5`, `0xFF` is `255`. Text that isn't one number literal
 (`01`, `NaN`, empty) is `invalid-number`. The number limits (§7) are
 measured on the normalized literal, as it is written: `number-too-long`,
-`exponent-too-large` (§11).
+`exponent-too-large` (§11). A long hex or binary literal is refused by the
+number of its digits, before it is converted (`surelyTooLong`); the result is
+the same (`num_eq`).
 -/
 def num (L : Limits) (lit : String) : Except Code Built :=
   match Parser.lexNumber lit.toList with
   | some n =>
     if n.rest = [] then
-      if hs : isNormalLit (normalizeNumber n.literal).toList = true then
+      if surelyTooLong L n.literal then .error .numberTooLong
+      else if hs : isNormalLit (normalizeNumber n.literal).toList = true then
         if JSON.numberFits L (normalizeNumber n.literal).toList then
           leaf L (.num (normalizeNumber n.literal)) ⟨by simp [Value.wf, hs], .num _⟩
         else .error (JSON.tokenCode L (normalizeNumber n.literal).toList)
@@ -214,12 +232,131 @@ theorem num_fits {L : Limits} {lit : String} {b : Built} (h : num L lit = .ok b)
   split at h
   · split at h
     · split at h
+      · cases h
+      split at h
       · split at h
         · rw [leaf_value h]; simp_all [Value.fits, Value.depth, Value.leaves]
         · cases h
       · cases h
     · cases h
   · cases h
+
+/-! ## A long hex or binary literal is refused by its digits (§7.1, §11) -/
+
+/-- A value of `k + 1` digits, the first not 0, is at least `b ^ k`. -/
+theorem pow_le_digitsValue (b : Nat) : ∀ ds : Text,
+    0 < (ds.dropWhile (hexValue · == 0)).length - 1 →
+    b ^ ((ds.dropWhile (hexValue · == 0)).length - 1) ≤ digitsValue b ds
+  | [], h => by simp at h
+  | c :: ds, h => by
+    have grow : ∀ (ds : Text) (n : Nat), n * b ^ ds.length ≤ ds.foldl (fun n c => n * b + hexValue c) n := by
+      intro ds
+      induction ds with
+      | nil => intro n; simp
+      | cons d ds ih =>
+        intro n
+        refine Nat.le_trans ?_ (ih (n * b + hexValue d))
+        rw [List.length_cons, Nat.pow_succ, Nat.mul_comm (b ^ _) b, ← Nat.mul_assoc]
+        exact Nat.mul_le_mul_right _ (Nat.le_add_right _ _)
+    by_cases h0 : hexValue c = 0
+    · simp only [List.dropWhile_cons, h0, beq_self_eq_true, ↓reduceIte] at h ⊢
+      simpa [digitsValue, h0] using pow_le_digitsValue b ds h
+    · have hz : (hexValue c == 0) = false := by simpa using h0
+      simp only [List.dropWhile_cons, hz, Bool.false_eq_true, ↓reduceIte, List.length_cons, Nat.add_sub_cancel,
+        digitsValue, List.foldl_cons, Nat.zero_mul, Nat.zero_add]
+      exact Nat.le_trans (Nat.le_mul_of_pos_left _ (Nat.pos_of_ne_zero h0)) (grow ds (hexValue c))
+
+/-- A number of at least `10 ^ n` has more than `n` digits. -/
+theorem lt_toDigits_length {n v : Nat} (h : 10 ^ n ≤ v) : n < (Nat.toDigits 10 v).length := by
+  rcases Nat.eq_zero_or_pos n with rfl | hn
+  · exact Nat.length_toDigits_pos
+  · exact Nat.lt_of_not_le fun h1 => absurd ((Nat.length_toDigits_le_iff (by decide) hn).mp h1) (by omega)
+
+/-- **What is refused by its digits is too long**: its normalized literal is over the number limit. -/
+theorem surelyTooLong_sound {L : Limits} {lit : Text} (h : surelyTooLong L lit = true) :
+    L.maxNumberLength < (normalizeNumber lit).length := by
+  have hn : normalizeNumber lit = normalizeBody ((Parser.lexMinus lit).1 == ['-']) (Parser.lexMinus lit).2 := by
+    unfold normalizeNumber Parser.lexMinus; split
+    · rfl
+    · rename_i h1; split
+      · exact absurd rfl (h1 _)
+      · rfl
+  -- The value is at least 2 ^ radixBits, which is more than 10 ^ n.
+  have long : ∀ (neg : Bool) (v : Nat), 2 ^ radixBits lit ≤ v →
+      L.maxNumberLength < (signText neg ++ toString v).length := by
+    intro neg v hv
+    have h1 : 10 ^ L.maxNumberLength < 2 ^ radixBits lit :=
+      (Nat.log2_lt (Nat.ne_of_gt (Nat.pow_pos (by decide)))).mp (by simpa [surelyTooLong] using h)
+    have h2 := lt_toDigits_length (Nat.le_of_lt (Nat.lt_of_lt_of_le h1 hv))
+    have h3 : (toString v).length = (Nat.toDigits 10 v).length := by
+      simp [toString, Nat.repr, String.length_ofList]
+    rw [String.length_append, h3]; omega
+  have hpos : 0 < radixBits lit := by
+    simp only [surelyTooLong, decide_eq_true_eq] at h; omega
+  rw [hn]
+  unfold normalizeBody
+  unfold radixBits at hpos long
+  split
+  · rename_i ds heq
+    simp only [heq] at hpos long
+    refine long _ _ ?_
+    rw [Nat.pow_mul]
+    exact pow_le_digitsValue 16 ds (by omega)
+  · rename_i ds heq
+    simp only [heq] at hpos long
+    exact long _ _ (pow_le_digitsValue 2 ds (by omega))
+  · rename_i h1 h2
+    split at hpos
+    · rename_i ds heq; exact absurd heq (h1 ds)
+    · rename_i ds heq; exact absurd heq (h2 ds)
+    · exact absurd hpos (Nat.lt_irrefl 0)
+
+/-- A lexed literal is normalized to a normal one: `invalid-number` comes only from the lexer. -/
+theorem lexed_normal {t : Text} {n : Parser.Lexed} (h : Parser.lexNumber t = some n) :
+    isNormalLit (normalizeNumber n.literal).toList = true := by
+  -- Within limits as large as the literal itself.
+  let L : Limits := { maxNumberLength := 4 * n.literal.length + 1, maxExponent := expMagnitude n.exponent }
+  refine normalLit_number (L := L) ?_
+  have hlen : n.literal.length ≤ L.maxNumberLength := by simp only [L]; omega
+  rcases (Sound.lexNumber_spec t n h).2 with ⟨s, i, f, hs, hi, hf, he, hlit⟩ | ⟨s, ds, hs, hd, hlit, -⟩ |
+    ⟨s, ds, hs, hd, hlit, -⟩
+  · rw [hlit] at hlen ⊢; exact .decimal s i f _ hs hi hf he (Nat.le_refl _) hlen
+  · have hh : (ds.filter (· != '_')).length ≤ L.maxHexDigits := by
+      rw [L.maxHexDigits_iff]
+      have h1 : (ds.filter (· != '_')).length ≤ n.literal.length := by
+        rw [hlit]; refine Nat.le_trans (List.length_filter_le _ _) ?_; simp; omega
+      calc 16 ^ (ds.filter (· != '_')).length ≤ 16 ^ n.literal.length := Nat.pow_le_pow_right (by decide) h1
+        _ ≤ (10 ^ 4) ^ n.literal.length := Nat.pow_le_pow_left (by decide) _
+        _ = 10 ^ (L.maxNumberLength - 1) := by rw [← Nat.pow_mul]; rfl
+    rw [hlit] at hlen ⊢; exact .hex s ds hs hd hlen hh
+  · rw [hlit] at hlen ⊢; exact .binary s ds hs hd hlen
+
+/-- **Refusing by the digits changes no result**: `num` is what it is without `surelyTooLong`. -/
+theorem num_eq (L : Limits) (lit : String) :
+    num L lit = match Parser.lexNumber lit.toList with
+      | some n =>
+        if n.rest = [] then
+          if hs : isNormalLit (normalizeNumber n.literal).toList = true then
+            if JSON.numberFits L (normalizeNumber n.literal).toList then
+              leaf L (.num (normalizeNumber n.literal)) ⟨by simp [Value.wf, hs], .num _⟩
+            else .error (JSON.tokenCode L (normalizeNumber n.literal).toList)
+          else .error .invalidNumber
+        else .error .invalidNumber
+      | none => .error .invalidNumber := by
+  unfold num
+  split
+  · rename_i n hl
+    split
+    · by_cases h : surelyTooLong L n.literal = true
+      · have hlen := surelyTooLong_sound h
+        rw [← String.length_toList] at hlen
+        have hs : isNormalLit (normalizeNumber n.literal).toList = true := lexed_normal hl
+        have hf : JSON.numberFits L (normalizeNumber n.literal).toList = false := by
+          simp only [JSON.numberFits, Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega
+        simp [h, hs, hf, JSON.tokenCode, hlen]
+      · simp [h]
+    · rfl
+  · rfl
 
 /-! ## Total afterwards (§11, §12)
 
@@ -279,6 +416,12 @@ private def D : Limits := {}
 #guard num D "1e6145" matches .error .exponentTooLarge
 -- A hex literal is measured as its decimal form: 830 hex digits of `f` are more than 1000 decimal digits.
 #guard num D ("0x" ++ String.ofList (List.replicate 840 'f')) matches .error .numberTooLong
+-- Refused before it is converted: 832 hex digits after the zeros, 3323 binary ones. Shorter ones are converted.
+#guard surelyTooLong D ("-0x00_1".toList ++ List.replicate 831 '0') && !surelyTooLong D ("0x".toList ++ List.replicate 831 'f')
+#guard surelyTooLong D ("0b".toList ++ List.replicate 3323 '1') && !surelyTooLong D ("0b".toList ++ List.replicate 3322 '1')
+#guard !surelyTooLong D ("0x".toList ++ List.replicate 5000 '0') && !surelyTooLong D (List.replicate 5000 '9')
+#guard num D ("0x" ++ String.ofList (List.replicate 5000 '0')) matches .ok ⟨.num "0", _, _, _, _, _⟩
+#guard num D ("0b" ++ String.ofList (List.replicate 100000 '1')) matches .error .numberTooLong
 -- 600 digits with a `_` between each two: 1199 characters as written, 600 as normalized.
 #guard (num D ("_".intercalate (List.replicate 600 "1"))).toOption.isSome
 -- Lengths of strings, byte strings, keys and tags.

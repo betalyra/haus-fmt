@@ -444,7 +444,7 @@ theorem recordCase_roundTrip {env : Env} {F : Nat} {o : String} {closed : Bool} 
       · obtain ⟨ys, rfl, hys⟩ := IH (by simpa using ht)
         simp only [hn, he, Bool.false_eq_true, ↓reduceIte, hc, ht] at h
         obtain ⟨ms, hms, rfl⟩ := map_ok.mp h
-        obtain ⟨hk, hr⟩ := hys ms (under_ok.mp hms)
+        obtain ⟨hk, hr⟩ := hys ms hms
         rw [fromJsonC_none _ hn, readCore.eq_def]
         simp only [Bool.false_eq_true, ↓reduceIte, he, List.lookup, beq_self_eq_true, htag, Bool.not_true, hc, ht,
           missingJ?_cons _ hk, readFields_tag, hr, Except.map]
@@ -477,10 +477,10 @@ theorem positional_roundTrip {env : Env} {F : Nat} {o : String} {closed : Bool} 
         obtain ⟨y, rfl, hy⟩ := IHone a hts
         simp only [hn] at h
         cases hw : whnf env env.fuel a with
-        | error r => simp [hw, fail] at h
+        | error r => simp [hw, fail, under] at h
         | ok p =>
           obtain ⟨s', c'⟩ := p
-          simp only [hw] at h
+          simp only [hw, under_ok] at h
           have hj : j ≠ .null := fun e => toJsonC_null (nullArg?_next hn hw) y (e ▸ h)
           rw [fromJsonC_some hn hj hw, hy j (by rw [toJsonF_eq _ hw]; exact h)]
           rfl
@@ -809,10 +809,9 @@ theorem recordCase_err {env : Env} {F : Nat} {o : String} {closed : Bool} {cases
       obtain ⟨ys, rfl, hys⟩ := IH
       simp only [hn, he, Bool.false_eq_true, ↓reduceIte, hc] at h
       by_cases ht : hasReservedField fields = true
-      · simp only [ht, ↓reduceIte, Except.error.injEq] at h; subst h; rfl
+      · simp only [ht, ↓reduceIte, reject, fail, Except.error.injEq] at h; subst h; rfl
       · simp only [ht, Bool.false_eq_true, ↓reduceIte] at h
-        obtain ⟨e', he', hr⟩ := under_error (map_error h)
-        exact hr.trans (hys e' he')
+        exact hys e (map_error h)
 
 theorem positional_err {env : Env} {F : Nat} {o : String} {closed : Bool} {cases : List Case} {tag tag' : String}
     {ts : List Ty} {ys : List Typed} {b : Bool} {e : Error}
@@ -839,7 +838,8 @@ theorem positional_err {env : Env} {F : Nat} {o : String} {closed : Bool} {cases
       · injection h2 with _ hts
         obtain ⟨y, rfl, hy⟩ := IHone a hts
         simp only [hn] at h
-        exact hy e h
+        obtain ⟨e', he', hr⟩ := under_error h
+        exact hr.trans (hy e' he')
     | none =>
       have he := isEnum_false (closed := closed) hc rfl
       simp only [hn, he, Bool.false_eq_true, ↓reduceIte, hc] at h

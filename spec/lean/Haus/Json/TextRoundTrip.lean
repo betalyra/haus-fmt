@@ -274,21 +274,9 @@ theorem strChars_write {L : Limits} {strict : Bool} : ∀ (cs : List Char) (fuel
     simp
 
 theorem strChars_writeString {L : Limits} {strict : Bool} (s : String) (rest : Text) (h : s.length ≤ L.maxTextLength) :
-    strChars L strict ((s.toList.flatMap escape ++ '"' :: rest).length + 1) (s.toList.flatMap escape ++ '"' :: rest) [] 0 =
-      .ok (s, rest) := by
-  have hle : ∀ cs : List Char, cs.length ≤ (cs.flatMap escape).length := by
-    intro cs
-    induction cs with
-    | nil => simp
-    | cons c cs ih =>
-      have : 1 ≤ (escape c).length := by
-        unfold escape; split <;> try simp
-        split <;> simp [hex4Of]
-      simp only [List.flatMap_cons, List.length_append, List.length_cons]
-      omega
-  have := hle s.toList
+    strChars L strict (L.maxTextLength + 2) (s.toList.flatMap escape ++ '"' :: rest) [] 0 = .ok (s, rest) := by
   rw [strChars_write s.toList _ [] 0 rest (by simp [String.length_toList, h])
-    (by simp only [List.length_append, List.length_cons]; omega)]
+    (by rw [String.length_toList]; omega)]
   simp [String.ofList_toList]
 
 /-- What `escape` writes needs no escape. -/
@@ -485,9 +473,6 @@ theorem numStop_close : NumStop (']' :: r) := numStop_cons rfl
 theorem numStop_brace : NumStop ('}' :: r) := numStop_cons rfl
 theorem numStop_comma : NumStop (',' :: r) := numStop_cons rfl
 
-theorem not_contains {keys : List String} {k : String} (h : k ∉ keys) : keys.contains k = false := by
-  simpa using h
-
 /--
 The reader's three functions read back what the writer writes, given enough
 fuel: a value (`value`), array items after the first `[` (`items`) and object
@@ -499,8 +484,8 @@ theorem read_write : ∀ fuel : Nat,
     (∀ (xs : List JSON) (d : Nat) (rest : Text) (acc : List JSON), xs ≠ [] → (∀ x ∈ xs, WellFormed x) →
       (∀ x ∈ xs, Fits L d x) → (writeItems xs).length < fuel →
       items L strict fuel d (writeItems xs ++ ']' :: rest) acc = .ok (.arr (acc.reverse ++ xs), rest)) ∧
-    (∀ (ms : List (String × JSON)) (d : Nat) (rest : Text) (acc : List (String × JSON)) (keys : List String),
-      ms ≠ [] → (ms.map (·.1)).Nodup → (∀ m ∈ ms, m.1 ∉ keys) → (∀ m ∈ ms, WellFormed m.2) →
+    (∀ (ms : List (String × JSON)) (d : Nat) (rest : Text) (acc : List (String × JSON)) (keys : Linear.KeySet),
+      ms ≠ [] → (ms.map (·.1)).Nodup → (∀ m ∈ ms, keys.mem (Linear.keyBits m.1.toList) = false) → (∀ m ∈ ms, WellFormed m.2) →
       (∀ m ∈ ms, m.1.length ≤ L.maxTextLength) → (∀ m ∈ ms, Fits L d m.2) →
       (writeMembers ms).length < fuel →
       members L strict fuel d (writeMembers ms ++ '}' :: rest) acc keys = .ok (.obj (acc.reverse ++ ms), rest))
@@ -549,7 +534,7 @@ theorem read_write : ∀ fuel : Nat,
           match ms, hnd, hms, hks, hfm with
           | [], _, _, _, _ => simp [value, writeMembers, skipWs_brace]
           | (k, x) :: ms, hnd, hms, hks, hfm =>
-            have := hm ((k, x) :: ms) d rest [] [] (List.cons_ne_nil _ _) hnd (by simp) hms hks hfm (by omega)
+            have := hm ((k, x) :: ms) d rest [] .empty (List.cons_ne_nil _ _) hnd (by simp) hms hks hfm (by omega)
             have he : writeMembers ((k, x) :: ms) = '"' :: (writeMembers ((k, x) :: ms)).tail := by
               cases ms <;> simp [writeMembers, writeString]
             rw [he] at this ⊢
@@ -595,12 +580,14 @@ theorem read_write : ∀ fuel : Nat,
         rw [he] at hx
         simp only [List.cons_append] at hx
         have hnd' := List.nodup_cons.mp hnd
-        have h2 := hm (m :: ms) d rest ((k, x) :: acc) (k :: keys) (List.cons_ne_nil _ _) hnd'.2
+        have h2 := hm (m :: ms) d rest ((k, x) :: acc) (keys.insert (Linear.keyBits k.toList))
+          (List.cons_ne_nil _ _) hnd'.2
           (by
-            intro m' hm' hmk
-            rcases List.mem_cons.mp hmk with h | h
-            · exact hnd'.1 (List.mem_map.mpr ⟨m', hm', h⟩)
-            · exact hk m' (List.mem_cons_of_mem _ hm') h)
+            intro m' hm'
+            have hne : Linear.keyBits m'.1.toList ≠ Linear.keyBits k.toList := fun h =>
+              hnd'.1 (List.mem_map.mpr ⟨m', hm', String.toList_inj.mp (Linear.keyBits_inj h)⟩)
+            rw [Linear.KeySet.mem_insert, beq_false_of_ne hne, hk m' (List.mem_cons_of_mem _ hm')]
+            rfl)
           (fun z hz => hw z (by simp [hz])) (fun z hz => hs z (by simp [hz]))
           (fun z hz => hf z (by simp [hz])) (by omega)
         rw [hm', List.cons_append] at h2
@@ -621,30 +608,52 @@ theorem dropBom_start {c : Char} {r : Text} (h : Start c) : dropBom (c :: r) = c
   · rename_i heq; cases heq; exact absurd rfl h.2.2
   · rfl
 
-/-- One JSON text, nested at most `d`, without a byte order mark. -/
-theorem parseText_write {j : JSON} {d : Nat} (hw : WellFormed j) (hf : Fits L d j) :
-    parseText L strict d (write j) = .ok j := by
+/-- One JSON text, nested at most `d`, without a byte order mark. `hlen`: it is within the text limit (§16). -/
+theorem parseText_write {j : JSON} {d : Nat} (hw : WellFormed j) (hf : Fits L d j)
+    (hlen : (write j).length ≤ L.maxTextLength) : parseText L strict d (write j) = .ok j := by
   obtain ⟨c, r, he, hc⟩ := write_head hw
   have hv := value_write (strict := strict) (fuel := 2 * (write j).length + 4) (rest := []) hw hf (by omega) numStop_nil
   rw [List.append_nil, he] at hv
   unfold parseText
-  rw [he, skipWs_start hc, hv]
+  rw [ite_eq_right (Nat.not_lt.mpr hlen), he, skipWs_start hc, hv]
   rfl
 
-theorem parseDepth_write {j : JSON} {d : Nat} (hw : WellFormed j) (hf : Fits L d j) :
-    parseDepth L d (write j) = .ok j := by
+/--
+Whatever is written reads back with the text limit raised to its length: a
+writer applies none (§16), and a value's strings are within its own limits.
+-/
+theorem parseText_write_raised {j : JSON} {d : Nat} (hw : WellFormed j) (hf : Fits L d j) :
+    parseText (textLimits L (write j)) strict d (write j) = .ok j :=
+  parseText_write hw (hf.textLimits _) (Nat.le_max_right _ _)
+
+/-- **A text over the text limit is `text-too-long`**, whatever it holds (§7.2, §16). -/
+theorem parseText_too_long {d : Nat} {t : Text} (h : L.maxTextLength < t.length) :
+    ∃ e, parseText L strict d t = .error e ∧ e.code = .textTooLong :=
+  ⟨_, ite_eq_left h, rfl⟩
+
+/-- A text that is read is within the text limit. -/
+theorem parseText_length {d : Nat} {t : Text} {j : JSON} (h : parseText L strict d t = .ok j) :
+    t.length ≤ L.maxTextLength := by
+  unfold parseText at h
+  split at h
+  · cases h
+  · omega
+
+theorem parseDepth_write {j : JSON} {d : Nat} (hw : WellFormed j) (hf : Fits L d j)
+    (hlen : (write j).length ≤ L.maxTextLength) : parseDepth L d (write j) = .ok j := by
   obtain ⟨c, r, he, hc⟩ := write_head hw
   unfold parseDepth
-  rw [he, dropBom_start hc, ← he, parseText_write hw hf]
+  rw [he, dropBom_start hc, ← he, parseText_write hw hf hlen]
 
 /--
 **JSON text reads back** (§16): reading what the writer writes gives the same
-JSON, for every well-formed value within the limits. Exactly the same value:
-members in the same order, numbers with the same text.
+JSON, for every well-formed value within the limits whose text is within the
+text limit. Exactly the same value: members in the same order, numbers with
+the same text.
 -/
-theorem parse_write {j : JSON} (hw : WellFormed j) (hf : Fits L (jsonDepth L) j) :
-    parse L (write j) = .ok j :=
-  parseDepth_write hw hf
+theorem parse_write {j : JSON} (hw : WellFormed j) (hf : Fits L (jsonDepth L) j)
+    (hlen : (write j).length ≤ L.maxTextLength) : parse L (write j) = .ok j :=
+  parseDepth_write hw hf hlen
 
 /-! ## JSON Lines -/
 
@@ -690,10 +699,12 @@ theorem lines_writeLines {js : List JSON} (h : ∀ j ∈ js, WellFormed j) : lin
 
 /--
 **JSON Lines read back** (§16, "Streams"): reading the lines written for a
-list of values gives the same values, each well formed and within the limits.
+list of values gives the same values, each well formed and within the limits,
+as its line is.
 -/
 theorem parseLines_writeLines {js : List JSON} (hw : ∀ j ∈ js, WellFormed j)
-    (hf : ∀ j ∈ js, Fits L (jsonDepth L) j) : parseLines L (writeLines js) = .ok js := by
+    (hf : ∀ j ∈ js, Fits L (jsonDepth L) j) (hlen : ∀ j ∈ js, (write j).length ≤ L.maxTextLength) :
+    parseLines L (writeLines js) = .ok js := by
   have hb : dropBom (writeLines js) = writeLines js := by
     cases js with
     | nil => rfl
@@ -712,7 +723,9 @@ theorem parseLines_writeLines {js : List JSON} (hw : ∀ j ∈ js, WellFormed j)
       | nil => exact absurd h (write_ne_nil (hw j (by simp)))
       | cons _ _ => rfl
     have ih := ih (fun x hx => hw x (List.mem_cons_of_mem _ hx)) (fun x hx => hf x (List.mem_cons_of_mem _ hx))
-    simp only [List.map_cons, List.mapM_cons, h1, parseText_write (hw j (by simp)) (hf j (by simp)), ih]
+      (fun x hx => hlen x (List.mem_cons_of_mem _ hx))
+    simp only [List.map_cons, List.mapM_cons, h1,
+      parseText_write (hw j (by simp)) (hf j (by simp)) (hlen j (by simp)), ih]
     rfl
 
 /-! ## Only such values are read -/
@@ -767,7 +780,7 @@ theorem read_sound : ∀ fuel : Nat,
     (∀ d t j r, value L strict fuel d t = .ok (j, r) → WellFormed j ∧ Fits L d j) ∧
     (∀ d t acc j r, (∀ x ∈ acc, WellFormed x ∧ Fits L d x) → items L strict fuel d t acc = .ok (j, r) →
       ∃ xs, j = .arr xs ∧ ∀ x ∈ xs, WellFormed x ∧ Fits L d x) ∧
-    (∀ d t acc keys j r, keys = acc.map (·.1) → (acc.map (·.1)).Nodup →
+    (∀ d t acc keys j r, Linear.KeysOf keys acc → (acc.map (·.1)).Nodup →
       (∀ m ∈ acc, m.1.length ≤ L.maxTextLength ∧ WellFormed m.2 ∧ Fits L d m.2) →
       members L strict fuel d t acc keys = .ok (j, r) →
       ∃ ms, j = .obj ms ∧ (ms.map (·.1)).Nodup ∧
@@ -789,7 +802,7 @@ theorem read_sound : ∀ fuel : Nat,
         simp only [Nat.add_sub_cancel] at h
         split at h
         · cases h; exact ⟨.obj [] (by simp) (by simp), .obj _ _ (by simp) (by simp)⟩
-        · obtain ⟨ms, rfl, hnd, hms⟩ := hm _ _ _ _ _ _ rfl (by simp) (by simp) h
+        · obtain ⟨ms, rfl, hnd, hms⟩ := hm _ _ _ _ _ _ .empty (by simp) (by simp) h
           exact ⟨.obj _ hnd (fun m hm => (hms m hm).2.1),
             .obj _ _ (fun m hm => (hms m hm).1) (fun m hm => (hms m hm).2.2)⟩
       · split at h
@@ -801,7 +814,7 @@ theorem read_sound : ∀ fuel : Nat,
         · obtain ⟨xs, rfl, hxs⟩ := hi _ _ _ _ _ (by simp) h
           exact ⟨.arr _ (fun x hx => (hxs x hx).1), .arr _ _ (fun x hx => (hxs x hx).2)⟩
       · rename_i r0
-        cases hs : strChars L strict (r0.length + 1) r0 [] 0 with
+        cases hs : strChars L strict (L.maxTextLength + 2) r0 [] 0 with
         | error e => rw [hs] at h; cases h
         | ok p =>
           rw [hs] at h
@@ -848,14 +861,16 @@ theorem read_sound : ∀ fuel : Nat,
           · cases h
           rename_i q hq
           obtain ⟨hqw, hqf⟩ := hv _ _ _ _ hq
-          have hnk' : p.1 ∉ acc.map (·.1) := by subst hk; simpa using hnk
+          have hnk' : p.1 ∉ acc.map (·.1) := by
+            rw [hk p.1] at hnk
+            simpa using hnk
           have hacc' : ∀ m ∈ (p.1, q.1) :: acc, m.1.length ≤ L.maxTextLength ∧ WellFormed m.2 ∧ Fits L d m.2 := by
             intro m hm
             rcases List.mem_cons.mp hm with rfl | hm
             · exact ⟨hlen, hqw, hqf⟩
             · exact hacc m hm
           split at h
-          · exact hm _ _ ((p.1, q.1) :: acc) _ _ _ (by simp [hk])
+          · exact hm _ _ ((p.1, q.1) :: acc) _ _ _ (hk.cons p.1 q.1)
               (show (((p.1, q.1) :: acc).map (·.1)).Nodup from List.nodup_cons.mpr ⟨hnk', hnd⟩) hacc' h
           · cases h
             refine ⟨_, rfl, ?_, fun m hm => hacc' m (List.mem_reverse.mp hm)⟩
@@ -871,6 +886,8 @@ theorem parseText_sound {d : Nat} {t : Text} {j : JSON} (h : parseText L strict 
   simp only [parseText, bind, Except.bind] at h
   split at h
   · cases h
+  split at h
+  · cases h
   rename_i p hp
   split at h
   · cases h; exact (read_sound _).1 _ _ _ _ hp
@@ -883,9 +900,14 @@ conditions of `parse_write` are exactly those of the values `parse` returns.
 theorem parse_sound {t : Text} {j : JSON} (h : parse L t = .ok j) : WellFormed j ∧ Fits L (jsonDepth L) j :=
   parseText_sound h
 
-/-- **The written text reads back exactly when** the value is well formed and within the limits. -/
-theorem parse_write_iff {j : JSON} : parse L (write j) = .ok j ↔ WellFormed j ∧ Fits L (jsonDepth L) j :=
-  ⟨parse_sound, fun ⟨hw, hf⟩ => parse_write hw hf⟩
+/-- **The written text reads back exactly when** the value is well formed and within the limits, and the text too. -/
+theorem parse_write_iff {j : JSON} : parse L (write j) = .ok j ↔
+    WellFormed j ∧ Fits L (jsonDepth L) j ∧ (write j).length ≤ L.maxTextLength := by
+  refine ⟨fun h => ⟨(parse_sound h).1, (parse_sound h).2, ?_⟩, fun ⟨hw, hf, hlen⟩ => parse_write hw hf hlen⟩
+  obtain ⟨c, r, he, hc⟩ := write_head (parse_sound h).1
+  unfold parse parseDepth at h
+  rw [he, dropBom_start hc, ← he] at h
+  exact parseText_length h
 
 theorem mapM_sound {α ε : Type} {f : α → Except ε JSON} {P : JSON → Prop} (hf : ∀ a j, f a = .ok j → P j) :
     ∀ {l : List α} {js : List JSON}, l.mapM f = .ok js → ∀ j ∈ js, P j
