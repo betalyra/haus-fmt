@@ -756,3 +756,15 @@ fn many_empty_readings_are_rejected_at_once() {
     fails(&clause(&format!("s is {} \"a\"", parts.join(" "))), Code::Invalid, "ambiguous");
     assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
 }
+
+/// A fraction is no function's argument (§6.6), used by its body or not: an
+/// error of kinds, before those of size (§8.2).
+#[test]
+fn a_fraction_as_an_argument_is_an_error_of_kinds() {
+    let large = (0..60).map(|i| format!("len(s) + {i} > 0")).collect::<Vec<_>>().join(", ");
+    fails(&clause(&large), Code::TooLarge, "the operations alone");
+    for call in ["f(1.5)", "f((1.5))"] {
+        fails(&format!("fn f(a) = 1 > 0\n{}", clause(call)), Code::Invalid, "a fraction");
+        fails(&format!("fn f(a) = 1 > 0\n{}", clause(&format!("{large}, {call}"))), Code::Invalid, "a fraction");
+    }
+}

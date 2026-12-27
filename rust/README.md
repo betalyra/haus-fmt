@@ -60,7 +60,7 @@ they don't list), so checking and decoding accept the same values and reject
 the others with the same error, at the same place. A package whose manifest
 still has the field `rules` of packages.md 0.2 is `package-manifest` where
 a schema reaches it. `run_examples()` runs the `ok` and `bad` examples of
-the schema file's rules (`rule-example`, rules.md §10), as `haus check`
+the schema file's rules (`rule-example`, rules.md §10, up to 200), as `haus check`
 does; a compile doesn't run them. `Schema::load` (the files and packages
 read and compiled in one step, with a `Locator`) stays for tools.
 

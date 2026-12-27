@@ -86,13 +86,16 @@ fn recursive_types_at_max() {
         assert!(json::to_string_with(&value, Encoder::new(&limits)).unwrap_err().to_string().ends_with(&deeper));
         let (_, value) = thread(MAX - 1);
         assert!(haus::to_string_with(&value, Encoder::new(&limits)).is_ok());
+        // In JSON too: a record in a `Some` shares its level.
+        let as_json = json::to_string_with(&value, Encoder::new(&limits)).unwrap();
+        assert_eq!(json::from_str_with::<Thread>(&as_json, &limits).unwrap(), value);
     }
 }
 
 #[test]
 fn json_too_deep_for_a_recursive_type_fails_at_the_depth_limit() {
-    // JSON may nest 4·d + 1 levels; a `Thread` takes one JSON level for two
-    // haus levels, so reading it stops after d / 2 of them.
+    // JSON may nest 4·d + 1 levels; a `Thread` takes one for each haus level,
+    // so reading it stops after d of them.
     in_small_thread(|| {
         let n = 4 * MAX + 1;
         let deep = format!(

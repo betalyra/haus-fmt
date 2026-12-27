@@ -46,6 +46,8 @@ def test_equality_follows_the_spec() -> None:
 
 def test_numbers_convert_exactly() -> None:
     assert haus.parse("1_000").to_int() == 1000  # type: ignore[union-attr]
+    digits = "9" * 5000  # more than CPython's int() reads
+    assert Number(digits, limits=Limits(max_number_length=5000)).to_int() == 10**5000 - 1
     assert str(Number("19.90").to_decimal()) == "19.90"
     with pytest.raises(ValueError):
         Number("1e5").to_int()

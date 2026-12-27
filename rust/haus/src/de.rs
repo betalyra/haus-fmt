@@ -74,9 +74,15 @@ impl Decoder {
     /// only argument and so shares its level.
     pub fn record_level(self) -> R<Decoder> {
         match self.payload {
-            true => Ok(Decoder { payload: false, ..self }),
+            true => Ok(Decoder { payload: false, in_tag: false, ..self }),
             false => self.nested(),
         }
+    }
+
+    /// How many containers a record here is inside, without the level of a
+    /// tag's payload that it shares.
+    pub(crate) fn record_depth(&self) -> usize {
+        self.depth - usize::from(self.payload)
     }
 
     /// Inside the arguments of a tag with `n` of them: [`Decoder::payload`]

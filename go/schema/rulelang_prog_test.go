@@ -2,6 +2,7 @@ package schema
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"math/rand/v2"
 	"strconv"
@@ -308,6 +309,9 @@ func TestRuleLongLengths(t *testing.T) {
     len(s) * 549755813887 > 9223372036854775807 - 549755813887 otherwise "exact",
     len(s) * 549755813887 - len(s) * 549755813887 == 0 otherwise "zero",
     (len(s) * 549755813887) mod 7 == 0 otherwise "mod",
+    (len(s) * 536870911) mod 2 == 1 or s == "" otherwise "odd",
+    ((len(s) div 16777217) * 9223372036854775807) * 9223372036854775807 * 9223372036854775807 > 0 or s == "" otherwise "wide",
+    (if s == "" then 1 else ((len(s) div 16777217) * 9223372036854775807) * 9223372036854775807) mod 9223372036854775807 == 0 or s == "" otherwise "if",
     len(b) == 0
   ok  T("", x"")
   bad T("a", x"")
@@ -323,5 +327,28 @@ func TestRuleLongLengths(t *testing.T) {
 	}
 	if msg, bad, _ := rule.check(variantOwned("T", []haus.Value{stringOf("a"), none}), new([]int64)); !bad || msg != "exact" {
 		t.Error(msg, bad)
+	}
+}
+
+// A number too small for its float type is a zero, and one too large no value of it.
+func TestFloatOfItsNumber(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		kind kindT
+		want float64
+		ok   bool
+	}{
+		{"1e-400", kdCFloat64, 0, true},
+		{"1e-60", kdCFloat32, 0, true},
+		{"1e400", kdCFloat64, math.Inf(1), false},
+		{"0.5", kdCFloat32, 0.5, true},
+	} {
+		n, err := haus.ParseNumber(c.text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x, ok := floatOf(n, c.kind); x != c.want || ok != c.ok {
+			t.Errorf("%s: %v, %v", c.text, x, ok)
+		}
 	}
 }

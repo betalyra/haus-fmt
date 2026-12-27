@@ -256,7 +256,7 @@ class _At:
         return _At(self.ctx, self, key, self.depth)
 
     def container(self) -> None:
-        """Encoding a record, array or payload here: it is one more level of nesting when written."""
+        """A record, array or payload is written here, or read from JSON: a level of nesting, also when it is empty."""
         if self.depth >= self.ctx.limits.max_depth:
             self.fail(f"nesting deeper than {self.ctx.limits.max_depth} levels", code="nesting-too-deep")
 
@@ -1127,12 +1127,14 @@ class _StdTime(_Node):
         return variant_unchecked(self.expected, (string_unchecked(self.write_json(x, at)),))
 
     def read_json(self, j: Json, at: _At) -> object:
-        if isinstance(j, str):
-            return self._checked(j, at)
-        _json_mismatch(f"{self.expected} (a string)", j, at)
+        if not isinstance(j, str):
+            _json_mismatch(f"{self.expected} (a string)", j, at)
+        at.container()  # Date("…")
+        return self._checked(j, at)
 
     def write_json(self, x: object, at: _At) -> str:
         text = self._checked(_checked_string(x, at), at)
+        at.container()
         at.wrote(len(self.expected) + 2 + quoted_length(text))
         return text
 
@@ -1240,6 +1242,7 @@ class _Array(_Around):
         at.step()
         if not isinstance(j, list):
             _json_mismatch(f"{self.expected} (an array)", j, at, hide=self.holds_secret)
+        at.container()
         return self._read_items(enumerate(j), [], at)
 
     def _read_items(self, rest: Iterator[tuple[int, Json]], out: list[object], at: _At) -> object:
@@ -1332,6 +1335,7 @@ class _Map(_Around):
             return at.later(self.read_json, j)
         if not isinstance(j, dict):
             _json_mismatch(f"{self.expected} (an object)", j, at, hide=self.holds_secret)
+        at.container()
         at.step(json_characters(j))
         return self._read_entries(iter(j.items()), {}, at)
 
@@ -1730,6 +1734,7 @@ class _Record(_Node):
             return at.later(self.read_json, j)
         if not isinstance(j, dict):
             _json_mismatch("a record (an object)", j, at, hide=self.holds_secret)
+        at.container()
         at.step(json_characters(j))
         return self.read_fields(j, at, iter(self.looked_at(j, self.json_readers)), {})
 
@@ -1983,6 +1988,7 @@ class _Variant(_Node):
             return Tagged(tag)
         if isinstance(case, _RecordCase):
             _check_payload_keys(case, at)
+            at.container()
             fields = {k: x for k, x in j.items() if k != "_tag"}
             return _tagged_record(tag, case.read_fields(fields, at, _json_readers))
         if len(case) == 1:
@@ -2311,6 +2317,7 @@ class _StdUuidJson(_Checked):
     def read_json(self, j: Json, at: _At) -> object:
         if not isinstance(j, str):
             _json_mismatch("Uuid (a string)", j, at)
+        at.container()  # Uuid("…")
         at.step(len(j))
         tagged = Tagged("Uuid", (j,))
         self.checked(tagged, at)
@@ -2321,6 +2328,7 @@ class _StdUuidJson(_Checked):
             case Tagged("Uuid", (str() as text,)):
                 _checked_string(text, at)
                 self.checked(x, at)
+                at.container()
                 at.wrote(6 + quoted_length(text))  # Uuid("…")
                 return text
             case _:

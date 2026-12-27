@@ -6,6 +6,8 @@ The conformance suite (test-suite/rules) runs here through the batch runner (App
 
 from __future__ import annotations
 
+import itertools
+import operator
 import random
 import sys
 import time
@@ -19,6 +21,7 @@ import pytest
 from haus import Codec, Limits, String, Variant, _accel, canonical
 from haus._decode import _Context  # pyright: ignore[reportPrivateUsage]
 from haus._rule_batch import section
+from haus._rulelang import _expr
 from haus._rulelang._runtime import CompiledClause
 from haus._schema_file import compile_report, parse_rules_file
 from haus.schema import (
@@ -767,6 +770,37 @@ def test_operations_shared_by_conditions() -> None:
     assert {text: rule.check(Tagged("T", (text,))) for text in texts} == texts
 
 
+def test_two_texts_of_the_schema_are_compared_when_it_is_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """rules.md §7.2, "Literals of the schema": a check never compares the characters of two of them, which can be
+    long; and a comparison gives what it gives for any texts."""
+    compared: list[set[object]] = []
+
+    def noted(op: Callable[[object, object], bool]) -> Callable[[object, object], bool]:
+        def noting(a: object, b: object) -> bool:
+            compared.append({a, b})
+            return op(a, b)
+
+        return noting
+
+    monkeypatch.setattr(_expr, "_COMPARE", {"==": noted(operator.eq), "!=": noted(operator.ne)})
+    one, two = "x" * 1000 + "a", "x" * 1000 + "b"
+    operands = [(name, text) for name in ("c", "d", "") for text in (one, two)]
+    """A capture and its default, or a text alone."""
+    for left, right in itertools.product(operands, repeat=2):
+        for op, test in (("==", operator.eq), ("!=", operator.ne)):
+            a, b = (f'({name} ?? "{text}")' if name else f'"{text}"' for name, text in (left, right))
+            where = f's is {{c: lower*3}}? "-" {{d: lower*3}}?, {a} {op} {b}'
+            rule = parse_schema_file(rule_text(where)).rules["T"]
+            rule.check(Tagged("T", ("-",)))  # what a check needs is made at the first
+            compared.clear()
+            for text in ("-", "abc-", "-abc", "abc-abc", "abc-abd"):
+                c, _, d = text.partition("-")
+                captures = {"c": c, "d": d, "": ""}
+                expected = test(captures[left[0]] or left[1], captures[right[0]] or right[1])
+                assert (rule.check(Tagged("T", (text,))) is None) == expected, (where, text)
+            assert not [pair for pair in compared if pair <= {one, two}]
+
+
 def test_the_first_condition_that_does_not_hold_gives_the_message() -> None:
     text = """type T = closed < T Int32 Float64 >
   by "x"
@@ -851,3 +885,14 @@ def test_literals_with_a_fraction() -> None:
     assert rule.check(Tagged("T", (f"-{long}", ""))) is None  # more digits than a decimal context keeps
     for where in ("len(s) > 0.5", "len(s) + 1.0 > 0", "len(s) div 2.0 > 0", "len(s) in {1.0}", "0.5 < 0.7"):
         assert load_error(head + where + tail).code == "rule-invalid", where
+
+
+def test_integers_have_any_size_for_a_longer_text() -> None:
+    """rules.md §6.5: with a larger text limit, a length can be above the interval it is given when loading."""
+    most = 2**63 - 1
+    where = f"""((len(s) div 16777217) * {most}) * {most} * {most} > 0 otherwise "wide",
+    (len(s) * 536870911) mod 2 == 1 otherwise "odd"
+"""
+    rule = parse_schema_file(rule_text(where)).rules["T"]
+    lengths = {16_777_217: None, 16_777_216: "wide", 16_777_218: "odd"}
+    assert {n: rule.check(Tagged("T", ("a" * n,))) for n in lengths} == lengths

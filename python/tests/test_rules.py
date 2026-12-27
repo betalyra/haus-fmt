@@ -14,7 +14,7 @@ import haus
 from haus import Codec, Package, Sources, Variant
 from haus._packages import OFFICIAL_DIRECTORIES, official_packages
 from haus._std import STD_MODULES, std_schema
-from haus.schema import HausDecodeError, HausEncodeError, HausSchemaFileError, Secret, Tagged, Unknown
+from haus.schema import HausDecodeError, HausEncodeError, HausSchemaFileError, Secret, Tagged, Unknown, load_schema
 
 REPO = Path(__file__).resolve().parents[2]
 ACME_MANIFEST = '{ name: "@acme/ids", version: "1.0.0" }'
@@ -217,6 +217,40 @@ def test_packages_are_values_and_reading_is_apart_from_compiling(tmp_path: Path)
     in_folder = haus.read_sources(tmp_path / "a.schema.haus", folders=["schemas"])
     e = error(lambda: haus.compile(in_folder.with_package(ACME)))
     assert e.code == "duplicate-package" and "two packages are called @acme/ids" in str(e)
+
+
+def test_load_schema_reads_the_schemas_of_the_packages_it_needs(tmp_path: Path) -> None:
+    """packages.md §2 (packages.read.lazy): a package that no import reaches and nothing is compared with may have a
+    schema that can't be used; its manifest, and its package.json if it is given by its directory, are checked."""
+
+    def manifest(name: str) -> str:
+        return ACME_MANIFEST.replace("@acme/ids", name)
+
+    app = tmp_path / "app.schema.haus"
+    app.write_text("import @acme/mid (Mid)\ntype Root = Mid")
+    write_package(tmp_path / "all/mid", manifest("@acme/mid"), "import @acme/ids (Id)\ntype Mid = Id")
+    write_package(tmp_path / "all/ids", ACME_MANIFEST, ACME_SCHEMA)
+    write_package(tmp_path / "all/other", manifest("@acme/other"), "x" * (1 << 20 | 1))
+    directories = [tmp_path / "all" / name for name in ("mid", "ids", "other")]
+    for given in ({"packages": directories}, {"package_folders": [tmp_path / "all"]}):
+        assert load_schema(app, **given)["Root"].id == "./app#Root"  # type: ignore[arg-type]
+    # Reading alone reads every package given.
+    assert error(lambda: haus.read_sources(app, packages=directories)).code == "file-too-large"
+    # An import that reaches it, directly or through another package.
+    app.write_text("import @acme/other (X)\ntype Root = X")
+    assert error(lambda: load_schema(app, packages=directories)).code == "file-too-large"
+    app.write_text("import @acme/none (X)\ntype Root = X")
+    e = error(lambda: load_schema(app, packages=directories))
+    assert e.code == "import-not-found" and "@acme/other" in str(e)
+    # What is checked whatever the schema imports: another version, and another package of one name.
+    app.write_text("type Root = Int")
+    load_schema(app, packages=directories)
+    write_package(tmp_path / "ids2", ACME_MANIFEST.replace("1.0.0", "1.1.0"), ACME_SCHEMA)
+    assert error(lambda: load_schema(app, packages=[*directories, tmp_path / "ids2"])).code == "duplicate-package"
+    (tmp_path / "ids2/package.json").write_text('{ "version": "9.0.0" }')
+    assert error(lambda: load_schema(app, packages=[tmp_path / "ids2"])).code == "package-version"
+    write_package(tmp_path / "money", '{ name: "@haus-fmt/money", version: "1.0.0" }', "type Money = Int")
+    assert error(lambda: load_schema(app, packages=[tmp_path / "money"])).code == "duplicate-package"
 
 
 def test_two_packages_with_one_name_fail_every_compile() -> None:

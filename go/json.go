@@ -813,7 +813,7 @@ func numberLimits(text string, lim Limits) (code ErrorCode, msg string) {
 	}
 	if i := strings.IndexByte(text, 'e'); i >= 0 {
 		exp := strings.TrimPrefix(text[i+1:], "-")
-		if len(exp) > 9 || atoi(exp) > lim.MaxExponent {
+		if exponentAbove(exp, lim.MaxExponent) {
 			return CodeExponentTooLarge, fmt.Sprintf("an exponent larger than the limit of %d", lim.MaxExponent)
 		}
 	}

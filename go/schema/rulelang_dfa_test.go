@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -150,6 +151,64 @@ type T = closed < T String >
 			if _, got := a.run(start+string(text), nil); got != want {
 				t.Fatalf("%d: %q matches: %v, want %v", dashes, string(text), got, want)
 			}
+		}
+	}
+}
+
+// TestCrossingsOfEndedPathsAreDropped: each of 20 captures may be open at each
+// character, and only the end of the text says which, so a trail of every
+// crossing takes 500 bytes a character (§9.6).
+func TestCrossingsOfEndedPathsAreDropped(t *testing.T) {
+	const n = 20
+	var captures, conds strings.Builder
+	for i := 2; i <= n; i++ {
+		fmt.Fprintf(&captures, " {x%d: c}", i)
+		fmt.Fprintf(&conds, ", len(x%d) == 1", i)
+	}
+	a := automataOf(t, fmt.Appendf(nil, `chars c = "a" | "b"
+type T = closed < T String >
+  by "a test"
+  where T(s): s is c* {x1: "a"}%s, x1 == "a"%s
+  ok  T("%s")
+  bad T("a")
+`, captures.String(), conds.String(), strings.Repeat("a", n)))[0]
+	if a.dfa != nil {
+		t.Fatal("the pattern has a DFA")
+	}
+	const size = 1 << 18
+	text := strings.Repeat("ab", size/2-n) + strings.Repeat("a", 2*n)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	marks, ok := a.run(text, nil)
+	runtime.ReadMemStats(&after)
+	if !ok {
+		t.Fatal("no match")
+	}
+	for i := range n {
+		at := len(text) - n + i
+		if open, closed := marks[2*i], marks[2*i+1]; open != (mark{at, at}) || closed != (mark{at + 1, at + 1}) {
+			t.Errorf("x%d is at %v to %v, want %d", i+1, open, closed, at)
+		}
+	}
+	// What is allocated in all, which bounds what is held at once.
+	if got := after.TotalAlloc - before.TotalAlloc; got > 200*size {
+		t.Errorf("%d bytes allocated for %d characters", got, size)
+	}
+}
+
+// TestNoRoomForAnUnreadText: a text whose first character fails takes no
+// memory for the rest.
+func TestNoRoomForAnUnreadText(t *testing.T) {
+	autos := automataOf(t, []byte(dfaRules))
+	text := "?" + strings.Repeat("x", 1<<20)
+	marks := make([]mark, 0, marksOnStack)
+	for _, a := range autos {
+		if n := testing.AllocsPerRun(10, func() {
+			if _, ok := a.run(text, marks); ok {
+				t.Fatal("matched")
+			}
+		}); n > 0 {
+			t.Errorf("%v allocations", n)
 		}
 	}
 }

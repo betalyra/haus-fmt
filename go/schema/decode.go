@@ -399,7 +399,7 @@ func (w *walker) place() string { return writePath(w.path, w.issues) }
 // child decodes v with t one level deeper, at the step s.
 func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 	// A scalar decoded as it is takes a shorter way, with the same counts
-	// (nest, value): nothing in it can fail or nest.
+	// (value): nothing in it can fail or nest.
 	if (w.plain || w.writing) && w.depth < w.lim.MaxDepth && ruled(t) == nil {
 		rt := resolve(t)
 		var done bool
@@ -413,8 +413,44 @@ func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 			return v, false, nil
 		}
 	}
+	return w.part(s, v, t, 1)
+}
+
+// only is child for v, the only argument of a variant. A record is at the
+// variant's level, Tag { … } being one (spec §7.3): record says whether what
+// v decodes to is one.
+func (w *walker) only(s step, v haus.Value, t *typ, record bool) (haus.Value, bool, error) {
+	if record {
+		return w.part(s, v, t, 0)
+	}
+	return w.child(s, v, t)
+}
+
+// part decodes v, in a container at the walk's place, with t at the step s,
+// levels deeper.
+func (w *walker) part(s step, v haus.Value, t *typ, levels int) (haus.Value, bool, error) {
+	if w.depth >= w.lim.MaxDepth {
+		return nil, false, w.tooDeep()
+	}
 	w.path = append(w.path, s)
-	return w.nest(v, t, 1)
+	w.depth += levels
+	out, changed, err := w.value(v, t)
+	w.depth -= levels
+	if err == nil {
+		w.path = w.path[:len(w.path)-1]
+	}
+	return out, changed, err
+}
+
+// isRecord reports whether v is a record.
+func isRecord(v haus.Value) bool {
+	_, ok := v.(haus.Record)
+	return ok
+}
+
+// tooDeep is the error for a value whose level is the first one too many.
+func (w *walker) tooDeep() error {
+	return w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
 }
 
 // writeScalar writes v as encoding it with rt (resolved) and writing it
@@ -511,21 +547,6 @@ func plainInteger(text string, k kind) bool {
 	return err == nil
 }
 
-// nest decodes v with t one level deeper; on success it drops the last
-// pop steps of the path.
-func (w *walker) nest(v haus.Value, t *typ, pop int) (haus.Value, bool, error) {
-	if w.depth >= w.lim.MaxDepth {
-		return nil, false, w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
-	}
-	w.depth++
-	out, changed, err := w.value(v, t)
-	w.depth--
-	if err == nil {
-		w.path = w.path[:len(w.path)-pop]
-	}
-	return out, changed, err
-}
-
 // value decodes v with t. changed is false when the result is v itself.
 func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 	if !w.count(1 + characters(v)) {
@@ -547,10 +568,11 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 		if w.writing {
 			return nil, false, errTwoPasses // out isn't built to look at
 		}
-		if emptyLevel(out) {
-			// An empty record, array or record payload is a level, as when
-			// parsing (spec §7), though it has nothing in it to nest.
-			return nil, false, w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
+		if depthOf(out) > 0 {
+			// A level with nothing in it to nest is one too (spec §7.3): an
+			// empty record or array, or a Date or Uuid, which JSON writes as
+			// a string.
+			return nil, false, w.tooDeep()
 		}
 	}
 	if err != nil {
@@ -583,22 +605,6 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 		err = w.applyCodecs(out, rt, t)
 	}
 	return out, changed, err
-}
-
-// emptyLevel reports whether v is an empty record or array, or a variant
-// with an empty record payload (Tag {}): a level of nesting with nothing
-// below it.
-func emptyLevel(v haus.Value) bool {
-	switch v := v.(type) {
-	case haus.Array:
-		return v.Len() == 0
-	case haus.Record:
-		return v.Len() == 0
-	case haus.Variant:
-		r, ok := v.Payload()
-		return ok && r.Len() == 0
-	}
-	return false
 }
 
 // separator writes the comma between two entries.
@@ -696,7 +702,7 @@ func (w *walker) resolved(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 				w.b = append(w.b, "Some"...)
 				record = w.payloadStart(x.Arg(0))
 			}
-			y, changed, err := w.child(step{index: 0}, x.Arg(0), rt.elem)
+			y, changed, err := w.only(step{index: 0}, x.Arg(0), rt.elem, isRecord(x.Arg(0)))
 			if w.writing {
 				if !record {
 					w.b = append(w.b, ')')
@@ -986,7 +992,7 @@ func (w *walker) rawLimits(v haus.Value) error {
 	room := lim.MaxDepth - w.depth
 	if room < 1 {
 		if depthOf(v) > 0 {
-			return w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
+			return w.tooDeep()
 		}
 		room = 1
 	}
@@ -1280,7 +1286,7 @@ func (w *walker) variant(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 		if w.writing && i > 0 {
 			w.separator()
 		}
-		y, changed, err := w.child(step{index: i}, x.Arg(i), c.items[i])
+		y, changed, err := w.only(step{index: i}, x.Arg(i), c.items[i], x.Len() == 1 && isRecord(x.Arg(i)))
 		if err != nil {
 			return nil, false, err
 		}

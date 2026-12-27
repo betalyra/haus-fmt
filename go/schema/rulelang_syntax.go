@@ -156,7 +156,8 @@ type pat struct {
 	hi     string // pRange: its last end
 	name   string // pName, pCapture
 	kids   []*pat
-	n, m   int64    // pCount: m < 0 for p*n..
+	n, m   int64    // pCount, saturated: m < 0 for p*n..
+	below  bool     // pCount: m is below n, compared before they saturate
 	lo, up *expr    // pCapture: the range of an integer capture
 	cap    *capInfo // pCapture: what loading knows of it
 }
@@ -260,17 +261,17 @@ func (p *parser) ruleName(what string, use bool) (name string, pos int, err *syn
 }
 
 // ruleNat reads a number of the rule language without a fraction (§3.2, nat),
-// without the blanks after it, and gives its value, saturated.
-func (p *parser) ruleNat() (int64, *synErr) {
+// without the blanks after it, and gives its digits.
+func (p *parser) ruleNat() (string, *synErr) {
 	start := p.pos
 	digits, err := p.ruleNum()
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	if strings.IndexByte(digits, '.') >= 0 {
-		return 0, p.ruleError(start, "a count has no fraction")
+		return "", p.ruleError(start, "a count has no fraction")
 	}
-	return saturated(digits), nil
+	return digits, nil
 }
 
 // ruleNum reads a number literal without its minus (§3.2, decnum), without
@@ -823,18 +824,23 @@ func (p *parser) patRep() (*pat, *synErr) {
 			prim = &pat{kind: pStar, pos: start, kids: []*pat{prim}}
 			break
 		}
-		n, err := p.ruleNat()
+		first, err := p.ruleNat()
 		if err != nil {
 			return nil, err
 		}
+		n := saturated(first)
 		c := &pat{kind: pCount, pos: start, kids: []*pat{prim}, n: n, m: n}
 		if p.atStr("..") {
 			p.pos += 2
 			c.m = -1
 			if p.atDigit() {
-				if c.m, err = p.ruleNat(); err != nil {
+				last, err := p.ruleNat()
+				if err != nil {
 					return nil, err
 				}
+				// Neither has a leading zero.
+				c.m = saturated(last)
+				c.below = len(last) < len(first) || len(last) == len(first) && last < first
 			}
 		}
 		prim = c

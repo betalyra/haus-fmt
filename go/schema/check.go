@@ -385,14 +385,29 @@ func (c *checker) fatalError(code haus.ErrorCode, format string, args ...any) {
 
 // child checks v with t one level deeper, at the step s, as value does.
 func (c *checker) child(s step, v haus.Value, t *typ, l *loc) (out haus.Value, changed bool) {
-	c.w.path = append(c.w.path, s)
+	return c.part(s, v, t, l, 1)
+}
+
+// argument checks the i-th argument of x with t. A record that is the only
+// one is at the variant's level (see walker.only).
+func (c *checker) argument(x haus.Variant, i int, t *typ, l *loc) (haus.Value, bool) {
+	levels := 1
+	if x.Len() == 1 && isRecord(x.Arg(0)) {
+		levels = 0
+	}
+	return c.part(step{index: i}, x.Arg(i), t, l, levels)
+}
+
+// part checks v with t at the step s, levels deeper.
+func (c *checker) part(s step, v haus.Value, t *typ, l *loc, levels int) (out haus.Value, changed bool) {
 	if c.w.depth >= c.w.lim.MaxDepth {
 		c.fatalError(haus.CodeNestingTooDeep, "nesting deeper than %d levels", c.w.lim.MaxDepth)
-	} else {
-		c.w.depth++
-		out, changed = c.value(v, t, l)
-		c.w.depth--
+		return nil, false
 	}
+	c.w.path = append(c.w.path, s)
+	c.w.depth += levels
+	out, changed = c.value(v, t, l)
+	c.w.depth -= levels
 	c.w.path = c.w.path[:len(c.w.path)-1]
 	return out, changed
 }
@@ -409,7 +424,7 @@ func (c *checker) value(v haus.Value, t *typ, l *loc) (out haus.Value, changed b
 		return nil, false
 	}
 	out, changed = c.shape(v, resolve(t), t, l)
-	if out != nil && c.w.depth >= c.w.lim.MaxDepth && emptyLevel(out) {
+	if out != nil && c.w.depth >= c.w.lim.MaxDepth && depthOf(out) > 0 {
 		c.fatalError(haus.CodeNestingTooDeep, "nesting deeper than %d levels", c.w.lim.MaxDepth)
 		return nil, false
 	}
@@ -438,7 +453,7 @@ func (c *checker) shape(v haus.Value, rt, t *typ, l *loc) (haus.Value, bool) {
 		if !ok {
 			return c.mismatch(v, t, l)
 		}
-		return c.items(v, a.Len(), a.At, func(int) *typ { return rt.elem }, l,
+		return c.items(v, a.Len(), a.At, func(i int) (haus.Value, bool) { return c.child(step{index: i}, a.At(i), rt.elem, l.item(i)) },
 			func(values []haus.Value) haus.Value { return arrayOwned(values) })
 	case kMap:
 		r, ok := v.(haus.Record)
@@ -468,7 +483,7 @@ func (c *checker) shape(v haus.Value, rt, t *typ, l *loc) (haus.Value, bool) {
 		case ok && x.Tag().String() == "None" && x.Len() == 0:
 			return v, false
 		case ok && x.Tag().String() == "Some" && x.Len() == 1:
-			y, changed := c.child(step{index: 0}, x.Arg(0), rt.elem, l.item(0))
+			y, changed := c.argument(x, 0, rt.elem, l.item(0))
 			if y != nil && changed {
 				return variantOwned("Some", []haus.Value{y}), true
 			}
@@ -503,12 +518,13 @@ func (c *checker) shape(v haus.Value, rt, t *typ, l *loc) (haus.Value, bool) {
 
 // items checks the n values of v that at gives, an array's items or a
 // variant's arguments, and gives v with what they decode to (again makes it).
-func (c *checker) items(v haus.Value, n int, at func(int) haus.Value, t func(int) *typ, l *loc,
+func (c *checker) items(v haus.Value, n int, at func(int) haus.Value,
+	check func(int) (haus.Value, bool),
 	again func([]haus.Value) haus.Value) (haus.Value, bool) {
 	var out items
 	failed := false
 	for i := range n {
-		y, changed := c.child(step{index: i}, at(i), t(i), l.item(i))
+		y, changed := check(i)
 		failed = failed || y == nil
 		if changed {
 			out.start(n, i, at)
@@ -711,7 +727,7 @@ func (c *checker) variant(v haus.Value, rt, t *typ, l *loc) (haus.Value, bool) {
 	if len(cs.items) != x.Len() {
 		return wrongPayload(func() string { return fmt.Sprintf("%s, found %d", cs.takes(tagFor(tag, rt)), x.Len()) })
 	}
-	return c.items(v, x.Len(), x.Arg, func(i int) *typ { return cs.items[i] }, l,
+	return c.items(v, x.Len(), x.Arg, func(i int) (haus.Value, bool) { return c.argument(x, i, cs.items[i], l.item(i)) },
 		func(values []haus.Value) haus.Value { return variantOwned(tag, values) })
 }
 

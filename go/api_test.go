@@ -2,6 +2,7 @@ package haus
 
 import (
 	"errors"
+	"math"
 	"math/big"
 	"strings"
 	"testing"
@@ -99,6 +100,9 @@ func TestLimits(t *testing.T) {
 		{"1e10", Limits{MaxExponent: 10}, ""},
 		{"1e-11", Limits{MaxExponent: 10}, CodeExponentTooLarge},
 		{"1e0000000000000000000010", Limits{MaxExponent: 10}, ""},
+		{"1e1000000000", Limits{MaxExponent: math.MaxInt}, ""},
+		{"1e1000000000", Limits{MaxExponent: 999999999}, CodeExponentTooLarge},
+		{"1e10000000000000000000000000", Limits{MaxExponent: math.MaxInt}, CodeExponentTooLarge},
 		// Parsing measures the text, not its values.
 		{"[-0x10]", Limits{MaxTextLength: 7}, ""},
 	}

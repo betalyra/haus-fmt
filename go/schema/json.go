@@ -390,8 +390,17 @@ func (w *walker) readMaybe(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if isNull(j) {
 			return noneValue, nil
 		}
-		// Some(x) is one level deeper than the JSON shows.
-		y, _, err := w.nest(j, rt.elem, 0)
+		// Some(x) is a level that the JSON doesn't show.
+		if w.depth >= w.lim.MaxDepth {
+			return nil, w.tooDeep()
+		}
+		levels := 1
+		if givesRecord(j, rt.elem) {
+			levels = 0
+		}
+		w.depth += levels
+		y, _, err := w.value(j, rt.elem)
+		w.depth -= levels
 		if err != nil {
 			return nil, err
 		}
@@ -417,7 +426,7 @@ func (w *walker) readMaybe(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		y, _, err := w.child(step{key: "value", index: -1}, x, rt.elem)
+		y, _, err := w.only(step{key: "value", index: -1}, x, rt.elem, givesRecord(x, rt.elem))
 		if err != nil {
 			return nil, err
 		}
@@ -425,6 +434,27 @@ func (w *walker) readMaybe(j haus.Value, rt, t *typ) (haus.Value, error) {
 		return variantOwned("Some", []haus.Value{y}), nil
 	}
 	return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected None or Some", tagFor(tag, rt))
+}
+
+// givesRecord reports whether the JSON j read with t is a record, if it is
+// valid: a record type or a Map, also in a Secret, or an Any's {"_rec": …}.
+func givesRecord(j haus.Value, t *typ) bool {
+	r, ok := j.(haus.Record)
+	if !ok {
+		return false
+	}
+	rt := resolve(t)
+	for rt.kind == kSecret {
+		rt = resolve(rt.elem)
+	}
+	switch rt.kind {
+	case kRecord, kMap:
+		return true
+	case kAny:
+		_, ok := r.Get("_rec")
+		return ok
+	}
+	return false
 }
 
 // tagMember returns the "_tag" of an object: missing-member without one,
@@ -564,7 +594,7 @@ func (w *walker) readVariant(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		y, _, err := w.child(step{key: "value", index: -1}, x, c.items[0])
+		y, _, err := w.only(step{key: "value", index: -1}, x, c.items[0], givesRecord(x, c.items[0]))
 		if err != nil {
 			return nil, err
 		}
@@ -634,7 +664,7 @@ func (w *walker) imported(v haus.Value, depth int) error {
 		return nil
 	}
 	if depth >= w.lim.MaxDepth {
-		return w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
+		return w.tooDeep()
 	}
 	// In the first part that is too deep.
 	tooDeep := func(s step, x haus.Value) bool {
@@ -1030,8 +1060,15 @@ func (jw *jsonWriter) value(v haus.Value, t *typ) error {
 	case kMaybe:
 		return jw.maybe(v, rt)
 	case kSecret:
-		// Encoding refused it unless the secrets are revealed.
-		return jw.value(v, rt.elem)
+		// Encoding refused it unless the secrets are revealed. What it holds
+		// may have no JSON form, which is said of the secret only (spec §15).
+		at := len(jw.path)
+		err := jw.value(v, rt.elem)
+		if _, ok := err.(*haus.Error); ok {
+			jw.path = jw.path[:at]
+			return jw.fail(haus.CodeInvalidSecret, "%s can't be written (a Secret: the value is not shown)", describe(rt.elem))
+		}
+		return err
 	case kRecord:
 		if r, ok := v.(haus.Record); ok {
 			jw.b = append(jw.b, '{')

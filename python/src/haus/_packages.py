@@ -137,8 +137,10 @@ def read_package(source: PackageSource) -> Package:
 
     Raises `HausSchemaFileError` for a package that can't be used, `OSError` for files that can't be read."""
     try:
-        direct, _, _ = FileResolver(None, [source]).read_given()
-        return _from_read(direct[0], "directory")
+        resolver = FileResolver(None, [source])
+        (name,) = resolver.given_names()
+        (read,), _ = resolver.read_given(name)
+        return _from_read(read, "directory")
     except ModuleError as e:
         raise _error(e.code, str(e)) from None
 
@@ -175,6 +177,8 @@ class Sources:
     """The packages found in folders given, by name, or the error reading one."""
     skipped: tuple[str, ...] = ()
     """The subdirectories of folders skipped (no valid manifest, or another version in a `package.json`)."""
+    unread: tuple[str, ...] = ()
+    """The names of the packages given that no import reaches, whose schemas weren't read (`haus.load_schema`)."""
 
     @staticmethod
     def make(schema: str, files: Mapping[str, str] | None = None) -> Sources:
@@ -241,19 +245,70 @@ def read_sources(
 
         sources = haus.read_sources("order.schema.haus", packages=["vendor/acme-ids"])
     """
+    return _read(path, packages, folders, root, lazy=False)
+
+
+def read_reached(
+    path: StrPath,
+    *,
+    packages: Packages = (),
+    folders: Iterable[PackageSource] = (),
+    root: StrPath | None = None,
+) -> Sources:
+    """`read_sources` for a compile that follows at once (packages.md §2, packages.read.lazy): of the packages given,
+    it reads the manifests, and the schemas of those only that an import reaches or that are compared with another
+    of their name. So a broken schema nothing needs fails no compile."""
+    return _read(path, packages, folders, root, lazy=True)
+
+
+def _read(
+    path: StrPath, packages: Packages, folders: Iterable[PackageSource], root: StrPath | None, *, lazy: bool
+) -> Sources:
+    direct: list[Package] = []
+    found: dict[str, tuple[Package | Exception, ...]] = {}
+
+    def read(name: str) -> list[Package]:
+        """Reads the packages given with a name, and gives them."""
+        given, in_folders = resolver.read_given(name)
+        mine = [_from_read(r, "directory") for r in given]
+        direct.extend(mine)
+        if in_folders:
+            found[name] = others = tuple(map(_read_or_error, in_folders))
+            mine += [p for p in others if isinstance(p, Package)]
+        return mine
+
     try:
         entry, resolver = FileResolver.for_root(path, packages, folders=folders, root=root)
-        direct, found, skipped = resolver.read_given()
-        given = tuple(_from_read(r, "directory") for r in direct)
+        names = resolver.given_names()
+        if not lazy:
+            for name in names:
+                read(name)
+        files: Mapping[str, ResolvedModule | Exception] = MappingProxyType({})
+        if (own := resolver.entry_package) is not None:
+            # A package's schema.haus as the entry file is that package (spec §13.3, packages.identity.entry-package):
+            # its directory is among the packages given, and the entry is its schema, which imports no files.
+            entry = replace(entry, key=f"{_PACKAGE_KEY}{own}")
+        else:
+            files = _walk(entry, resolver.read_file)
+        unread: set[str] = set()
+        if lazy:
+            unread = set(names)
+            texts = [entry.text, *(f.text for f in files.values() if isinstance(f, ResolvedModule))]
+            compared = [name for name, copies in names.items() if copies or name in official_packages()]
+            reached = [*compared, *(() if own is None else (own,)), *(n for t in texts for n in _imported(t))]
+            while reached:
+                if (name := reached.pop()) in unread:
+                    unread.remove(name)
+                    reached.extend(n for p in read(name) for n in _imported(p.schema))
     except ModuleError as e:
         raise _error(e.code, str(e)) from None
-    in_folders = {name: tuple(_read_or_error(r) for r in reads) for name, reads in found.items()}
-    if (name := resolver.entry_package) is not None:
-        # A package's schema.haus as the entry file is that package (spec §13.3, packages.identity.entry-package):
-        # its directory is among the packages given, and the entry is its schema, which imports no files.
-        entry = replace(entry, key=f"{_PACKAGE_KEY}{name}")
-        return Sources(entry, MappingProxyType({}), given, MappingProxyType(in_folders), tuple(skipped))
-    return Sources(entry, _walk(entry, resolver.read_file), given, MappingProxyType(in_folders), tuple(skipped))
+    return Sources(entry, files, tuple(direct), MappingProxyType(found), resolver.skipped, tuple(sorted(unread)))
+
+
+def _imported(text: str) -> list[str]:
+    """The names of the packages that a schema's text imports: none if it doesn't parse, which its compile reports."""
+    found = declarations(text)
+    return [] if found is None else ["@" + i[1:].partition("@")[0] for i in found.imports if i.startswith("@")]
 
 
 def _read_or_error(read: ReadPackage | Exception) -> Package | Exception:
@@ -355,7 +410,7 @@ class Resolver:
         return first
 
     def not_found(self, name: str) -> LookupError:
-        given = sorted(self.table)
+        given = sorted({*self.table, *self.sources.unread})
         listed = ", ".join(quote(n) for n in given[:10]) + (f" and {len(given) - 10} more" if len(given) > 10 else "")
         message = (
             f"package {quote(name)} is not among the packages given to the build ({listed}): give it as a value"
@@ -378,6 +433,10 @@ def _size(sources: Sources) -> int:
     return sum(len(t) if t.isascii() else len(t.encode("utf-8", "surrogatepass")) for t in texts)
 
 
+def _read_ones(copies: Iterable[Package | Exception]) -> list[Package]:
+    return [c for c in copies if isinstance(c, Package)]
+
+
 def _table(sources: Sources) -> dict[str, list[Package | Exception]]:
     """The packages of a compile by name, each name's copies (which must be one package): the official ones,
     then those given. A package given by its directory is used instead of those found in folders; one given as
@@ -395,10 +454,11 @@ def _table(sources: Sources) -> dict[str, list[Package | Exception]]:
         table[name] = entries = [*mine, *(() if by_directory else sources.found.get(name, ()))]
         # Two different packages with one name: when the compile starts, whether a schema imports the name or not
         # (packages.md §3, packages.duplicates.eager). A copy that couldn't be read fails where it is imported.
-        read = [c for c in entries if isinstance(c, Package)]
-        for other in read[1:]:
-            if not other.same_files(read[0]) and name not in official_packages():
-                first = read[0]
+        # So are the copies in folders that the entry file's package replaces.
+        replaced = sources.found.get(name, ()) if by_directory else ()
+        pairs = [(copies[0], c) for copies in (_read_ones(entries), _read_ones(replaced)) for c in copies[1:]]
+        for first, other in pairs:
+            if not other.same_files(first) and name not in official_packages():
                 raise _error(
                     "duplicate-package",
                     f"two packages are called {quote(name)}: {quote(first.version)} in {escape(first.where)}"

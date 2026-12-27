@@ -390,3 +390,35 @@ fn text_that_is_no_version_is_not_repeated() {
         assert!(e.to_string().contains("semantic version"), "{e}");
     }
 }
+
+/// A package given as a value and by its directory or in a folder is one
+/// package if the texts are the same, whichever is given first (packages.md §3).
+#[test]
+fn a_copy_given_as_a_value_is_that_package_in_either_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, common) = (dir.path().join("schemas"), dir.path().join("schemas/common"));
+    let (manifest, schema) = ("{ name: \"@acme/common\", version: \"1.0.0\" }", "type Address = Int");
+    write(&common.join("package.haus"), manifest);
+    write(&common.join("schema.haus"), schema);
+    let copy = || Package::make(manifest, schema).unwrap();
+    let other = || Package::make(manifest, "type Address = String").unwrap();
+    let app = dir.path().join("app.schema.haus");
+    write(&app, "import @acme/common@1 (Address)\ntype Root = Address");
+    for given in [
+        Explicit::new().value(copy()).and_then(|e| e.package(&common)),
+        Explicit::new().package(&common).and_then(|e| e.value(copy())),
+        Explicit::new().value(copy()).and_then(|e| e.folder(&folder)),
+        Explicit::new().folder(&folder).and_then(|e| e.value(copy())),
+    ] {
+        let given = given.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(given.values().len(), 1);
+        Schema::load(&app, &given).unwrap_or_else(|e| panic!("{e}"));
+    }
+    for given in [
+        Explicit::new().value(other()).and_then(|e| e.package(&common)),
+        Explicit::new().package(&common).and_then(|e| e.value(other())),
+        Explicit::new().folder(&folder).and_then(|e| e.value(other())),
+    ] {
+        assert_eq!(given.unwrap_err().code().map(|c| c.as_str()), Some("duplicate-package"));
+    }
+}

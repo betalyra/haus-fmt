@@ -706,10 +706,11 @@ def _manifest_of(source: _Source) -> Manifest:
 
 @dataclass(frozen=True, slots=True)
 class _Given:
-    """A package given to a resolver: its manifest, where it is, and the name it was given under in a mapping."""
+    """A package given to a resolver: its manifest, where it is, and whether it was given by its directory (or as a
+    tree), not found in a folder."""
 
     manifest: Manifest
-    named: str | None
+    direct: bool
     source: _Source
 
 
@@ -877,10 +878,10 @@ class FileResolver:
             return self._by_name
         direct: dict[str, list[_Given]] = {}
         for name, source in self._named:
-            direct.setdefault(name, []).append(_Given(_manifest_of(source), name, source))
+            direct.setdefault(name, []).append(_Given(_manifest_of(source), True, source))
         for source in self._dirs:
             manifest = _manifest_of(source)
-            direct.setdefault(manifest.name, []).append(_Given(manifest, None, source))
+            direct.setdefault(manifest.name, []).append(_Given(manifest, True, source))
         in_folders: dict[str, list[_Given]] = {}
         for folder in self._folders:
             for label, source in self._scan(folder):
@@ -895,9 +896,12 @@ class FileResolver:
                 if self._version_mismatch(source, manifest) is not None:
                     self._invalid.append(label)
                     continue
-                in_folders.setdefault(manifest.name, []).append(_Given(manifest, None, source))
-        # A package given by its directory is used instead of the ones in folders with its name.
+                in_folders.setdefault(manifest.name, []).append(_Given(manifest, False, source))
+        # A package given by its directory is used instead of the ones in folders with its name. Those that only the
+        # entry file's package replaces are kept, to be compared: they are given whatever is compiled.
         self._by_name = in_folders | direct
+        if (own := self.entry_package) is not None and len(direct[own]) == 1:
+            self._by_name[own] = direct[own] + in_folders.get(own, [])
         return self._by_name
 
     def _not_found(self, name: str) -> LookupError:
@@ -927,7 +931,9 @@ class FileResolver:
         for g in given:
             if (mismatch := self._version_mismatch(g.source, g.manifest)) is not None:
                 raise ModuleError("package-version", mismatch)
-        # Each copy's files are read once; equal bytes are one package.
+        # Each copy's files are read once; equal bytes are one package. One given by its directory is used instead of
+        # those in folders, which `_given` keeps for the entry file's package.
+        given = [g for g in given if g.direct] or given
         copies = [(g, self._package_files(g)) for g in given]
         (first, files), *others = copies
         for other, other_files in others:
@@ -1211,13 +1217,12 @@ class FileResolver:
             resolver.entry_package = package.name
         return module, resolver
 
-    def read_given(self) -> tuple[list[ReadPackage], dict[str, list[ReadPackage | Exception]], list[str]]:
-        """Every package given, read (packages.md §2, "Reading is separate from compiling"): those given by their
-        directories (or a mapping) with their files, checked now (`package-version` for another version in a
-        `package.json`); those found in folders by name, each read or the error reading it (raised if the package
-        is imported); and the subdirectories of folders that were skipped, as `folder/name`."""
-        self._given()
-        direct: list[ReadPackage] = []
+    def given_names(self) -> dict[str, bool]:
+        """The names of the packages given, and whether the copies given of each are compared (two of them count: one
+        given by its directory is used instead of those in folders). Reads manifests and the `package.json` beside
+        them, and checks the packages given by their directories: the name in a mapping, and `package-version` for
+        another version in a `package.json` (packages.md §2, packages.read.lazy)."""
+        given = self._given()
         for name, source in self._named:
             manifest = _manifest_of(source)
             if manifest.name != name:
@@ -1225,22 +1230,33 @@ class FileResolver:
                     "import-not-found",
                     f"{source.where(MANIFEST)} names the package {quote(manifest.name)}, not {quote(name)}",
                 )
-            direct.append(self._read_package(_Given(manifest, name, source)))
-        for source in self._dirs:
-            direct.append(self._read_package(_Given(_manifest_of(source), None, source)))
-        found: dict[str, list[ReadPackage | Exception]] = {}
-        direct_names = {p.manifest.name for p in direct}
-        for name, given in (self._by_name or {}).items():
-            if name in direct_names:
+        for g in (g for copies in given.values() for g in copies if g.direct):
+            if (mismatch := self._version_mismatch(g.source, g.manifest)) is not None:
+                raise ModuleError("package-version", mismatch)
+        return {name: len(copies) > 1 for name, copies in given.items()}
+
+    def read_given(self, name: str) -> tuple[list[ReadPackage], list[ReadPackage | Exception]]:
+        """The packages given with this name, read (packages.md §2, "Reading is separate from compiling"), after
+        `given_names`: those given by their directories, or else those found in folders, each read or the error
+        reading it (raised if the package is imported)."""
+        direct: list[ReadPackage] = []
+        found: list[ReadPackage | Exception] = []
+        for g in self._given()[name]:
+            if g.direct:
+                direct.append(self._read_package(g))
                 continue
-            for g in given:
-                try:
-                    found.setdefault(name, []).append(self._read_package(g))
-                except BuildTooLarge:
-                    raise
-                except (OSError, ModuleError, LookupError) as e:
-                    found.setdefault(name, []).append(e)
-        return direct, found, list(self._invalid)
+            try:
+                found.append(self._read_package(g))
+            except BuildTooLarge:
+                raise
+            except (OSError, ModuleError, LookupError) as e:
+                found.append(e)
+        return direct, found
+
+    @property
+    def skipped(self) -> tuple[str, ...]:
+        """The subdirectories of folders that were skipped, as `folder/name`, after `given_names`."""
+        return tuple(self._invalid)
 
     def _read_package(self, given: _Given) -> ReadPackage:
         if (mismatch := self._version_mismatch(given.source, given.manifest)) is not None:

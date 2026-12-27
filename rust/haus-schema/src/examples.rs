@@ -5,28 +5,42 @@
 use crate::locate::positions;
 use crate::resolve::Schema;
 use crate::rulelang::syntax::Example;
-use crate::{Error, syntax};
+use crate::{Error, MAX_ERRORS, syntax};
 use haus::ErrorCode as Code;
+
+/// What running the examples of a schema found ([`Schema::run_examples`]).
+#[derive(Debug, Clone, Default)]
+pub struct ExamplesReport {
+    /// Each example that doesn't hold, in the order of the file: at most [`MAX_ERRORS`].
+    pub errors: Vec<Error>,
+    /// Whether it stopped at [`MAX_ERRORS`], with more to report.
+    pub stopped: bool,
+}
 
 impl Schema {
     /// The examples of the rules of the schema's own file, run (rules.md
     /// §10): an `ok` example holds when it decodes as its type, with every
     /// rule; a `bad` one when it fails with `rule-rejected` at `$`, the
     /// example itself, for the type's own rule. Each one that doesn't hold
-    /// is `rule-example`, at the example, in the order of the file.
-    pub fn run_examples(&self) -> Vec<Error> {
+    /// is `rule-example`, at the example, in the order of the file. It stops
+    /// at the first one past [`MAX_ERRORS`]: examples cost nothing when the
+    /// schema is loaded, so a file can hold a great many.
+    pub fn run_examples(&self) -> ExamplesReport {
         let text = &self.files()[0].text;
-        let Ok(file) = syntax::parse(text) else { return vec![] };
-        let (places, whys): (Vec<usize>, Vec<String>) = file
+        let Ok(file) = syntax::parse(text) else { return ExamplesReport::default() };
+        let mut failed = file
             .types
             .iter()
             .filter_map(|def| Some((def.name.as_str(), def.rule.as_deref()?)))
             .flat_map(|(name, rule)| rule.examples.iter().map(move |x| (name, x)))
-            .filter_map(|(name, x)| self.example(name, x).err().map(|why| (x.pos, why)))
-            .unzip();
+            .filter_map(|(name, x)| self.example(name, x).err().map(|why| (x.pos, why)));
+        let (places, whys): (Vec<usize>, Vec<String>) = failed.by_ref().take(MAX_ERRORS).unzip();
+        let stopped = failed.next().is_some();
         let at = positions(text, &places).into_iter().zip(whys);
-        at.map(|((line, column), reason)| syntax::Error { code: Code::RuleExample, reason, line, column }.into())
-            .collect()
+        let errors = at
+            .map(|((line, column), reason)| syntax::Error { code: Code::RuleExample, reason, line, column }.into())
+            .collect();
+        ExamplesReport { errors, stopped }
     }
 
     /// Whether the example `x` of the rule of the type `name` holds; if not, why.

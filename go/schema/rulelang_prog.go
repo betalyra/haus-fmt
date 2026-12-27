@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	haus "github.com/betalyra/haus-fmt/go"
+	"github.com/betalyra/haus-fmt/go/internal/floats"
 )
 
 // Checking a value with a type's rule (spec/rules.md §9): the operations of
@@ -350,8 +351,8 @@ func floatOf(a haus.Value, kind kindT) (float64, bool) {
 		if kind == kdCFloat32 {
 			bits = 32
 		}
-		x, err := strconv.ParseFloat(a.String(), bits)
-		return x, err == nil
+		x := floats.Parse(a.String(), bits)
+		return x, !math.IsInf(x, 0)
 	}
 	return 0, false
 }

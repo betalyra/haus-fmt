@@ -17,7 +17,9 @@
 use super::{Json, JsonNumber, JsonObject, decode_supported, open};
 use crate::ser::{Out, check_number, hex as hex_digits};
 use crate::value::{is_normalized, is_tag};
-use crate::{ByteString, DecodeError, EncodeError, ErrorCode as Code, Limits, List, Number, Record, Tag, Text, Value};
+use crate::{
+    ByteString, DecodeError, Decoder, EncodeError, ErrorCode as Code, Limits, List, Number, Record, Tag, Text, Value,
+};
 use std::collections::HashSet;
 
 /// The version of the form, the envelope's `_haus`.
@@ -40,7 +42,7 @@ pub fn to_self_describing(value: &Value) -> Json {
 pub fn from_self_describing(json: &Json, limits: &Limits) -> Result<Value, DecodeError> {
     decode_supported(limits)?;
     // Places are in the JSON read (spec §16.3 "Places"): from the envelope, `$._value…`.
-    from_value_at(envelope(json)?, limits, 0).map_err(|e| e.field("_value"))
+    from_value_at(envelope(json)?, Decoder::new(limits)).map_err(|e| e.field("_value"))
 }
 
 /// The `_value` of an envelope whose `_haus` is 1. A text that isn't an
@@ -90,11 +92,15 @@ pub(crate) fn to_value(value: &Value) -> Json {
     }
 }
 
-/// A value from its self-describing form, without the envelope, inside
-/// `depth` containers.
-pub(crate) fn from_value_at(json: &Json, limits: &Limits, depth: usize) -> Result<Value, DecodeError> {
-    decode_supported(limits)?;
-    Reader { limits }.value(json, depth)
+/// A value from its self-describing form, without the envelope, at `d`: a
+/// record that is a tag's only argument shares the payload's level.
+pub(crate) fn from_value_at(json: &Json, d: Decoder) -> Result<Value, DecodeError> {
+    decode_supported(d.limits())?;
+    let depth = match json {
+        Json::Object(m) if is_record(m) => d.record_depth(),
+        _ => d.depth(),
+    };
+    Reader { limits: d.limits() }.value(json, depth)
 }
 
 /// Two lowercase hex digits per byte.
