@@ -1,8 +1,8 @@
 {
   "name": "haus",
   "displayName": "Haus",
-  "description": "Highlighting, errors with quick fixes, suggestions, inferred types on hover, formatting and schema inference for the haus data format",
-  "version": "0.4.0",
+  "description": "Highlighting, errors with quick fixes, suggestions, inferred types on hover, formatting, a schema picker and schema inference for the haus data format",
+  "version": "0.5.0",
   "publisher": "betalyra",
   "license": "MIT",
   "icon": "icons/icon.png",
@@ -32,7 +32,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In a workspace you don't trust, haus ignores the workspace's haus.packages and haus.root settings: packages come only from the official packages built in and your user settings, and the root of relative imports is the workspace folder or your user setting.",
+      "description": "In a workspace you don't trust, haus ignores the workspace's haus.packages and haus.root settings: packages come only from the official packages built in and your user settings, the root of relative imports is the workspace folder or your user setting, and its folders are not searched for schemas.",
       "restrictedConfigurations": [
         "haus.packages",
         "haus.root"
@@ -44,6 +44,7 @@
     "watch": "node build.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test:grammar": "node test/grammar.mjs",
+    "test:choose": "node test/choose.mjs",
     "vscode:prepublish": "node build.mjs --production",
     "package": "vsce package --no-dependencies -o haus.vsix",
     "publish": "vsce publish --no-dependencies"
@@ -108,6 +109,21 @@
     ],
     "commands": [
       {
+        "command": "haus.chooseSchema",
+        "title": "Search Schemas in Workspace",
+        "category": "haus"
+      },
+      {
+        "command": "haus.newFile",
+        "title": "New File from a Schema",
+        "category": "haus"
+      },
+      {
+        "command": "haus.pasteJson",
+        "title": "Paste JSON as haus",
+        "category": "haus"
+      },
+      {
         "command": "haus.inferSchema",
         "title": "Infer Schema from This File",
         "category": "haus"
@@ -130,6 +146,14 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "haus.chooseSchema",
+          "when": "editorLangId == haus"
+        },
+        {
+          "command": "haus.pasteJson",
+          "when": "editorLangId == haus"
+        },
         {
           "command": "haus.inferSchema",
           "when": "editorLangId == haus"

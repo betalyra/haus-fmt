@@ -1,7 +1,7 @@
 /** Each request on a file of 5 MB stays under a limit: wide enough for a slow machine, and far below what a quadratic one takes. */
-import { contextOf, format, hoverAt, parseDocument, parseSchemaFile, suggestAt } from "@haus-fmt/haus/internal"
+import { checkData, contextOf, format, hoverAt, parseDocument, parseSchemaFile, suggestAt } from "@haus-fmt/haus/internal"
 import { describe, expect, it } from "vitest"
-import { afterEnter, afterQuote, checkDataFile, fixAll, foldsOf, habits, outlineOf } from "../src/index.js"
+import { afterEnter, afterQuote, checkDataFile, fitOf, fixAll, foldsOf, fromJson, habits, outlineOf, sampleOf } from "../src/index.js"
 import { compileAlone } from "../src/schemas.js"
 
 const LIMIT = Number(process.env["LIMIT_MS"] ?? 8000)
@@ -29,7 +29,7 @@ const took = (name: string, f: () => unknown): void => {
 }
 
 describe("5 MB", { timeout: 300_000 }, () => {
-  const schema = { path: "x.schema.haus", type: "Root", ...compileAlone(schemaText) }
+  const schema = { path: "x.schema.haus", name: "x.schema.haus", type: "Root", ...compileAlone(schemaText) }
   const file = parseSchemaFile(schemaText)
 
   it("a valid file", () => {
@@ -44,8 +44,22 @@ describe("5 MB", { timeout: 300_000 }, () => {
     took("suggest", () => suggestAt(end, end.length))
     took("suggest with the schema", () => suggestAt(end, end.length, { schema: { file, type: "Root" } }))
     took("suggest at the start", () => suggestAt(`{ ${text}`, 2))
+    took("a sample's fit", () => fitOf(sampleOf(values), { schema, name: "Root" }))
+    took("the whole's fit", () => checkData(schema.schema, "Root", values))
     took("Enter", () => afterEnter(`${text}{ a: 1\n`, text.length + 7))
     took('"""', () => afterQuote(`${text}{ a: """`, text.length + 8))
+  })
+
+  it("JSON", () => {
+    const item = (i: number) => `{ "id": ${i}, "customer": "Customer ${i}", "paid": true, "at": "2026-11-08T09:12:00Z", "lines": [{ "sku": "TEA", "qty": 2 }] }\n`
+    const lines = repeat(item)
+    took("plain", () => fromJson("", { start: 0, end: 0 }, lines))
+    took("with the schema", () => expect(fromJson("", { start: 0, end: 0 }, lines, schema)!.type).toBe("Order"))
+    took("into a long file", () => fromJson(`${repeat((i) => order(i))}{ customer: `, { start: 5_000_000, end: 5_000_000 }, item(1), schema))
+    for (const piece of ["[", '{"a":', '"', "1 ", "\\", "{}\n", "\n"]) {
+      const text = piece.repeat(1_000_000 / piece.length)
+      took(`${JSON.stringify(piece)}: JSON`, () => fromJson("", { start: 0, end: 0 }, text))
+    }
   })
 
   it("a file full of mistakes", () => {

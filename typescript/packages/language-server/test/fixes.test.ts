@@ -56,7 +56,7 @@ describe("JSON habits", () => {
 })
 
 describe("a misspelled field or tag", () => {
-  const schema = { path: "x.schema.haus", type: "Root", ...compileAlone("type Root = { quantity: Int, size?: Int, status: < Shipped { at: Int } | Pending >, kind: closed < A | Bee > }") }
+  const schema = { path: "x.schema.haus", name: "x.schema.haus", type: "Root", ...compileAlone("type Root = { quantity: Int, size?: Int, status: < Shipped { at: Int } | Pending >, kind: closed < A | Bee > }") }
   const fixesOf = (text: string) => {
     const check = (t: string) => checkDataFile(t, schema).report!
     const { issues } = check(text)

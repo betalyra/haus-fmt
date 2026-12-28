@@ -936,6 +936,7 @@ function loadFiles(text: string, options: ParseSchemaOptions): readonly Unit[] {
       const definition: Definition = {
         name: decl.name, id: `${id}#${decl.name}`, module: kind.root === true && options.id === undefined ? undefined : id, params,
         doc: decl.doc, source: text.slice(decl.docStart, decl.end).trim(), attributes: decl.attributes, offset: decl.pos,
+        ...(decl.rule === undefined ? {} : { examples: decl.rule.examples.filter((x) => x.ok).map((x) => x.text) }),
         template: undefined as unknown as Instance, // set once the types are resolved
       }
       const def: FileDef = { name: decl.name, params, paramAt, body: decl.body, pos: decl.pos, unit, definition, decl }

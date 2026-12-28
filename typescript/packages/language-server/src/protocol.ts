@@ -10,6 +10,8 @@ export interface FolderSettings {
   readonly packages: readonly string[]
   /** The build's root: the folder itself unless `haus.root` gives another directory. */
   readonly root: string
+  /** The folder is trusted: it may be looked through for schemas to choose from. */
+  readonly search?: boolean
 }
 
 /** Client to server, a notification: the settings of each workspace folder, by the folder's path. */
@@ -41,13 +43,88 @@ export interface SchemaInUse {
   readonly schema?: {
     /** What the file's value is: `Order`, `Stream Event`; or `Root`, where the schema names nothing else. */
     readonly type: string
-    /** The schema file's name and URI. */
+    /** The schema file's name and URI; for a type of a package, the package's name and no URI. */
     readonly file: string
-    readonly uri: string
+    readonly uri?: string
+    /** The user chose it (CHOOSE): it is not the schema next to the file. */
+    readonly chosen?: true
     /** Why it can't be used, if so. */
     readonly problem?: string
   }
 }
+
+/** A type of a schema file (by its URI) or of a package (by its name, `@org/name`). */
+export interface TypeRef {
+  readonly from: string
+  readonly type: string
+}
+
+/**
+ * Client to server: check a data file with this type, or with null no longer.
+ * The server keeps it in memory only, until it ends. A schema next to the
+ * file always comes first.
+ */
+export const CHOOSE = "haus/choose"
+export interface ChooseParams {
+  readonly uri: string
+  readonly ref: TypeRef | null
+}
+
+/** Client to server: every type a data file could have, the best fit first. Without `uri`: the types a new file could have, unchecked. */
+export const TYPES = "haus/types"
+export interface TypesParams {
+  readonly uri?: string
+}
+export interface OfferedType {
+  readonly ref: TypeRef
+  /** `Order`, `Stream Event`. */
+  readonly type: string
+  /** Where it is: the schema file's path in the workspace, or the package. */
+  readonly place: string
+  /** The comment above it, its first line. */
+  readonly doc?: string
+  /** How the data fits: without errors, with `errors`, not at all (another shape of data), or not looked at. */
+  readonly fit: "fits" | "errors" | "other" | "unchecked"
+  readonly errors: number
+  /** Fields and tags of the data that the type doesn't list. */
+  readonly unlisted: number
+  /** Where to make a new file of this type: next to the schema file, or undefined for a package's type. */
+  readonly newFile?: string
+}
+export interface TypesResult {
+  readonly types: readonly OfferedType[]
+  /** Not everything was looked at: a limit of search.ts was reached. */
+  readonly partial: boolean
+  /** Schema files and packages that have errors, or can't be read. */
+  readonly unusable: number
+  /** The data has syntax errors and was never without them: nothing could be compared. */
+  readonly unreadable?: true
+}
+
+/** Client to server: the text of a new data file of a type, with every required field; or null when no value can be written. */
+export const NEW_FILE = "haus/newFile"
+export interface NewFileParams {
+  readonly ref: TypeRef
+}
+export type NewFileResult = { readonly text: string } | null
+
+/** Client to server: JSON as haus, to put in place of a range of a data file; or null when it isn't JSON. */
+export const FROM_JSON = "haus/fromJson"
+export interface FromJsonParams {
+  readonly uri: string
+  readonly range: { readonly start: Position; readonly end: Position }
+  readonly json: string
+  /** Only if pasting the JSON as it is would mean something else, or nothing: for an offer. */
+  readonly offer?: boolean
+}
+export type FromJsonResult = {
+  readonly text: string
+  /** The type it was read as (schema-based JSON); undefined: as plain data. */
+  readonly type?: string
+  /** The type for this place, which the JSON doesn't fit, and why: what is wrong first, with its place. */
+  readonly misfit?: string
+  readonly reason?: string
+} | null
 
 /**
  * Client to server: what to change after a typed character (Enter or `"`),

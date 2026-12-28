@@ -14,7 +14,7 @@ import { describeType } from "./check.js"
 import { HausSyntaxError } from "./errors.js"
 import { escaped } from "./format.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
-import type { Field, RecordType, SchemaFile, Type } from "./schema-file.js"
+import type { Field, RecordType, SchemaFile, StdType, Type } from "./schema-file.js"
 
 export interface Completion {
   readonly label: string
@@ -392,6 +392,9 @@ const stdTexts = (now: Now): Readonly<Record<string, string>> => ({
   TimeZone: "Europe/Lisbon",
 })
 
+/** The string of a time value of this moment (`Date`), or an example (`Duration`). */
+export const timeText = (name: StdType, now: Date): string => stdTexts(nowTexts(now))[name]!
+
 /** A snippet for a record with its required fields. */
 const recordSnippet = (fields: readonly Field[]): string => {
   const required = fields.filter((f) => !f.optional)
@@ -446,6 +449,25 @@ function values(type: Type, start: number, now: Now): Completion[] {
     default:
       return []
   }
+}
+
+/** At most this many of a rule's examples are offered, and only short ones on one line. */
+const MAX_EXAMPLES = 5
+const MAX_EXAMPLE = 80
+
+/** The `ok` examples of the rule of the type at a place, as values to take; `given` are suggested already. */
+function examplesOf(type: Type, start: number, given: readonly Completion[]): Completion[] {
+  const examples = type.kind === "ref" ? type.instance.named.definition.examples ?? [] : []
+  const have = new Set(given.map((c) => c.label))
+  return [...new Set(examples)].filter((x) => x.length <= MAX_EXAMPLE && !/[\r\n]/.test(x) && !have.has(x)).slice(0, MAX_EXAMPLES).map((x, i) => ({
+    label: x,
+    kind: "value",
+    insertText: snippetText(x),
+    detail: "an example from the schema",
+    sortText: `1${pad(i)}`,
+    filterText: x,
+    start,
+  }))
 }
 
 type Known = { readonly type: Type } | { readonly record: RecordType | { kind: "map"; value: Type } }
@@ -522,6 +544,17 @@ const colonAfter = (text: string, offset: number): string => (/^[A-Za-z0-9_]*[ \
 const rootType = (file: SchemaFile, typeName: string): Type | undefined => {
   const definition = file.definition(typeName)
   return definition === undefined || definition.params.length > 0 ? undefined : definition.template.body
+}
+
+/**
+ * The type the schema gives the value that goes at `offset` of a data text;
+ * undefined where no value goes, or where the schema doesn't say.
+ */
+export function typeAt(schema: { readonly file: SchemaFile; readonly type: string }, text: string, offset: number): Type | undefined {
+  const root = rootType(schema.file, schema.type)
+  const place = root && placeAt(text, offset)
+  const known = place?.expects === "value" && !place.inString ? knownAt(root!, place) : undefined
+  return known !== undefined && "type" in known ? known.type : undefined
 }
 
 /**
@@ -765,7 +798,8 @@ const fits = (type: Type, kind: "string" | "number"): boolean => {
  * goes there, then what the file has at similar places (keys, tags, short
  * values, the next item as a skeleton), then values to start from. With a
  * schema, the file adds only what the schema leaves open (a String, a number,
- * a Map's keys), and nothing at or inside a `Secret`.
+ * a Map's keys) and the schema the examples of a type's rule, and nothing of
+ * either at or inside a `Secret`.
  */
 export function suggestAt(text: string, offset: number, options: { readonly schema?: { readonly file: SchemaFile; readonly type: string } | undefined; readonly now?: Date } = {}): Completion[] {
   const place = placeAt(text, offset)
@@ -792,5 +826,6 @@ export function suggestAt(text: string, offset: number, options: { readonly sche
   const own = fits(type, "string") || fits(type, "number") ? fromFile(text, offset, place, seenAt(text, offset, place, true), false, (kind) => fits(type, kind)) : []
   const t = resolve(type)
   const block = !place.inString && t.kind === "builtin" && t.name === "String" ? snippets(place.start, now).filter((c) => c.insertText === TEXT_BLOCK) : []
-  return [...times, ...given, ...without(times, own), ...block]
+  const examples = place.inString ? [] : examplesOf(type, place.start, given)
+  return [...times, ...given, ...examples, ...without(times, own), ...block]
 }

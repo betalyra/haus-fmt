@@ -84,7 +84,7 @@ export function checkDataFile(text: string, schema: (SchemaLink & Compiled) | un
   const problems: Problem[] = unusable === undefined ? [] : [{ severity: "error", message: unusable, start: 0, end: 0 }]
   const report = schema && checkText(schema.schema, schema.type, text)
   if (report !== undefined) {
-    const name = schema!.path.split(/[\\/]/).pop()!
+    const { name } = schema!
     problems.push(...report.issues.map(issueProblem(name)), ...notes(report, name))
   }
   let parsed: Parsed | undefined
