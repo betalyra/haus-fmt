@@ -281,18 +281,17 @@ and the result:
 
 ```haus
 Case {
-  name: "version-differs-explicit",
-  should: True,
+  name: "package-manager-file-not-read",
+  about: "a file of a package manager beside the manifest is not read",
   files: [
     File("app/app.schema.haus", "import @acme/common@1 (Address)\ntype Root = { home: Address }"),
     Package("vendor/common", "@acme/common", "1.0.0", "type Address = { city: String }"),
-    Npm("vendor/common", { name: "@acme/common", version: "1.1.0" }),   // vendor/common/package.json
+    File("vendor/common/package.json", "{ \"version\": \"1.1.0\" }"),
     Link("vendor/x", "../elsewhere/x"),                                 // a symbolic link
   ],
   root: "app/app.schema.haus",
-  ecosystem: "core",
   mode: Explicit { packages: ["vendor/common"] },
-  expect: Err { code: "package-version", mentions: ["1.0.0", "1.1.0"] },
+  expect: Ok { packages: ["@acme/common@1.0.0"] },
 },
 ```
 
@@ -302,9 +301,6 @@ An adapter writes the tree into an empty temporary directory, then loads
 - `File(path, text)` writes `text` to `path`.
 - `Package(dir, name, version, schema)` writes `dir/package.haus` as
   `{ name: "NAME", version: "VERSION" }` and `dir/schema.haus` as `schema`.
-- `Npm(dir, { name?, version?, dependencies?, peerDependencies?, devDependencies?, optionalDependencies? })`
-  writes `dir/package.json`, each dependency list as an object from the names
-  to `"*"`. Fields that are missing are left out.
 - `Link(path, target)` makes `path` a symbolic link to `target`, relative to
   the link's directory (as `ln -s target path`).
 - `Fifo(path)` makes `path` a FIFO, a named pipe (`mkfifo path`). Nothing
@@ -332,44 +328,31 @@ option skips the cases with `rootDir` and says so.
 `mode` says how packages are found:
 
 - `Explicit { packages?, folders? }`: the packages are given explicitly, and
-  nothing else is looked at (no `node_modules`). Each of `packages` is a
+  nothing else is looked at. Each of `packages` is a
   package's directory; each of `folders` is a directory whose subdirectories
   with a `package.haus` are packages. Their manifests name them.
 
 No implementation searches for packages
 ([`../spec/packages.md`](../spec/packages.md) §2), so `Explicit` is the only
-mode; the npm lookup of packages 0.1 and its cases are gone. A binding MUST
-NOT read `node_modules`, which the cases check.
+mode. A binding whose packages can also be a file tree given in code runs the
+cases that way too where it is cheap.
 
-`ecosystem` says which implementations run a case:
-
-- `"core"`: every implementation, on every OS. A binding whose packages given
-  explicitly can also be a file tree given in code (a Go `fs.FS`, a Swift
-  `Bundle`, classpath resources, a Python `Traversable`) runs these cases that
-  way too where it is cheap.
-- `"cargo"`: code generators that take packages from Cargo (`haus-build`).
-  No case has it yet: Cargo passes packages through build-script metadata,
-  which a file tree can't express, and `haus-build` runs the core cases.
-
-There are 115 cases, all `"core"`; 7 of them have `os: "unix"`, and 2
-`unmodelled` (below).
+There are 107 cases; 7 of them have `os: "unix"`, and 2 `unmodelled` (below).
 
 **The 1.0 core and the package layer.** The specification freezes its core
 at 1.0, and the package layer has a version of its own (spec §10,
 [`../spec/packages.md`](../spec/packages.md)). The cases are told apart by
 their `mode`, without a field of their own: the 50 cases with
-`mode: Explicit {}` (all `"core"`) give the build no package, so they test
+`mode: Explicit {}` give the build no package, so they test
 only what the core defines (relative imports, the root, the files a build
 reads, the import rules, ids, a package's `schema.haus` as the entry file);
-the other 65 give it packages and test the package
+the other 57 give it packages and test the package
 layer as well. A binding that implements the core but finds no packages runs
 the 50 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
-others too. (The `ecosystem` `"core"` is another thing: every implementation
-runs those cases.)
+others too.
 
-The Lean reference (`haus-ref --packages`) runs every case. Its resolver
-still has the npm lookup of packages 0.1 as an option, which its proofs
-cover; no case and no command-line option turns it on.
+The Lean reference (`haus-ref --packages`) runs every case, except those
+marked `unmodelled` (below).
 
 `os: "unix"` marks a case that only Unix runs (a `Fifo` or `Mode` entry);
 adapters on Windows skip it and say so. Cases that bite only on
@@ -395,15 +378,11 @@ has no permissions); it skips it and names it, and the bindings run it.
   message read as `/`.
   Places are not compared.
 
-`should: True` marks a case for the version check, which implementations
-SHOULD make (spec §13.3, "Package versions"). An implementation that doesn't
-make it skips these cases and says so; one that makes it must pass them.
-
 **Rules.** `packages/rules.haus` tests the package layer's compile with
 rules ([`../spec/packages.md`](../spec/packages.md) §3, §4, §6): the built-in
 official packages, rules written in a package's `schema.haus`, and the
 manifest's `rules` field of packages.md 0.2, which is `package-manifest`.
-Its cases have the format above (all `"core"`, `mode: Explicit`), with some
+Its cases have the format above (`mode: Explicit`), with some
 package manifests written as `File` entries, so that a case can hold a
 `rules` field. A case compiles a schema and decodes no value: that rules are
 checked on every value, and that a codec runs after the schema's check, is
@@ -415,7 +394,7 @@ binding's built-in official packages, and compare the result with `expect`
 as above. An `Ok` lists the built-in packages the schema reaches too, with
 the version the binding ships (`@haus-fmt/money@1.0.2`): those cases change
 with an official package's release. Every binding runs the file, as it runs
-the core cases of `cases.haus`; a binding whose compile has no built-in
+`cases.haus`; a binding whose compile has no built-in
 official packages yet skips the cases named `official-…` and says so.
 
 The Lean reference (`haus-ref --packages ../../test-suite/packages/rules.haus`)

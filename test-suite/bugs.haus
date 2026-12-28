@@ -510,20 +510,6 @@
   ],
 },
 {
-  bug: "The escapes of a package.json were read as `?`, and one with many brackets overflowed the stack",
-  in: [Ocaml],
-  kind: Packages,
-  everywhere: ["test-suite/packages/cases.haus#explicit-package-json-escapes"],
-  own: ["ocaml/test/unit.ml#package.json: 500,000 levels take no stack"],
-},
-{
-  bug: "A package.json that isn't UTF-8 was an error, not ignored",
-  in: [TypeScript],
-  kind: Packages,
-  own: ["typescript/packages/haus/test/read.test.ts#a package.json that isn't UTF-8 gives no version"],
-  why: "The files of a package case are strings: none can hold invalid UTF-8",
-},
-{
   bug: "Two packages of one name were compared after the imports were looked for, not before",
   in: [Lean],
   kind: Packages,
