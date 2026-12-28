@@ -9,6 +9,8 @@
 // - `result`: `Ok([values])`, compared as values (§2), or `Err("code")`.
 // - `line` and `column`, in an `Err` case of a text: the error's place (§8).
 //
+// The last section has no limits: it is here for `line` and `column`.
+//
 // A binding without JSON, or whose streams have no limits of their own, leaves out those cases.
 
 // ── a depth that isn't supported is refused, whatever the input holds, nothing too ──
@@ -94,3 +96,60 @@
 // ── JSON Lines: the mark is a character of the first line, for the places of errors ──
 { do: ReadJsonLines, text: "\u{FEFF}\n", result: Err("json-syntax"), line: 1, column: 2 },
 { do: ReadJsonLines, text: "\n", result: Err("json-syntax"), line: 1, column: 1 },
+
+// ── JSON text: where an error is (§8) ──
+// a number that breaks off: its first character, a `-` included
+{ do: ImportJson, text: "[-]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[-x]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "-Infinity", result: Err("json-syntax"), line: 1, column: 1 },
+{ do: ImportJson, text: "1.", result: Err("json-syntax"), line: 1, column: 1 },
+{ do: ImportJson, text: "[1.]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[1.x]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[-0.e1]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[1e]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[1e+]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[1.5E-", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[1,\n -1.]", result: Err("json-syntax"), line: 2, column: 2 },
+// a number that is complete ends where the grammar ends it: what follows is the token found
+{ do: ImportJson, text: "[01]", result: Err("json-syntax"), line: 1, column: 3 },
+{ do: ImportJson, text: "[1x]", result: Err("json-syntax"), line: 1, column: 3 },
+{ do: ImportJson, text: "[1-]", result: Err("json-syntax"), line: 1, column: 3 },
+{ do: ImportJson, text: "[1.5.5]", result: Err("json-syntax"), line: 1, column: 5 },
+{ do: ImportJson, text: "[+1]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[.5]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[1e99999e]", result: Err("exponent-too-large"), line: 1, column: 2 },
+// an escape: its own backslash, a second one's too
+{ do: ImportJson, text: "\"\\u", result: Err("invalid-unicode-escape"), line: 1, column: 2 },
+{ do: ImportJson, text: "\"a\\u12\"", result: Err("invalid-unicode-escape"), line: 1, column: 3 },
+{ do: ImportJson, text: "\"\\u00g0\"", result: Err("invalid-unicode-escape"), line: 1, column: 2 },
+{ do: ImportJson, text: "\"\\ud83d\\u12\"", result: Err("invalid-unicode-escape"), line: 1, column: 8 },
+{ do: ImportJson, text: "\"😀\\u\"", result: Err("invalid-unicode-escape"), line: 1, column: 3 },
+{ do: ImportJson, text: "\"\\ud83d\"", result: Err("unpaired-surrogate"), line: 1, column: 2 },
+{ do: ImportJson, text: "\"\\ud83d\\u0041\"", result: Err("unpaired-surrogate"), line: 1, column: 2 },
+{ do: ImportJson, text: "[\"\\x\"]", result: Err("invalid-escape"), line: 1, column: 3 },
+// the other places
+{ do: ImportJson, text: "[\"a", result: Err("unterminated-string"), line: 1, column: 2 },
+{ do: ImportJson, text: "[\"a\n\"]", result: Err("control-character"), line: 1, column: 4 },
+{ do: ImportJson, text: "{\"a\": 1,\n \"\\u0061\": 2}", result: Err("duplicate-key"), line: 2, column: 2 },
+{ do: ImportJson, text: "", result: Err("json-syntax"), line: 1, column: 1 },
+{ do: ImportJson, text: " \n ", result: Err("json-syntax"), line: 2, column: 2 },
+{ do: ImportJson, text: "[1 2]", result: Err("json-syntax"), line: 1, column: 4 },
+{ do: ImportJson, text: "[1,]", result: Err("json-syntax"), line: 1, column: 4 },
+{ do: ImportJson, text: "{\"a\" 1}", result: Err("json-syntax"), line: 1, column: 6 },
+{ do: ImportJson, text: "{a: 1}", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[tru]", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ImportJson, text: "[truex]", result: Err("json-syntax"), line: 1, column: 6 },
+{ do: ImportJson, text: "[1}", result: Err("json-syntax"), line: 1, column: 3 },
+{ do: ImportJson, text: "{\"a\": 1", result: Err("json-syntax"), line: 1, column: 8 },
+{ do: ImportJson, text: "\"😀\" x", result: Err("json-syntax"), line: 1, column: 5 },
+{ do: ImportJson, text: "\u{FEFF}\u{FEFF}1", result: Err("json-syntax"), line: 1, column: 2 },
+// the same in self-describing JSON, and in a line of JSON Lines, where the line is the stream's
+{ do: ReadJson, text: "{\"_haus\": 1, \"_value\": 1.}", result: Err("json-syntax"), line: 1, column: 24 },
+{ do: ReadJson, text: "{\"_haus\": 1, \"_value\": \"\\u12\"}", result: Err("invalid-unicode-escape"), line: 1, column: 25 },
+{ do: ReadJsonLines, text: "{\"_haus\": 1, \"_value\": \"a\"}\n1.", result: Err("json-syntax"), line: 2, column: 1 },
+{ do: ReadJsonLines, text: "{\"_haus\": 1, \"_value\": \"a\"}\n\"\\ud83d\\u12\"\n", result: Err("invalid-unicode-escape"), line: 2, column: 8 },
+{ do: ReadJsonLines, text: "{\"_haus\": 1, \"_value\": \"a\"}\n  \n", result: Err("json-syntax"), line: 2, column: 3 },
+{ do: ReadJsonLines, text: "{\"_haus\": 1, \"_value\": \"a\"}\n\r\n", result: Err("json-syntax"), line: 2, column: 1 },
+{ do: ReadJsonLines, text: "{\"_haus\": 1, \"_value\": \"a\"}\n\u{FEFF}1", result: Err("json-syntax"), line: 2, column: 1 },
+{ do: ReadJsonLines, text: "\u{FEFF} \n", result: Err("json-syntax"), line: 1, column: 3 },
+{ do: ReadJsonLines, text: "\u{FEFF}\u{FEFF}1", result: Err("json-syntax"), line: 1, column: 2 },

@@ -7,6 +7,8 @@
  *
  * First a complete list: every limit at 0, 1, 2, 3, around its default and
  * at the largest value, with inputs exactly at the limit and one beyond.
+ * Then the short JSON texts of json-texts.ts with the default limits, for the
+ * line and column of errors, which the other modes that read JSON leave out.
  * Then N random values, each with a limit at its size or one below. `--big`
  * runs only texts around 16 Mi characters, one at a time, under a limit of
  * time and memory. `--program` puts another build of a runner in its place,
@@ -37,6 +39,8 @@ import { parseArgs } from "node:util"
 import { eachOutcome } from "./batch.ts"
 import { claimFolder } from "./folder.ts"
 import { input, Rng } from "./generate.ts"
+import { jsonTexts } from "./json-texts.ts"
+import { shortTexts } from "./short-texts.ts"
 import { runWatched, stopWatching, watchMemory } from "./measure.ts"
 import { BLOOD, GO, JVM, OCAML, SWIFT, ZIG } from "./runners.ts"
 import { attempted, runProgram, timeoutFor } from "./spawn.ts"
@@ -488,6 +492,19 @@ const randomTree = (rng: Rng, room: number): Tree => {
   return rng.pick(room === 0 || rng.int(4) === 0 ? leaves : containers)()
 }
 
+/**
+ * The short texts, also after the quotes that open a block string, as streams
+ * with a text limit around their length: which characters count, and where an
+ * item ends that is wrong, is seen in such texts only.
+ */
+export const shortStreamCases = (): Case[] =>
+  [[], [0x22, 0x22, 0x22]].flatMap((opening) =>
+    shortTexts().flatMap((text) => [1, 2, 3, 4, 5].map((n): Case => ({ kind: "stream", limits: limits({ text: n }), bytes: new Uint8Array([...opening, ...text]) }))))
+
+/** The short JSON texts, read in each of the three ways. */
+export const jsonTextCases = (): Case[] =>
+  jsonTexts().flatMap((text) => (["json-import", "json-read", "json-lines"] as const).map((kind): Case => ({ kind, limits: DEFAULTS, bytes: utf8(text) })))
+
 /** One of a value's sizes as its limit, or one less, everything else as by default; and texts of the parser's fuzzer (generate.ts) with a small text limit. */
 export const randomCase = (rng: Rng): Case[] => {
   if (rng.int(4) === 0) {
@@ -527,6 +544,13 @@ export const wantOf = (r: Pick<Runner, "deepest">, c: Case): Want | undefined =>
 /** The places that the spec leaves open: of a byte that isn't UTF-8 (§8), of limits, and in JSON and in a value built, of what is nested too deep (§16). */
 const openPlace = (kind: Kind, code: string): boolean => code === "invalid-utf8" || code === "unsupported-depth" || (code === "nesting-too-deep" && kind !== "parse" && kind !== "stream")
 
+/** Whether a JSON number that breaks off starts at `at` (LINE:COLUMN) in the case's text. */
+export const breaksOff = (c: Pick<Case, "bytes">, at: string | undefined): boolean => {
+  const [line, column] = (at ?? "0:0").split(":").map(Number)
+  const from = [...(Buffer.from(c.bytes).toString("utf8").split("\n")[line! - 1] ?? "")].slice(column! - 1).join("")
+  return /^(?:-(?!\d)|-?(?:0|[1-9]\d*)(?:\.(?!\d)|(?:\.\d+)?[eE](?!\d|[+-]\d)))/.test(from)
+}
+
 /** Why `got` is wrong, or undefined: against what the case wants, and against `lean`, where it has the runner's limits. */
 export const wrong = (r: Pick<Runner, "deepest">, c: Case, got: Outcome, lean: Outcome | undefined): string | undefined => {
   if (got.kind === "skip") return undefined
@@ -540,12 +564,16 @@ export const wrong = (r: Pick<Runner, "deepest">, c: Case, got: Outcome, lean: O
   if (lean.kind === "crash" || lean.kind === "skip") return undefined
   if (got.kind === "ok") return lean.kind === "ok" ? (got.text === lean.text ? undefined : `ok ${got.text.slice(0, 80)}, Lean: ok ${lean.text.slice(0, 80)}`) : `ok, Lean: ${lean.code}`
   if (lean.kind === "ok") return `${code}, Lean: ok`
-  if (code !== lean.code) return `${code}, Lean: ${lean.code}`
-  // Lean's constructors have no place, and its JSON errors no line and column; a text error is at `$` or at its line's index.
+  // A JSON number over a limit that also breaks off (`1234.`) has either code, at the same place (§8).
+  const eitherCode = c.kind.startsWith("json-") && [code, lean.code].includes("json-syntax") && [code, lean.code].some((x) => x === "number-too-long" || x === "exponent-too-large") && got.at === lean.at && breaksOff(c, got.at)
+  if (code !== lean.code && !eitherCode) return `${code}, Lean: ${lean.code}`
+  // Lean's constructors have no place; an error in JSON text is at `$` or at its line's index.
   if (openPlace(c.kind, code) || c.kind === "write") return undefined
   if (c.kind === "parse" || c.kind === "stream") return got.at === lean.at ? undefined : `${code} at ${got.at}, Lean: at ${lean.at}`
   const samePath = got.path === lean.path || (got.at !== undefined && got.path === "$" && /^\$\[\d+\]$/.test(lean.path ?? ""))
-  return samePath ? undefined : `${code} at ${got.path}, Lean: at ${lean.path}`
+  if (!samePath) return `${code} at ${got.path}, Lean: at ${lean.path}`
+  // An error of the text has a line and column; one of the form (`haus-json-form`) has its path only.
+  return got.at === lean.at || got.at === undefined ? undefined : `${code} at ${got.at}, Lean: at ${lean.at ?? "no line and column"}`
 }
 
 const run = (r: Runner, dir: string, cases: readonly Case[]): Outcome[] =>
@@ -664,6 +692,8 @@ async function main(): Promise<number> {
   const random = Array.from({ length: Number(args.count) }, () => randomCase(rng)).flat()
   const found =
     compare("the complete list", runners, args.out, completeList()) +
+    compare("short texts as streams", runners, args.out, shortStreamCases()) +
+    compare("short JSON texts", runners, args.out, jsonTextCases()) +
     // Lean's parser takes a call for each level: it isn't asked about the deepest.
     compare("the deepest values", runners.filter((r) => r.name !== "lean"), args.out, deepestCases()) +
     compare(`random, seed ${args.seed}`, runners, args.out, random)

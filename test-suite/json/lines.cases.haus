@@ -5,7 +5,8 @@
 //   compared as values (§2).
 // - `Err { json, code, path? }`: reading fails with the error code `code`
 //   (§17). `path`, where given, is the error's place (§16.3 "Places"),
-//   which starts with the line's index: `$[1]._value._num`.
+//   which starts with the line's index: `$[1]._value._num`; `$` for an
+//   error in the text of a line, whose error may have a line and column only.
 // - `maxTextLength`, where given, is the reader's text limit (§16, "Streams"):
 //   for the characters of each line, its line end not counted.
 
@@ -19,12 +20,21 @@ Ok { json: "", output: [] },
 Ok { json: "\u{FEFF}", output: [] },
 
 // ── an empty line, or a byte order mark after the start, is no JSON text ──
-Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n\n{\"_haus\": 1, \"_value\": \"b\"}\n", code: "json-syntax" },
-Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"b\"}\n\n", code: "json-syntax" },
-Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\r\n\r\n", code: "json-syntax" },
-Err { json: "\n", code: "json-syntax" },
-Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n\u{FEFF}{\"_haus\": 1, \"_value\": \"b\"}\n", code: "json-syntax" },
-Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"b\"} {\"_haus\": 1, \"_value\": \"c\"}\n", code: "json-syntax" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n\n{\"_haus\": 1, \"_value\": \"b\"}\n", code: "json-syntax", path: "$" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"b\"}\n\n", code: "json-syntax", path: "$" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\r\n\r\n", code: "json-syntax", path: "$" },
+Err { json: "\n", code: "json-syntax", path: "$" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n\u{FEFF}{\"_haus\": 1, \"_value\": \"b\"}\n", code: "json-syntax", path: "$" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"b\"} {\"_haus\": 1, \"_value\": \"c\"}\n", code: "json-syntax", path: "$" },
+// a carriage return without a line feed ends no line: the last line is an empty one
+Err { json: "\r", code: "json-syntax", path: "$" },
+Err { json: "\u{FEFF}\r", code: "json-syntax", path: "$" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n\r", code: "json-syntax", path: "$" },
+// an error in the text of a line is at `$`: its line number names the line (§8)
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"\\x\"}\n", code: "invalid-escape", path: "$" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n[1,]\n", code: "json-syntax", path: "$" },
+// the text limit comes before everything else in a line, a second byte order mark too
+Err { json: "\u{FEFF}\u{FEFF}{}", maxTextLength: 2, code: "text-too-long", path: "$" },
 
 // ── places start with the line's index ──
 Err { json: "{\"_haus\": 1, \"_value\": {\"_rec\": {\"a\": {\"_bytes\": \"0g\"}}}}\n", code: "haus-json-bytes", path: "$[0]._value._rec.a._bytes" },

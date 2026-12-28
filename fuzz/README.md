@@ -1100,7 +1100,11 @@ input to [`../test-suite`](../test-suite) so it stays fixed.
 The other modes run with the default limits. [`src/limits.ts`](src/limits.ts)
 gives every case limits of its own (spec §7): first a complete list, each
 limit at 0 to 3, around its default and at the largest value, with inputs
-exactly at the limit and one beyond; then random values. It reads haus text
+exactly at the limit and one beyond; then short texts read as streams with a
+text limit around their length; then short JSON texts, most of them
+wrong, with the default limits ([`src/json-texts.ts`](src/json-texts.ts)), for
+the line and column of each error, which the modes that read JSON leave out;
+then random values. It reads haus text
 whole and as a stream, reads and imports JSON and JSON Lines, and writes a
 value with limits smaller than those it was read with. What is right is
 worked out from how the case was made, and Lean must agree.
