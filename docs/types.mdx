@@ -95,7 +95,7 @@ Anyone can publish a schema package. A package is a directory with two files: a 
 A package is one schema file. It imports other packages by name, never files.
 
 - The name is lowercase, `@org/name`.
-- The version in `package.haus` is the version you publish. It must equal the one in `package.json` or `Cargo.toml`, so release them together.
+- The version in `package.haus` is the version you publish. Keep the one in `package.json` or `Cargo.toml` the same, so release them together: `haus package check` tells you if they differ.
 - `package.haus` and `schema.haus` are plain files, not symbolic links (the package's folder may be one).
 - A package imports only the packages it declares as dependencies. On npm, declare them as `peerDependencies`: npm then installs one copy for the whole application. A build that reaches two versions of one package stops with `duplicate-package` and names both, rather than picking one.
 

@@ -141,6 +141,8 @@ jobs:
       # Every rule of the spec has a case, is marked untestable, or is listed in spec/scripts/rules-uncovered.txt.
       - run: node spec/scripts/rules.ts --check
       - run: node spec/scripts/bugs.ts
+      # The spec names a language or a package manager only in examples.
+      - run: node spec/scripts/names.ts
       - run: node claude-plugin/scripts/sync.ts --check
 
   lean:

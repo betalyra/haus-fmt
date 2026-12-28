@@ -149,7 +149,7 @@ module_char ::= [^ \t#x0A#x0D(]
                    other word where a module belongs (foo/bar, Lib/a-b), is a
                    syntax error. *)
 package_module ::= "@" segment "/" segment [ "@" major ]
-segment     ::= [a-z0-9] [a-z0-9._-]*                    (* npm's rules for scoped names, lowercase; not node_modules *)
+segment     ::= [a-z0-9] [a-z0-9._-]*                    (* lowercase *)
 major       ::= "0" | [1-9] [0-9]*                        (* a major version only: not @1.1, not @01 *)
 (* rule: grammar.schema.paths *)
 path        ::= ( "./" | ( "../" )+ ) path_name ( "/" path_name )*

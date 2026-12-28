@@ -363,7 +363,7 @@ error[package-version]: package.haus says version 1.0.0, package.json 1.0.1
   |   ^^^^^^^^^
   |
   = hint: Release both with the same version: change them together.
-  = docs: https://haus-fmt.org/docs/errors#package-version
+  = docs: https://haus-fmt.org/docs/cli#package-version
 
 error[package-crate]: links is "good", but the library is fixture_good: crates that use the package's types name its crate by its links
  --> good/Cargo.toml:7:9
@@ -372,13 +372,15 @@ error[package-crate]: links is "good", but the library is fixture_good: crates t
   |         ^^^^^^
   |
   = hint: Set links = "fixture_good", the library's name.
-  = docs: https://haus-fmt.org/docs/errors#package-crate
+  = docs: https://haus-fmt.org/docs/cli#package-crate
 
 Checked 1 package: 2 errors.
 ```
 
-Every finding has a code from the [error catalogue](/docs/errors), errors
-and warnings alike. Warnings (an ignored manifest field, a dependency that
+Every finding has a code, errors and warnings alike: one of the [error
+catalogue](/docs/errors) for what is wrong with the schema package itself, or
+one of [this command's own](#codes-of-haus-package-check) for the files of a
+package manager. Warnings (an ignored manifest field, a dependency that
 can't be told from the files, a build backend whose configuration isn't
 read, a dynamic version, an npm dependency that isn't a peer dependency)
 don't fail the check.
@@ -403,7 +405,7 @@ With `--json`, one document, like `haus check`'s:
           "line": 3,
           "column": 3,
           "hint": "Release both with the same version: change them together.",
-          "docs": "https://haus-fmt.org/docs/errors#package-version"
+          "docs": "https://haus-fmt.org/docs/cli#package-version"
         }
       ]
     }
@@ -416,6 +418,52 @@ With `--json`, one document, like `haus check`'s:
 `version` when it is valid, `ok`, `error` when the directory can't be read,
 and the diagnostics, each with the `file` it is about. A `--package` that can't be used gives the top-level
 `error`, as with `haus check`.
+
+#### Codes of `haus package check`
+
+These are about publishing, so only this command reports them.
+
+##### `package-version`
+
+`package.haus` has another version than the package manager's file next to it: `package.json`, `Cargo.toml` or `pyproject.toml`. haus itself only looks at `package.haus`; a difference confuses whoever installs the package.
+
+**Fix:** Release both with the same version: change them together.
+
+##### `package-name`
+
+The `name` of `package.json` isn't the one of `package.haus`. Imports name a package by its manifest's name, so users would install one name and import another.
+
+**Fix:** Publish the package under its manifest's name: make the `name` of `package.json` the same.
+
+##### `package-files`
+
+The package manager's configuration doesn't ship `package.haus` or `schema.haus`: `files` of `package.json`, `include` of `Cargo.toml`, or a wheel's build configuration. It is read, nothing is packed.
+
+**Fix:** List `package.haus` and `schema.haus` in what the package manager ships.
+
+##### `package-wrapper`
+
+A package manager's file can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `[package]`.
+
+**Fix:** Fix the file so that its package manager can read it.
+
+##### `package-install-script`
+
+The package runs code when it is installed: an npm `preinstall`, `install` or `postinstall` script, or a `binding.gyp`, for which npm runs node-gyp. A schema package is data and needs no code to install.
+
+**Fix:** Remove the script: a schema package is its manifest and its schema, and needs nothing run.
+
+##### `package-crate`
+
+Generated code can't name the package's crate: its `links` is missing or isn't its library's name (`[lib] name`), or a crate depends on a schema package's crate under another name (`package = …`).
+
+**Fix:** Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names.
+
+##### `undeclared-package`
+
+`schema.haus` imports a package that the package manager's file doesn't list as a dependency, so a project that installs this one wouldn't get it.
+
+**Fix:** Declare the package as a dependency there.
 
 ### `haus schema report`
 

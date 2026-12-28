@@ -30,7 +30,7 @@ import @haus-fmt/net (Url, Email)  // Url("https://example.org/"), Email("jan@ex
 import ./common (Address)          // ./common.schema.haus, next to this file
 ```
 
-Time values are the type's tag around a string: `Date("2026-11-08")`, `Instant("2026-11-08T09:12:00Z")`, `Duration("PT1H30M")`. Schema packages (`@org/name`) are found in `node_modules`, in the schema's directory or above it.
+Time values are the type's tag around a string: `Date("2026-11-08")`, `Instant("2026-11-08T09:12:00Z")`, `Duration("PT1H30M")`. The official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in; every other schema package (`@org/name`) is given explicitly, with `haus check --package DIR` or in the program. Nothing is searched for.
 
 Type names start uppercase; type parameters lowercase.
 
