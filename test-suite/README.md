@@ -101,7 +101,9 @@ a runner compares it without the JSON depth limit of §16.
 `limits/cases.haus` has cases with limits of their own; its head says how a
 case is written. Each is one call of the binding with those limits: every
 limit exactly reached and one beyond, a depth the binding doesn't support, and
-an `Any` that is over the limits it is written with.
+an `Any` that is over the limits it is written with. Its last section has the
+default limits: the line and column of errors in JSON text (spec §8), which the
+files of `json/` don't say.
 
 ## Values built in code
 

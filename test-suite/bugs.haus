@@ -2,6 +2,48 @@
 // with a new one. Checked by spec/scripts/bugs.ts.
 
 {
+  bug: "In a stream, a carriage return without a line feed after the quotes that open a block string counted for the text limit, though the item ends before it",
+  in: [Blood, Zig],
+  kind: Texts,
+  everywhere: ["test-suite/stream/limits.cases.haus#nor does it count: three characters before it", "fuzz/src/limits.ts#The short texts, also after the quotes"],
+},
+{
+  bug: "A `\\u` escape without four hex digits in JSON was reported after its backslash, or, as the second of a pair, at the first one",
+  in: [TypeScript, Rust, Python, Go, Swift, Jvm, Roc],
+  kind: Places,
+  everywhere: ["test-suite/limits/cases.haus#an escape: its own backslash", "fuzz/src/json-texts.ts#Short JSON texts"],
+},
+{
+  bug: "A JSON number that breaks off (`-`, `1.`, `1e`) was reported where the digit is missing, not at its first character",
+  in: [TypeScript, Python, Go, Swift, Jvm, Zig],
+  kind: Places,
+  everywhere: ["test-suite/limits/cases.haus#a number that breaks off", "fuzz/src/json-texts.ts#Short JSON texts"],
+},
+{
+  bug: "A blank first line of JSON Lines, or a second byte order mark there, was reported at column 1 whatever came before",
+  in: [TypeScript, Zig],
+  kind: Places,
+  everywhere: ["test-suite/limits/cases.haus#in a line of JSON Lines", "fuzz/src/json-texts.ts#Short JSON texts"],
+},
+{
+  bug: "An error in the text of a JSON Lines line had the line's index as its path, and not `$`",
+  in: [Lean, Blood, Zig],
+  kind: Places,
+  everywhere: ["test-suite/json/lines.cases.haus#its line number names the line"],
+},
+{
+  bug: "JSON Lines whose last line is only a carriage return were accepted",
+  in: [Lean],
+  kind: Texts,
+  everywhere: ["test-suite/json/lines.cases.haus#a carriage return without a line feed ends no line"],
+},
+{
+  bug: "A second byte order mark in JSON Lines was reported before the line's text limit",
+  in: [Blood],
+  kind: Limits,
+  everywhere: ["test-suite/json/lines.cases.haus#the text limit comes before everything else in a line"],
+},
+{
   bug: "A string cut by a line break right after its opening quote was reported as the invalid UTF-8 that came after it",
   in: [Python],
   kind: Texts,

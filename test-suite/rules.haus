@@ -544,7 +544,7 @@
 { rule: "json.read.self-describing-controls", cases: ["json/self-describing"] },
 { rule: "json.read.raw-controls-accepted", cases: ["json/import"], note: "the schema-based reader's acceptance of raw DEL, C1 and bidi controls is not a case" },
 { rule: "json.read.raw-separators", cases: ["json/import", "json/self-describing", "json/schema-based"] },
-{ rule: "json.read.text-errors", cases: ["json/import"] },
+{ rule: "json.read.text-errors", cases: ["json/import", "limits/cases"], note: "limits/cases has the places in JSON text" },
 { rule: "json.read.duplicate-at-name", cases: ["json/import"] },
 { rule: "json.limits.result-value", cases: ["json/self-describing"] },
 { rule: "json.limits.nesting", cases: ["json/import", "json/self-describing", "json/schema-based"], note: "257 levels rejected in each form; the accepted 256 can't be written as a case's output (the case's own record adds a level)" },

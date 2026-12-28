@@ -85,6 +85,9 @@
 { text: x"312c205b327dff", maxValueLength: 64, result: Err("unexpected-closer"), before: [1], line: 1, column: 6 }, // `1, [2}<FF>`: the item ended before the invalid byte
 { text: x"222222ff", maxValueLength: 64, result: Err("invalid-utf8"), before: [] }, // `"""<FF>`: an invalid byte is no character, and ends no item
 { text: x"2222220dff", maxValueLength: 64, result: Err("block-string-opening"), before: [], line: 1, column: 4 }, // `"""<CR><FF>`: the carriage return, no line break here, ended the item
+{ text: "1,\"\"\"\r-", maxValueLength: 3, result: Err("block-string-opening"), before: [1], line: 1, column: 6 }, // nor does it count: three characters before it
+{ text: "1,\"\"\"\r", maxValueLength: 3, result: Err("block-string-opening"), before: [1], line: 1, column: 6 },
+{ text: "1,\"\"\"\r\n", maxValueLength: 3, result: Err("text-too-long"), before: [1], line: 1, column: 3 }, // with its line feed it is a line break, and both count
 { text: "1, \"ab\n2,", maxValueLength: 64, result: Err("string-line-break"), before: [1], line: 1, column: 7 },
 { text: "1, \"ab\\\n2,", maxValueLength: 64, result: Err("invalid-escape"), before: [1], line: 1, column: 7 }, // after a backslash too
 { text: "1, x\"ab\n2,", maxValueLength: 64, result: Err("bytes-not-hex"), before: [1], line: 1, column: 8 },

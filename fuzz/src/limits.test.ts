@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { Rng } from "./generate.ts"
-import { canonicalText, completeList, counted, DEFAULTS, depthOf, hexDigits, line, normalized, place, randomCase, readOutcome, type Tree, wanted, wrong, type Case } from "./limits.ts"
+import { breaksOff, canonicalText, completeList, counted, DEFAULTS, depthOf, hexDigits, line, normalized, place, randomCase, readOutcome, type Tree, wanted, wrong, type Case } from "./limits.ts"
 
 const one: Tree = { k: "number", literal: "1" }
 const record: Tree = { k: "record", fields: [["a", one]] }
@@ -75,4 +75,21 @@ test("random cases come from the seed, and some are over their limit", () => {
   const cases = (seed: number) => ((rng) => Array.from({ length: 200 }, () => randomCase(rng)).flat())(new Rng(seed))
   assert.deepEqual(cases(1).map(line), cases(1).map(line))
   assert.ok(cases(1).filter((c) => c.want !== undefined && c.want !== "ok").length > 50)
+})
+
+test("a JSON number that breaks off and is over a limit has either code, at its place; any other number has one", () => {
+  const c = (text: string): Case => ({ kind: "json-import", limits: { ...DEFAULTS, number: 3 }, bytes: bytes(text) })
+  const go = { deepest: 256 }
+  const err = (code: string, at: string) => readOutcome(`err $:${at} ${code} why`)
+  for (const t of ["[1234.]", "[-]", "[1.51e]", "[1e+]", "[1234.5E-x]"]) assert.ok(breaksOff(c(t), "1:2"), t)
+  for (const t of ["[1234]", "[1.5]", "[1e+5]", "[-1]", "[1.5.5]", "[x]", "[-1.5e-7]"]) assert.ok(!breaksOff(c(t), "1:2"), t)
+  assert.equal(wrong(go, c("[1234.]"), err("json-syntax", "1:2"), err("number-too-long", "1:2")), undefined)
+  assert.match(wrong(go, c("[1234.]"), err("json-syntax", "1:3"), err("number-too-long", "1:2")) ?? "", /Lean/)
+  assert.match(wrong(go, c("[1234]"), err("json-syntax", "1:2"), err("number-too-long", "1:2")) ?? "", /Lean/)
+})
+
+test("a place in JSON text that differs from Lean's is a difference", () => {
+  const c: Case = { kind: "json-import", limits: DEFAULTS, bytes: bytes("[1.]") }
+  assert.equal(wrong({ deepest: 256 }, c, readOutcome("err $:1:2 json-syntax x"), readOutcome("err $:1:2 json-syntax y")), undefined)
+  assert.match(wrong({ deepest: 256 }, c, readOutcome("err $:1:4 json-syntax x"), readOutcome("err $:1:2 json-syntax y")) ?? "", /1:4.*1:2/)
 })
