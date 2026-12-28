@@ -38,8 +38,8 @@ import { schemaCampaign } from "./values/schema-runners.ts"
 
 const atLeastOne = (name: string) => Flag.Int(name).pipe(Flag.filter((n) => n >= 1, (n) => `1 or more, not ${n}`))
 
-/** Every mode's flags; the size of a batch and the folder are the mode's own by default. */
-const flags = (name: string, batch: number) => ({
+/** Every mode's flags; the size of a batch, how many runners run at once and the folder are the mode's own by default. */
+const flags = (name: string, batch: number, jobs: number) => ({
   count: atLeastOne("count").pipe(Flag.withDescription("How many random cases"), Flag.withDefault(20_000)),
   seed: Flag.Int("seed").pipe(Flag.withDescription("Repeats a run; default: a new one"), Flag.optional),
   batch: atLeastOne("batch").pipe(Flag.withDescription("Cases for each run of a runner; no influence on which cases, but for modes whose batches are all of one kind: format, rules, hostile"), Flag.withDefault(batch)),
@@ -50,7 +50,7 @@ const flags = (name: string, batch: number) => ({
     Flag.withDefault(`${import.meta.dirname}/../../..`),
   ),
   out: Flag.String("out").pipe(Flag.withDescription("The run's folder, for this run alone"), Flag.withDefault(`fuzz/.out/next-${name}`)),
-  jobs: atLeastOne("jobs").pipe(Flag.withDescription("How many runners at once"), Flag.withDefault(3)),
+  jobs: atLeastOne("jobs").pipe(Flag.withDescription("How many runners at once"), Flag.withDefault(jobs)),
   shrinkSeconds: Flag.Int("shrink-seconds").pipe(
     Flag.withDescription("Time for making findings smaller"),
     Flag.withFallbackConfig(Config.Int("HAUS_FUZZ_SHRINK_SECONDS")),
@@ -67,7 +67,8 @@ const subcommand = <Case, E, R, E2, R2>(
   description: string,
   mode: (list: boolean) => Effect.Effect<Mode<Case>, E, R>,
   runners: (root: string) => Effect.Effect<Runners<Case>, E2, R2>,
-) => campaign(name, batch, description, (root, list): Effect.Effect<Campaign<Case>, E | E2, R | R2> => Effect.all({ runners: runners(root), mode: mode(list) }, { concurrency: 1 }))
+  jobs?: number,
+) => campaign(name, batch, description, (root, list): Effect.Effect<Campaign<Case>, E | E2, R | R2> => Effect.all({ runners: runners(root), mode: mode(list) }, { concurrency: 1 }), jobs)
 
 /** A subcommand whose cases and runners are made of the same files. */
 const campaign = <Case, E, R, E2 = never, R2 = never>(
@@ -75,8 +76,9 @@ const campaign = <Case, E, R, E2 = never, R2 = never>(
   batch: number,
   description: string,
   make: (root: string, list: boolean, quick: boolean) => Effect.Effect<Campaign<Case, E2, R2>, E, R>,
+  jobs = 3,
 ) =>
-  Command.make(name, flags(name, batch), Effect.fn(name)(function* (f) {
+  Command.make(name, flags(name, batch, jobs), Effect.fn(name)(function* (f) {
     const { mode, runners, made } = yield* make(f.root, !f.noList, f.quick)
     const chosen = yield* choose(runners, Option.match(f.runners, { onNone: () => [], onSome: String.split(",") }))
     const tested = yield* spoilt(chosen)
@@ -106,7 +108,8 @@ const command = Command.make("fuzz").pipe(
     subcommand("rule-lists", 500, "Every small file of rules, and every operator with every edge number", ruleLists, fileRunners),
     subcommand("hostile", 4, "Files of rules that are made to cost much", () => Effect.succeed(hostile), hostileRunners),
     subcommand("limits", 10_000, "The limits, each case with its own", (list) => Effect.succeed(limits(list)), limitRunners),
-    subcommand("big-limits", 1, "Texts around the limit of 16 Mi characters; --count 14 is all of them", () => Effect.succeed(bigLimits), bigLimitRunners),
+    // One runner at a time: each may take 4 GB.
+    subcommand("big-limits", 1, "Texts around the limit of 16 Mi characters; --count 14 is all of them", () => Effect.succeed(bigLimits), bigLimitRunners, 1),
   ]),
 )
 
