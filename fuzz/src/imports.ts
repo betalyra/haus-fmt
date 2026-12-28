@@ -261,7 +261,7 @@ function leanCase(c: ImportCase, n: number): string {
   if (c.rootDir !== undefined && !c.files.some((e) => (e.kind === "File" && e.path.startsWith(c.rootDir + "/")) || (e.kind === "Link" && e.path === c.rootDir)))
     entries.push(`File(${q(`${c.rootDir}/.keep`)}, "")`)
   const rootDir = c.rootDir === undefined ? "" : `rootDir: ${q(c.rootDir)}, `
-  return `Case { name: "c${n}", ${rootDir}files: [${entries.join(", ")}], root: ${q(c.entry)}, ecosystem: "core", mode: Explicit {}, expect: Ok { packages: [] } },\n`
+  return `Case { name: "c${n}", ${rootDir}files: [${entries.join(", ")}], root: ${q(c.entry)}, mode: Explicit {}, expect: Ok { packages: [] } },\n`
 }
 
 // ── the runners ──────────────────────────────────────────────
