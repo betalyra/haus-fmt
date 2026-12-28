@@ -12,10 +12,13 @@ import { spawnSync } from "node:child_process"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { arr, bytes, canonical, checkText, num, parseAll, parseSchemaFile, rec, str, variant, type Value } from "../../typescript/packages/haus/dist/index.js"
+import { canonical, checkText, parseAll, parseSchemaFile, type Value } from "../../typescript/packages/haus/dist/index.js"
 import { claimFolder } from "./folder.ts"
 import { Rng } from "./generate.ts"
-import { caseRecord, Generator, onlyNamed, type Env, type Type } from "./schema-gen.ts"
+import { schemaCase, type Entry } from "./schema-cases.ts"
+import { Generator, type Env, type Type } from "./schema-gen.ts"
+import { disguise, mentionsSecret, secretParts } from "./secrets.ts"
+import { smaller } from "./smaller-values.ts"
 import { codecStats } from "./codec.ts"
 import { noStepBudget } from "./step-budget.ts"
 import {
@@ -54,7 +57,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const typesFile = join(out, "types.json")
   writeFileSync(typesFile, JSON.stringify({ suites }))
   const envs = new Map<string, Env>()
-  const entries: { suite: string; type: string }[] = []
+  const entries: Entry[] = []
   for (const s of suites) {
     if (s.error !== undefined) throw new Error(`${s.name}: the schema file is rejected: ${s.error}`)
     envs.set(s.name, new Map(s.defs))
@@ -126,13 +129,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   /** Errors whose codes (spec §17) were compared: lean's and another runner's, at the same place. */
   let codesCompared = 0
   for (let done = 0; done < count; done += batch) {
-    const cases = Array.from({ length: Math.min(batch, count - done) }, () => {
-      const e = rng.pick(entries)
-      const deep = rng.chance(0.04) ? rng.pick([8, 30, 60, 100, 126, 200, 254, 300]) : 0
-      const miss = rng.chance(0.55) ? 0 : rng.pick([0.03, 0.08, 0.2])
-      const text = generators.get(e.suite)!.value(rng, { ref: e.type }, { miss, maxDepth: rng.pick([1, 2, 3, 4, 6]), deep })
-      return { suite: e.suite, type: e.type, text }
-    })
+    const cases = Array.from({ length: Math.min(batch, count - done) }, () => schemaCase(rng, entries, generators))
     const results = runAll(cases)
     results.forEach((rs, i) => {
       const c = cases[i]!
@@ -217,37 +214,6 @@ function agrees(ref: Outcome, o: Outcome, isMistake: (code: string, place: strin
 
 // ── secrets ──────────────────────────────────────────────────
 
-const secretTypes = new WeakMap<Env, Map<string, boolean>>()
-
-/** Whether a value of `t` can contain a `Secret`. */
-export function mentionsSecret(env: Env, t: Type, seen: Set<string> = new Set()): boolean {
-  if ("secret" in t) return true
-  if ("ref" in t) {
-    let memo = secretTypes.get(env)
-    if (!memo) secretTypes.set(env, (memo = new Map()))
-    if (memo.has(t.ref)) return memo.get(t.ref)!
-    if (seen.has(t.ref)) return false
-    // A "no" inside another type's search may only mean that the search is on its way there: it isn't remembered.
-    const whole = seen.size === 0
-    seen.add(t.ref)
-    const r = mentionsSecret(env, env.get(t.ref)!, seen)
-    if (r || whole) memo.set(t.ref, r)
-    return r
-  }
-  if ("array" in t) return mentionsSecret(env, t.array, seen)
-  if ("map" in t) return mentionsSecret(env, t.map, seen)
-  if ("maybe" in t) return mentionsSecret(env, t.maybe, seen)
-  if ("record" in t) return t.record.fields.some((f) => mentionsSecret(env, f.type, seen))
-  if ("variant" in t) {
-    return t.variant.cases.some(({ payload: p }) =>
-      p === "none" ? false
-      : "positional" in p ? p.positional.some((x) => mentionsSecret(env, x, seen))
-      : onlyNamed(p) ? mentionsSecret(env, p.named, seen)
-      : p.record.fields.some((f) => mentionsSecret(env, f.type, seen)))
-  }
-  return false
-}
-
 /**
  * The first part of a secret that an error message shows, or undefined.
  * A part the message contains is confirmed by running the case again with
@@ -273,67 +239,6 @@ export function shownSecret(
   }
   return undefined
 }
-
-/** Another string of the same shape: each letter and digit shifted by one (a digit never to 0, so a number stays one). */
-export const disguise = (s: string): string =>
-  s.replace(/[a-zA-Z0-9]/g, (c) => {
-    if (c >= "0" && c <= "9") return c === "9" ? "1" : String.fromCharCode(c.charCodeAt(0) + 1)
-    if (c === "z") return "a"
-    if (c === "Z") return "A"
-    return String.fromCharCode(c.charCodeAt(0) + 1)
-  })
-
-/**
- * The strings, numbers and keys at secret places of a case's value (at least
- * 5 characters, so that they don't turn up in a message by chance). A string
- * that is also a key of a `Map` on the way to a secret is left out: that key
- * is public (an error inside the secret names it in its path, §15), so seeing
- * it proves nothing.
- */
-export function secretParts(env: Env, type: string, text: string): string[] {
-  let v: Value
-  try {
-    const vs = parseAll(text)
-    if (vs.length !== 1) return []
-    v = vs[0]!
-  } catch {
-    return []
-  }
-  const out = new Set<string>()
-  const shown = new Set<string>()
-  const all = (x: Value): void => {
-    if (x.kind === "string") out.add(x.value)
-    else if (x.kind === "number") out.add(x.text)
-    else if (x.kind === "array") x.items.forEach(all)
-    else if (x.kind === "record") for (const [k, y] of x.fields) (out.add(k), all(y))
-    else if (x.kind === "variant") x.args.forEach(all)
-  }
-  const walk = (t: Type, x: Value, depth: number): void => {
-    if (depth > 300) return
-    if ("secret" in t) return all(x)
-    if ("ref" in t) return walk(env.get(t.ref)!, x, depth + 1)
-    if ("array" in t && x.kind === "array") return x.items.forEach((y) => walk(t.array, y, depth + 1))
-    if ("map" in t && x.kind === "record") {
-      for (const [k, y] of x.fields) (shown.add(k), walk(t.map, y, depth + 1))
-      return
-    }
-    if ("maybe" in t && x.kind === "variant") return x.args.forEach((y) => walk(t.maybe, y, depth + 1))
-    const fields = (fs: RecordFields, y: Value | undefined) => {
-      if (y?.kind === "record") for (const f of fs) if (y.fields.has(f.key)) walk(f.type, y.fields.get(f.key)!, depth + 1)
-    }
-    if ("record" in t) return fields(t.record.fields, x)
-    if ("variant" in t && x.kind === "variant") {
-      const p = t.variant.cases.find((k) => k.tag === x.tag)?.payload
-      if (p === undefined || p === "none") return
-      if (!("positional" in p)) return fields(caseRecord(env, p).fields, x.args[0])
-      p.positional.forEach((pt, i) => x.args[i] !== undefined && walk(pt, x.args[i]!, depth + 1))
-    }
-  }
-  walk({ ref: type }, v, 0)
-  return [...out].filter((x) => [...x].length >= 5 && !shown.has(x))
-}
-
-type RecordFields = readonly { readonly key: string; readonly type: Type }[]
 
 // ── shrinking ────────────────────────────────────────────────
 
@@ -374,48 +279,6 @@ export function shrinkCase(c: SchemaCase, p: string, patterns: (cs: readonly Sch
     else break
   }
   return withText(best.join(""))
-}
-
-/** Values one step smaller than `v`. */
-function* smaller(v: Value): IterableIterator<Value> {
-  switch (v.kind) {
-    case "string": {
-      const cs = [...v.value]
-      if (cs.length > 0) {
-        yield str("")
-        yield str(cs.slice(0, cs.length >> 1).join(""))
-        yield str(cs.slice(cs.length >> 1).join(""))
-        for (let i = 0; i < cs.length && i < 40; i++) yield str([...cs.slice(0, i), ...cs.slice(i + 1)].join(""))
-      }
-      return
-    }
-    case "bytes":
-      if (v.bytes.length > 0) {
-        yield bytes(v.bytes.subarray(0, v.bytes.length >> 1))
-        yield bytes(v.bytes.subarray(1))
-      }
-      return
-    case "number":
-      if (v.text !== "0") yield num("0")
-      if (v.text.length > 1) yield num("1")
-      return
-    case "array":
-      yield* v.items
-      for (let i = 0; i < v.items.length; i++) yield arr(v.items.filter((_, j) => j !== i))
-      for (let i = 0; i < v.items.length; i++) for (const x of smaller(v.items[i]!)) yield arr(v.items.map((y, j) => (j === i ? x : y)))
-      return
-    case "record": {
-      const fs = [...v.fields]
-      yield* v.fields.values()
-      for (const [k] of fs) yield rec(fs.filter(([j]) => j !== k))
-      for (const [k, x] of fs) for (const y of smaller(x)) yield rec(fs.map(([j, z]) => [j, j === k ? y : z] as const))
-      return
-    }
-    case "variant":
-      yield* v.args
-      for (let i = 0; i < v.args.length; i++) yield variant(v.tag, v.args.filter((_, j) => j !== i))
-      for (let i = 0; i < v.args.length; i++) for (const x of smaller(v.args[i]!)) yield variant(v.tag, v.args.map((y, j) => (j === i ? x : y)))
-  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) process.exitCode = await run(process.argv.slice(2))

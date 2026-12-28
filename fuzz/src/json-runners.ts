@@ -23,27 +23,14 @@ import {
   canonical, compileSchemaFile, fromHausJson, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausSyntaxError, importJson, parseAll, toHausJson,
 } from "../../typescript/packages/haus/dist/index.js"
 import * as h from "../../typescript/packages/haus/dist/schema.js"
+import { typed, type JsonCase, type Mode } from "./json-cases.ts"
 import { parseOutcome, ROC_WITHOUT, without, type Outcome } from "./schema-runners.ts"
 import { eachOutcome } from "./batch.ts"
 import { attempted, runProgram, timeoutFor } from "./spawn.ts"
 
-export type Mode = "write" | "read" | "haus-json-write" | "haus-json-read" | "import"
+export { typed, writes } from "./json-cases.ts"
+export type { JsonCase, Mode } from "./json-cases.ts"
 export const MODES: readonly Mode[] = ["write", "read", "haus-json-write", "haus-json-read", "import"]
-/** Whether a mode writes JSON (compared as data) rather than reading it (compared by canonical form). */
-export const writes = (m: Mode) => m === "write" || m === "haus-json-write"
-export const typed = (m: Mode) => m === "write" || m === "read"
-
-export interface JsonCase {
-  readonly mode: Mode
-  readonly suite: string
-  readonly type: string
-  readonly text: string
-  /** Raw bytes instead of `text` (for input that isn't UTF-8). */
-  readonly bytes?: Uint8Array | undefined
-  /** It has at most one mistake (`slipJ`), so every runner's error is at the same place. */
-  readonly slip?: boolean
-}
-
 export interface JsonRunner {
   readonly name: string
   /** The modes it runs, if not all: a binding without schemas runs only the modes without a type. */

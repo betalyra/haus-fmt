@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url"
 import { canonical, compileSchemaFile, HausSyntaxError, parseAll } from "../../typescript/packages/haus/dist/index.js"
 import * as h from "../../typescript/packages/haus/dist/schema.js"
 import { checkCase } from "./codec.ts"
+import type { SchemaCase } from "./schema-cases.ts"
 import { eachOutcome } from "./batch.ts"
 import { attempted, runProgram, timeoutFor } from "./spawn.ts"
 
@@ -28,11 +29,7 @@ export type Outcome =
   /** The runner has no code for the case's schema file (`without`): it neither agrees nor disagrees. */
   | { readonly kind: "skip"; readonly reason: string }
 
-export interface SchemaCase {
-  readonly suite: string
-  readonly type: string
-  readonly text: string
-}
+export type { SchemaCase } from "./schema-cases.ts"
 
 export interface SchemaRunner {
   readonly name: string

@@ -7,7 +7,8 @@
  */
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { disguise, secretParts, shownSecret } from "./schema.ts"
+import { shownSecret } from "./schema.ts"
+import { disguise, secretParts } from "./secrets.ts"
 import type { Env } from "./schema-gen.ts"
 import type { Outcome } from "./schema-runners.ts"
 

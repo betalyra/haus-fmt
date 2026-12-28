@@ -10,7 +10,8 @@ const BEGINNINGS = ['["', '{"', '{"a":', '{"a":1,', "[1,", '["a\\n', '{"a":1,"a"
 
 const texts = (length: number): readonly string[] => (length === 0 ? [""] : texts(length - 1).flatMap((t) => PIECES.map((p) => t + p)))
 
-export const jsonTexts = (): readonly string[] => {
+/** With `three` false only a part: the texts of three pieces are left out, which are most of them. */
+export const jsonTexts = (three = true): readonly string[] => {
   const upToTwo = [0, 1, 2].flatMap(texts)
-  return [...new Set([...upToTwo, ...texts(3), ...BEGINNINGS.flatMap((b) => upToTwo.map((t) => b + t))])]
+  return [...new Set([...upToTwo, ...(three ? texts(3) : []), ...BEGINNINGS.flatMap((b) => upToTwo.map((t) => b + t))])]
 }
