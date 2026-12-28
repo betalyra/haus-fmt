@@ -140,6 +140,7 @@ jobs:
       - run: node spec/scripts/errors.ts --check
       # Every rule of the spec has a case, is marked untestable, or is listed in spec/scripts/rules-uncovered.txt.
       - run: node spec/scripts/rules.ts --check
+      - run: node spec/scripts/bugs.ts
       - run: node claude-plugin/scripts/sync.ts --check
 
   lean:
@@ -1146,17 +1147,24 @@ jobs:
     runs-on: ubuntu-24.04
     # A pull request's fuzzing takes a minute or two per mode: a stall fails after
     # 15 minutes instead of an hour (the nightly counts take longer). The timing
-    # suite and the scaling matrix run the same inputs every time, longer than a pull request's modes: 30.
+    # suite, the scaling matrix and the broken runners run the same inputs every time, longer than a pull request's modes: 30.
     # The matrix's nightly form takes the longest: 120.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && (startsWith(matrix.mode, 'scaling') && 120 || 60) || (matrix.mode == 'timing' || startsWith(matrix.mode, 'scaling')) && 30 || 15 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && (startsWith(matrix.mode, 'scaling') && 120 || 60) || (matrix.mode == 'timing' || startsWith(matrix.mode, 'scaling') || startsWith(matrix.mode, 'broken')) && 30 || 15 }}
     strategy:
       fail-fast: false
       matrix:
         # Each mode runs on its own runner against the same binaries; `pr` and
         # `nightly` are the case counts, about a minute per mode on pull requests
-        # (std/time cases are cheap, so many more; 0: no count, the fuzzers' unit tests).
+        # (std/time cases are cheap, so many more; 0: no count, the fuzzers' types and unit tests).
         include:
-          - { mode: own-tests, run: "node --test fuzz/src/", pr: 0, nightly: 0 }
+          - { mode: own-tests, run: "typescript/packages/haus/node_modules/.bin/tsc -p fuzz && node --test fuzz/src/", pr: 0, nightly: 0 }
+          # Does the fuzzer work? Every mode with a runner broken on purpose, in some twenty ways: each must be caught
+          # (fuzz/src/broken-table.ts). No count: the same faults every run.
+          - { mode: broken-1, run: "node fuzz/src/broken-table.ts --modes json,time", pr: 0, nightly: 0 }
+          - { mode: broken-2, run: "node fuzz/src/broken-table.ts --modes format,strings", pr: 0, nightly: 0 }
+          - { mode: broken-3, run: "node fuzz/src/broken-table.ts --modes parser,canonical,schema", pr: 0, nightly: 0 }
+          - { mode: broken-4, run: "node fuzz/src/broken-table.ts --modes rule-list,rule-diff,rules,limits,imports,build", pr: 0, nightly: 0 }
+          - { mode: broken-5, run: "node fuzz/src/broken-table.ts --modes schema-check,all-errors", pr: 0, nightly: 0 }
           - { mode: parser, run: "node fuzz/src/main.ts", pr: 100000, nightly: 1000000 }
           - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
@@ -1180,6 +1188,8 @@ jobs:
           - { mode: imports, run: "node fuzz/src/main.ts --imports", pr: 1500, nightly: 20000 }
           # Text with lone surrogates through the string APIs of TypeScript, Effect, Python and the JVM.
           - { mode: strings, run: "node fuzz/src/main.ts --strings", pr: 100000, nightly: 2000000 }
+          - { mode: limits, run: "node fuzz/src/limits.ts --runners lean,rust,typescript,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 20000, nightly: 200000 }
+          - { mode: limits-big, run: "node fuzz/src/limits.ts --big --runners rust,typescript,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 0, nightly: 0 }
           # Hostile inputs that grow step by step through every runner (spec §7 "Work": time O(n log n) in the input);
           # fails a family whose time grows clearly faster than its input (fuzz/README.md, "Timing"). No count:
           # the same families every run, about 4 minutes on a laptop, longer here (its own time limit below).
