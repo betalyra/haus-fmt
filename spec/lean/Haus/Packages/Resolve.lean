@@ -50,9 +50,9 @@ closed on a directory that can't be listed (`inPackage`); and opening the
 file. Every file read is a regular file, opened in a real directory without
 following a link.
 
-A message about a relative import shows it as written, cut at 40
-characters, then the path it resolves to from the root, computed on its
-text and never cut (`importShown`; `../…` above the root).
+A message about a relative import shows it as written, then the path it
+resolves to from the root, computed on its text (`importShown`; `../…` above
+the root), each cut at 256 characters.
 
 **The entry file** (`main`): its real path, the root (`baseRes`), and then
 the names on its path from the root, which must be path names as an import
@@ -472,14 +472,15 @@ def upCount (comps : List String) : Nat := (comps.takeWhile (· == "..")).length
 def fileComps (path : String) : List String :=
   (splitPath path).dropLast ++ [(splitPath path).getLastD "" ++ ".schema.haus"]
 
-/-- A path in a message, escaped (§9, item 2) but never cut. -/
-def escPath (p : Path) : String := String.ofList ((showPath p).toList.map shownChar).flatten
+/-- A path in a message, escaped and cut (§9, item 2). -/
+def escPath (p : Path) : String := msgPath (showPath p)
 
 /--
 The path the relative import `path` of the file `p` resolves to from the
 build's root `base`, computed on its text (§13.3, "The root"): it starts
 with `..` names when the import goes above the root. Shown in the messages
-about the import after the import as written, escaped and never cut.
+about the import after the import as written, both escaped and at most 256
+characters long.
 -/
 def importPath (base p : Path) (path : String) : Path :=
   let start := p.dropLast.take (p.dropLast.length - upCount (splitPath path))
@@ -488,7 +489,7 @@ def importPath (base p : Path) (path : String) : Path :=
 
 /-- A relative import `path` of `p` in a message: as written (cut at 40 characters), then its path from the root `base`. -/
 def importShown (base p : Path) (path : String) : String :=
-  s!"{msgText path} ({escPath (importPath base p path)} from the root)"
+  s!"{msgPath path} ({escPath (importPath base p path)} from the root)"
 
 #guard importPath ["app"] ["app", "a.schema.haus"] "./sub/x" = ["sub", "x.schema.haus"]
 #guard importPath ["app"] ["app", "a.schema.haus"] "../elsewhere/s" = ["..", "elsewhere", "s.schema.haus"]

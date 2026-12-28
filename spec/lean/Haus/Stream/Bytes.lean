@@ -140,10 +140,11 @@ def placeAfter (t : Text) (l c : Nat) : Nat × Nat :=
 /--
 The item parsed: `t` its text and the character that ended it. An item that
 isn't the stream's first is no start of a file: a byte order mark or `#haus`
-there is a character like any other.
+there is a character like any other. So is a byte order mark at the start of
+the first: `byte` has skipped the stream's own.
 -/
 def St.parse (o : Options) (s : St) (t : Text) : Except Err (List Value) :=
-  match Parser.parse o.limits (if s.first then t else ' ' :: t) with
+  match Parser.parse o.limits (if s.first && t.head? != some '\uFEFF' then t else ' ' :: t) with
   | .ok vs => .ok vs
   | .error e =>
     let (l, c) := placeAfter (t.take (t.length - e.remaining)) s.line s.column
@@ -442,6 +443,8 @@ private def txt (s : String) : List UInt8 := s.toUTF8.toList
 #guard codeOf 5 (txt "123456" ++ [0xFF]) == (0, some (.textTooLong, 1, 1))
 #guard codeOf 5 (txt "12345,") == (1, none)
 #guard codeOf 100 (txt "\uFEFF1, 2") == (2, none)
+#guard codeOf 100 (txt "\uFEFF\uFEFF1") == (0, some (.expectedValue, 1, 2))
+#guard codeOf 100 (txt "\uFEFF\uFEFF,") == (0, some (.expectedValue, 1, 2))
 #guard codeOf 100 (txt "1, \uFEFF2") == (1, some (.expectedValue, 1, 4))
 #guard codeOf 100 (txt "Tax\"\"\"\n\"\"\"") == (0, some (.missingComma, 1, 4))
 #guard codeOf 100 (txt "x\"00\", x\"ab cd\"") == (2, none)
