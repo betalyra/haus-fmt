@@ -2,7 +2,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { Rng } from "./generate.ts"
-import { breaksOff, canonicalText, completeList, counted, DEFAULTS, depthOf, hexDigits, line, normalized, place, randomCase, readOutcome, type Tree, wanted, wrong, type Case } from "./limits.ts"
+import { breaksOff, canonicalText, completeList, counted, DEFAULTS, depthOf, hexDigits, line, normalized, place, randomCase, type Tree, wanted, type Case } from "./limits-gen.ts"
+import { readOutcome, wrong } from "./limits.ts"
 
 const one: Tree = { k: "number", literal: "1" }
 const record: Tree = { k: "record", fields: [["a", one]] }

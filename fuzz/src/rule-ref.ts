@@ -173,25 +173,32 @@ function check(t: RefType, p: Node, s: string): string | undefined | "ok" {
 
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
 
+/** What it says of a file with this meaning and these cases, without the file's number; `skip` for what it doesn't judge. */
+export function linesFor(ref: RefFile, cases: readonly { readonly type: string; readonly s: string }[]): string[] {
+  const typed = ref.types.map((t) => ({ t, p: expand(t.is, { n: 0 }) }))
+  const verdicts = [...ref.patterns.map((p) => expand(p, { n: 0 })), ...typed.map((x) => x.p)].map(ambiguous)
+  if (verdicts.includes(true)) return ["load err rule-invalid"]
+  if (verdicts.includes(undefined)) return ["skip"]
+  const byName = new Map(typed.map((x) => [x.t.name, x]))
+  return ["load ok", ...cases.map(({ type, s }, i) => {
+    // Tag clauses (`@TYPE` lines) and types outside its meaning: not judged.
+    const x = byName.get(type)
+    if (x === undefined) return `${i} skip`
+    const v = check(x.t, x.p, s)
+    return v === undefined ? `${i} skip` : v === "ok" ? `${i} ok` : `${i} no ${hex(v)}`
+  })]
+}
+
 function run(dir: string, k: string): string[] {
   const file = join(dir, `${k}.ref.json`)
   // Out of the reference's scope: no meaning given (null, or no file).
   const ref = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as RefFile | null) : null
   if (ref === null) return [`${k} skip`]
-  const typed = ref.types.map((t) => ({ t, p: expand(t.is, { n: 0 }) }))
-  const verdicts = [...ref.patterns.map((p) => expand(p, { n: 0 })), ...typed.map((x) => x.p)].map(ambiguous)
-  if (verdicts.includes(true)) return [`${k} load err rule-invalid`]
-  if (verdicts.includes(undefined)) return [`${k} skip`]
-  const byName = new Map(typed.map((x) => [x.t.name, x]))
-  const cases = readFileSync(join(dir, `${k}.cases`), "utf8").split("\n").filter((l) => l !== "")
-  return [`${k} load ok`, ...cases.map((line, i) => {
-    const [type, h = ""] = line.split(" ")
-    // Tag clauses (`@TYPE` lines) and types outside its meaning: not judged.
-    const x = byName.get(type!)
-    if (x === undefined) return `${k} ${i} skip`
-    const v = check(x.t, x.p, Buffer.from(h, "hex").toString("utf8"))
-    return v === undefined ? `${k} ${i} skip` : v === "ok" ? `${k} ${i} ok` : `${k} ${i} no ${hex(v)}`
-  })]
+  const cases = readFileSync(join(dir, `${k}.cases`), "utf8").split("\n").filter((l) => l !== "").map((line) => {
+    const [type = "", h = ""] = line.split(" ")
+    return { type, s: Buffer.from(h, "hex").toString("utf8") }
+  })
+  return linesFor(ref, cases).map((l) => `${k} ${l}`)
 }
 
 /** Whether some pattern of the file reads `w` in two ways: to confirm another implementation's ambiguity witness. */

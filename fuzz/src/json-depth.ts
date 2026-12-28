@@ -5,7 +5,7 @@
  * above it. The limit is that of the haus value (spec §7.3, §16), which JSON
  * writes with more or fewer brackets.
  */
-import type { JsonCase } from "./json-runners.ts"
+import type { JsonCase } from "./json-cases.ts"
 
 const [SUITE, TYPE] = ["depth", "Node"]
 const LIMIT = 256

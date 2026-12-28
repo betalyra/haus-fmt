@@ -23,14 +23,14 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { claimFolder } from "./folder.ts"
-import { Rng, value as hausValue } from "./generate.ts"
-import {
-  anyJ, badEnvelopeJ, badHausValueJ, envelope, hausJsonJ, hausValueJ, mutateJ, slipJ, nested, normJ, NOT_JSON, Obj, parseJ, PlainGen, single, smallerJ, textOf, wrongJ, writeJ, type J,
-} from "./json-gen.ts"
+import { Rng } from "./generate.ts"
+import { jsonCases } from "./json-cases.ts"
+import { normJ, parseJ, PlainGen, single, smallerJ, writeJ } from "./json-gen.ts"
 import {
   blood, caseBytes, caseLine, effectRunner, go, jvm, lean, MODES, python, roc, rust, swift, typed, typescriptRunner, writes, zig, type JsonCase, type JsonRunner, type Mode,
 } from "./json-runners.ts"
 import { shrinkCase } from "./schema.ts"
+import type { Entry } from "./schema-cases.ts"
 import { Generator, type Env, type Type } from "./schema-gen.ts"
 import { noStepBudget } from "./step-budget.ts"
 import { schemaTexts, unfuzzed, type Outcome } from "./schema-runners.ts"
@@ -71,7 +71,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const typesFile = join(out, "types.json")
   writeFileSync(typesFile, JSON.stringify({ suites }))
   const envs = new Map<string, Env>()
-  const entries: { suite: string; type: string }[] = []
+  const entries: Entry[] = []
   for (const s of suites) {
     if (s.error !== undefined) throw new Error(`${s.name}: the schema file is rejected: ${s.error}`)
     envs.set(s.name, new Map(s.defs))
@@ -157,109 +157,10 @@ export async function run(argv: readonly string[]): Promise<number> {
   }
 
   // ── generating ─────────────────────────────────────────────
-  const rng = new Rng(seed)
-  const r = rng
-  const pickEntry = () => r.pick(entries)
-  const missRate = () => (r.chance(0.55) ? 0 : r.pick([0.03, 0.08, 0.2]))
-  const deepness = () => (r.chance(0.04) ? r.pick([8, 30, 60, 100, 126, 200, 254, 300]) : 0)
-  const hausFor = (e: { suite: string; type: string }, miss: number) =>
-    hausGen.get(e.suite)!.value(r, { ref: e.type }, { miss, maxDepth: r.pick([1, 2, 3, 4, 6]), deep: deepness() })
-
-  /** A haus value of any kind: random, of a random type, a seed, or nested at the depth limit. */
-  const anyHaus = (): string => {
-    const x = r.next()
-    if (x < 0.5) return hausValue(r, 0)
-    if (x < 0.75) return hausFor(pickEntry(), 0)
-    if (x < 0.9 && seeds.length) return r.pick(seeds)
-    const n = r.pick([100, 254, 255, 256, 257])
-    const [open, close] = r.pick([["[", "]"], ["{ a: ", " }"], ["Some(", ")"], ["T { a: ", " }"], ["T(1, ", ")"]] as const)
-    return open.repeat(n) + r.pick(["1", '"x"', 'x"00"', "[]", "N"]) + close.repeat(n)
-  }
-
-  /** Self-describing JSON nested near the JSON limit (4·256 + 2 with the envelope): `T { a: … }` takes four levels. */
-  const deepHausJson = (): J => {
-    const n = r.pick([254, 255, 256, 257])
-    let j: J = { 0: () => new Obj([["_num", "1"]]), 1: () => "x", 2: () => [] as J[] }[r.int(3)]!()
-    const shape = r.int(4)
-    for (let i = 0; i < n; i++) {
-      j = shape === 0 ? new Obj([["_tag", "T"], ["_args", [new Obj([["_rec", new Obj([["a", j]])]])]]])
-        : shape === 1 ? new Obj([["_rec", new Obj([["a", j]])]])
-        : shape === 2 ? [j]
-        : new Obj([["_tag", "S"], ["_args", [j]]])
-    }
-    return envelope(j)
-  }
-
-  /** Generate one batch of cases for a mode. */
-  const generate = (mode: Mode, n: number): JsonCase[] => {
-    // An empty text without a type would be an empty line: a space instead.
-    const ofText = (text: string, e = { suite: "-", type: "-" }): JsonCase => ({ mode, suite: e.suite, type: e.type, text: text === "" && !typed(mode) ? " " : text })
-    switch (mode) {
-      case "write":
-        return Array.from({ length: n }, () => {
-          const e = pickEntry()
-          return ofText(hausFor(e, missRate()), e)
-        })
-      case "haus-json-write":
-        return Array.from({ length: n }, () => ofText(anyHaus()))
-      case "haus-json-read":
-        return Array.from({ length: n }, () => {
-          if (r.chance(0.03)) return ofText(r.pick(NOT_JSON))
-          if (r.chance(0.04)) return ofText(textOf(r, deepHausJson(), 0.05))
-          const v = single(anyHaus())
-          let inner: J = v ? hausValueJ(v) : badHausValueJ(r)
-          if (v && r.chance(0.3)) return { ...ofText(writeJ(slipJ(r, envelope(inner)))), slip: true }
-          if (r.chance(0.3)) inner = mutateJ(r, inner, badHausValueJ)
-          const j = r.chance(0.1) ? badEnvelopeJ(r, inner) : envelope(inner)
-          return ofText(textOf(r, j, 0.08))
-        })
-      case "import":
-        return Array.from({ length: n }, () => {
-          const x = r.next()
-          if (x < 0.06) return ofText(r.pick(NOT_JSON))
-          let j: J
-          if (x < 0.1) j = nested(r, r.pick([100, 254, 255, 256, 257]), anyJ(r, 4))
-          else if (x < 0.25) {
-            const v = single(anyHaus())
-            j = v ? (r.chance(0.5) ? hausJsonJ(v) : hausValueJ(v)) : anyJ(r)
-          } else if (x < 0.4) {
-            const e = pickEntry()
-            j = plainGen.get(e.suite)!.value(r, { ref: e.type }, { miss: missRate(), maxDepth: 3, deep: 0 })
-          } else j = anyJ(r)
-          return ofText(textOf(r, j, 0.12))
-        })
-      case "read": {
-        // Some from lean's own plain JSON of generated values, the rest generated from the type.
-        const fromLean = Math.round(n * 0.35)
-        const sources = Array.from({ length: fromLean }, () => {
-          const e = pickEntry()
-          return { mode: "write" as Mode, suite: e.suite, type: e.type, text: hausFor(e, r.chance(0.8) ? 0 : 0.03) }
-        })
-        const written = runners[0]!.run("write", join(out, "seed-cases.txt"), sources)
-        const cases: JsonCase[] = []
-        for (let i = 0; i < n; i++) {
-          const e = i < fromLean ? sources[i]! : pickEntry()
-          const w = i < fromLean ? written[i]! : undefined
-          let j: J | undefined = w?.kind === "ok" ? parseJ(w.text) : undefined
-          if (j !== undefined && r.chance(0.4)) {
-            cases.push({ ...ofText(writeJ(slipJ(r, j)), e), slip: true })
-            continue
-          }
-          if (j !== undefined && r.chance(0.4)) j = mutateJ(r, j, wrongJ)
-          if (j === undefined) j = plainGen.get(e.suite)!.value(r, { ref: e.type }, { miss: missRate(), maxDepth: r.pick([1, 2, 3, 4, 6]), deep: deepness() })
-          if (r.chance(0.01)) {
-            // Not UTF-8.
-            const bytes = Buffer.from(writeJ(j), "utf8")
-            const at = r.int(bytes.length + 1)
-            const bad = r.pick([[0xff], [0x80], [0xc0, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xef, 0xbb]])
-            cases.push({ mode, suite: e.suite, type: e.type, text: "", bytes: Uint8Array.from([...bytes.subarray(0, at), ...bad, ...bytes.subarray(at)]) })
-            continue
-          }
-          cases.push({ mode, suite: e.suite, type: e.type, text: r.chance(0.02) ? r.pick(NOT_JSON) : textOf(r, j, 0.06) })
-        }
-        return cases
-      }
-    }
+  const { generate, readSources, readCases } = jsonCases(new Rng(seed), { entries, hausGen, plainGen, seeds })
+  const generateRead = (n: number): JsonCase[] => {
+    const sources = readSources(n)
+    return readCases(n, sources, runners[0]!.run("write", join(out, "seed-cases.txt"), sources).map((o) => (o.kind === "ok" ? o.text : undefined)))
   }
 
   /** The JSON that Lean writes for haus texts of the depth schema. */
@@ -284,7 +185,7 @@ export async function run(argv: readonly string[]): Promise<number> {
     /** First the complete list of nestings at the depth limit, then random cases. */
     const listed = mode === "write" || mode === "read" ? depthCases(mode, writtenByLean) : []
     for (let done = -1; done < count; done = done < 0 ? 0 : done + batch) {
-      const cases = done < 0 ? listed : generate(mode, Math.min(batch, count - done))
+      const cases = done < 0 ? listed : (mode === "read" ? generateRead : (n: number) => generate(mode, n))(Math.min(batch, count - done))
       if (cases.length === 0) continue
       const results = runAll(mode, cases)
       results.forEach((rs, i) => {
