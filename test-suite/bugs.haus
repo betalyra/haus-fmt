@@ -12,7 +12,7 @@
   bug: "In a stream, a carriage return without a line feed after the quotes that open a block string counted for the text limit, though the item ends before it",
   in: [Blood, Zig],
   kind: Texts,
-  everywhere: ["test-suite/stream/limits.cases.haus#nor does it count: three characters before it", "fuzz/src/limits.ts#The short texts, also after the quotes"],
+  everywhere: ["test-suite/stream/limits.cases.haus#nor does it count: three characters before it", "fuzz/src/limits-gen.ts#The short texts, also after the quotes"],
 },
 {
   bug: "A `\\u` escape without four hex digits in JSON was reported after its backslash, or, as the second of a pair, at the first one",
@@ -354,7 +354,7 @@
   bug: "In JSON, invalid UTF-8 was reported before the text limit, and a byte order mark wasn't counted for the place",
   in: [Blood],
   kind: Texts,
-  everywhere: ["fuzz/src/limits.ts#bad(`${BOM}123456`)", "test-suite/limits/cases.haus#{ do: ImportJson, maxTextLength: 5"],
+  everywhere: ["fuzz/src/limits-gen.ts#bad(`${BOM}123456`)", "test-suite/limits/cases.haus#{ do: ImportJson, maxTextLength: 5"],
   own: ["blood/security_tests.blood#JSON: characters are counted before invalid bytes"],
 },
 {
