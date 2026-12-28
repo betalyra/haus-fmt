@@ -23,7 +23,11 @@ them where it meets them, so the error is the first one in the text.
 
 An error has a code (spec §17): the JSON category's, or the syntax and
 limit codes that name the same mistake in haus (`control-character`,
-`text-too-long`, …).
+`text-too-long`, …). An error in the text also has its place (§8), as the
+characters left of the text there, like the haus parser's: `Error.place`
+makes it a line and a column, once, so reading stays linear.
+`Haus.Json.Places` proves that every error of `parse` has one, in the text or
+at its end.
 
 Limits (§16, "Limits"):
 
@@ -90,11 +94,32 @@ def hausJsonDepth (L : Limits) : Nat := jsonDepth L + 1
 
 /-! ## Reading -/
 
-/-- An error of the JSON readers: the code of the mistake (spec §17) and why. -/
+/-- An error of the JSON readers: the code of the mistake (spec §17), why, and where in the text. -/
 structure Error where
   code : Code
   reason : String
+  /--
+  Characters left of the text where the error is (§8): of the text the reader
+  was given, in JSON Lines of the line's (`readHausJsonLinesAt` makes it the
+  stream's). None for an error in what the JSON says, whose place is a path
+  (§16.3, "Places").
+  -/
+  remaining : Option Nat
   deriving Repr
+
+/-- An error at the start of `t`, a suffix of the text. -/
+def Error.at (code : Code) (reason : String) (t : Text) : Error := ⟨code, reason, some t.length⟩
+
+/-- An error in what the JSON says, not in its text: an envelope that isn't one, a value over a limit. -/
+def Error.inValue (code : Code) (reason : String) : Error := ⟨code, reason, none⟩
+
+/-- Line and column (§8: 1-based, in characters, a byte order mark being one) where `remaining` characters of `input` are left. -/
+def lineColumn (input : Text) (remaining : Nat) : Nat × Nat :=
+  let before := input.take (input.length - remaining)
+  (before.count '\n' + 1, (before.reverse.takeWhile (· != '\n')).length + 1)
+
+/-- The line and column of an error in the text `input`, if it is one in the text. -/
+def Error.place (input : Text) (e : Error) : Option (Nat × Nat) := e.remaining.map (lineColumn input)
 
 def isWs (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r'
 
@@ -128,21 +153,25 @@ def mustEscape (c : Char) : Bool := strictRejects c || isLineSep c
 
 /--
 A string's characters after the opening quote, up to the closing one.
-`acc` holds the characters read, reversed, and `n` how many; `fuel` more than
-`maxTextLength` is enough. With `strict`
+`q` is the text from the opening quote on, where an unterminated string is an
+error; `acc` holds the characters read, reversed, and `n` how many; `fuel` more
+than `maxTextLength` is enough. With `strict`
 (the self-describing reader, §16), a raw character that `strictRejects` is an
 error where it stands: DEL and C1 `control-character`, a bidi control
 `bidi-control`. Without it, only C0 is (RFC 8259).
+
+An error is at its character, an escape's at its own backslash: that of the
+second `\u` when the high surrogate before it is fine (§8).
 -/
-def strChars (L : Limits) (strict : Bool) : Nat → Text → List Char → Nat → Except Error (String × Text)
-  | 0, _, _, _ => .error ⟨.textTooLong, "string too long"⟩
+def strChars (L : Limits) (strict : Bool) (q : Text) : Nat → Text → List Char → Nat → Except Error (String × Text)
+  | 0, t, _, _ => .error (.at .textTooLong "string too long" t)
   | fuel + 1, t, acc, n =>
-    if n > L.maxTextLength then .error ⟨.textTooLong, s!"string longer than {L.maxTextLength} characters"⟩ else
+    if n > L.maxTextLength then .error (.at .textTooLong s!"string longer than {L.maxTextLength} characters" t) else
     match t with
-    | [] => .error ⟨.unterminatedString, "unterminated string"⟩
+    | [] => .error (.at .unterminatedString "unterminated string" q)
     | '"' :: r => .ok (String.ofList acc.reverse, r)
     | '\\' :: c :: r =>
-      let one (ch : Char) := strChars L strict fuel r (ch :: acc) (n + 1)
+      let one (ch : Char) := strChars L strict q fuel r (ch :: acc) (n + 1)
       match c with
       | '"' => one '"'
       | '\\' => one '\\'
@@ -154,7 +183,7 @@ def strChars (L : Limits) (strict : Bool) : Nat → Text → List Char → Nat �
       | 't' => one '\t'
       | 'u' =>
         match hex4 r with
-        | none => .error ⟨.invalidUnicodeEscape, "invalid \\u escape"⟩
+        | none => .error (.at .invalidUnicodeEscape "invalid \\u escape" t)
         | some (h, r) =>
           if isHigh h then
             match r with
@@ -162,21 +191,21 @@ def strChars (L : Limits) (strict : Bool) : Nat → Text → List Char → Nat �
               match hex4 r' with
               | some (l, r'') =>
                 if isLow l then
-                  strChars L strict fuel r'' (Char.ofNat (0x10000 + (h - 0xD800) * 0x400 + (l - 0xDC00)) :: acc) (n + 1)
-                else .error ⟨.unpairedSurrogate, "unpaired surrogate"⟩
-              | none => .error ⟨.invalidUnicodeEscape, "invalid \\u escape"⟩
-            | _ => .error ⟨.unpairedSurrogate, "unpaired surrogate"⟩
-          else if isLow h then .error ⟨.unpairedSurrogate, "unpaired surrogate"⟩
-          else strChars L strict fuel r (Char.ofNat h :: acc) (n + 1)
-      | _ => .error ⟨.invalidEscape, "invalid escape"⟩
+                  strChars L strict q fuel r'' (Char.ofNat (0x10000 + (h - 0xD800) * 0x400 + (l - 0xDC00)) :: acc) (n + 1)
+                else .error (.at .unpairedSurrogate "unpaired surrogate" t)
+              | none => .error (.at .invalidUnicodeEscape "invalid \\u escape" r)
+            | _ => .error (.at .unpairedSurrogate "unpaired surrogate" t)
+          else if isLow h then .error (.at .unpairedSurrogate "unpaired surrogate" t)
+          else strChars L strict q fuel r (Char.ofNat h :: acc) (n + 1)
+      | _ => .error (.at .invalidEscape "invalid escape" t)
     -- A `\` at the end: an escape without its character, as in haus.
-    | ['\\'] => .error ⟨.invalidEscape, "invalid escape"⟩
+    | ['\\'] => .error (.at .invalidEscape "invalid escape" t)
     | c :: r =>
-      if c.toNat < 0x20 then .error ⟨.controlCharacter, "control character in a string"⟩
+      if c.toNat < 0x20 then .error (.at .controlCharacter "control character in a string" t)
       else if strict && strictRejects c then
-        if isBidi c then .error ⟨.bidiControl, "raw bidirectional control character in a string (write it as a \\u escape)"⟩
-        else .error ⟨.controlCharacter, "raw control character in a string (write it as a \\u escape)"⟩
-      else strChars L strict fuel r (c :: acc) (n + 1)
+        if isBidi c then .error (.at .bidiControl "raw bidirectional control character in a string (write it as a \\u escape)" t)
+        else .error (.at .controlCharacter "raw control character in a string (write it as a \\u escape)" t)
+      else strChars L strict q fuel r (c :: acc) (n + 1)
 
 def isNumberChar (c : Char) : Bool := isDigit c || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E'
 
@@ -194,68 +223,86 @@ def numberCode (L : Limits) (lit : Text) : Code :=
   | some k => if tokenFits L (lit.take k) then .jsonSyntax else tokenCode L (lit.take k)
   | none => .jsonSyntax
 
+/--
+Where the error is in number characters that aren't a JSON number (§8). The
+number ends where the grammar ends it, and what follows is the token found:
+the second `1` in `01`, the second `.` in `1.5.5`. One that breaks off, with
+no digit where the grammar needs one (`-`, `1.`, `1e+`), is wrong from its
+first character, the start of `t`. Reads on from the place `s`.
+-/
+def numberStop (t : Text) : NumberAt → Text → Text
+  | s, [] => if s.ends then [] else t
+  | s, c :: r =>
+    match s.next c with
+    | .off => if s.ends then c :: r else t
+    | s' => numberStop t s' r
+
+/-- The place of `numberCode`'s error: a number outside a limit is at its first character (§8). -/
+def numberErrorAt (L : Limits) (lit t : Text) : Text :=
+  if numberCode L lit == .jsonSyntax then numberStop t .start t else t
+
 /-- A number: its text, checked against RFC 8259 and the limits. -/
 def number (L : Limits) (t : Text) : Except Error (JSON × Text) :=
   let lit := t.takeWhile isNumberChar
-  if !isJsonNumber lit then .error ⟨numberCode L lit, "invalid number"⟩
-  else if !tokenFits L lit then .error ⟨tokenCode L lit, "number outside the limits"⟩
+  if !isJsonNumber lit then .error (.at (numberCode L lit) "invalid number" (numberErrorAt L lit t))
+  else if !tokenFits L lit then .error (.at (tokenCode L lit) "number outside the limits" t)
   else .ok (.num (String.ofList lit), t.dropWhile isNumberChar)
 
 /-- A literal word: `true`, `false`, `null`. -/
 def word (w : String) (j : JSON) (t : Text) : Except Error (JSON × Text) :=
-  if w.toList.isPrefixOf t then .ok (j, t.drop w.length) else .error ⟨.jsonSyntax, "invalid value"⟩
+  if w.toList.isPrefixOf t then .ok (j, t.drop w.length) else .error (.at .jsonSyntax "invalid value" t)
 
 mutual
 /-- A value after whitespace. `fuel` bounds the recursion (the text's length is enough), `depth` the nesting left. -/
 def value (L : Limits) (strict : Bool) : Nat → Nat → Text → Except Error (JSON × Text)
-  | 0, _, _ => .error ⟨.outOfFuel, "out of fuel"⟩
+  | 0, _, t => .error (.at .outOfFuel "out of fuel" t)
   | fuel + 1, depth, t =>
     match t with
     | '{' :: r =>
-      if depth = 0 then .error ⟨.nestingTooDeep, "nested too deeply"⟩ else
+      if depth = 0 then .error (.at .nestingTooDeep "nested too deeply" t) else
       match skipWs r with
       | '}' :: r' => .ok (.obj [], r')
       | r' => members L strict fuel (depth - 1) r' [] .empty
     | '[' :: r =>
-      if depth = 0 then .error ⟨.nestingTooDeep, "nested too deeply"⟩ else
+      if depth = 0 then .error (.at .nestingTooDeep "nested too deeply" t) else
       match skipWs r with
       | ']' :: r' => .ok (.arr [], r')
       | r' => items L strict fuel (depth - 1) r' []
-    | '"' :: r => (strChars L strict (L.maxTextLength + 2) r [] 0).map fun (s, r') => (.str s, r')
+    | '"' :: r => (strChars L strict t (L.maxTextLength + 2) r [] 0).map fun (s, r') => (.str s, r')
     | 't' :: _ => word "true" (.bool true) t
     | 'f' :: _ => word "false" (.bool false) t
     | 'n' :: _ => word "null" .null t
-    | c :: _ => if c == '-' || isDigit c then number L t else .error ⟨.jsonSyntax, "invalid value"⟩
-    | [] => .error ⟨.jsonSyntax, "unexpected end"⟩
+    | c :: _ => if c == '-' || isDigit c then number L t else .error (.at .jsonSyntax "invalid value" t)
+    | [] => .error (.at .jsonSyntax "unexpected end" t)
 
 /-- Array elements from the first one; `acc` reversed. -/
 def items (L : Limits) (strict : Bool) : Nat → Nat → Text → List JSON → Except Error (JSON × Text)
-  | 0, _, _, _ => .error ⟨.outOfFuel, "out of fuel"⟩
+  | 0, _, t, _ => .error (.at .outOfFuel "out of fuel" t)
   | fuel + 1, depth, t, acc => do
     let (x, r) ← value L strict fuel depth t
     match skipWs r with
     | ',' :: r' => items L strict fuel depth (skipWs r') (x :: acc)
     | ']' :: r' => .ok (.arr (x :: acc).reverse, r')
-    | _ => .error ⟨.jsonSyntax, "expected , or ]"⟩
+    | r => .error (.at .jsonSyntax "expected , or ]" r)
 
 /-- Object members from the first one; `acc` reversed, `keys` the trie of the names so far (`Linear.KeysOf`). -/
 def members (L : Limits) (strict : Bool) : Nat → Nat → Text → List (String × JSON) → Linear.KeySet →
     Except Error (JSON × Text)
-  | 0, _, _, _, _ => .error ⟨.outOfFuel, "out of fuel"⟩
+  | 0, _, t, _, _ => .error (.at .outOfFuel "out of fuel" t)
   | fuel + 1, depth, t, acc, keys =>
     match t with
     | '"' :: r => do
-      let (k, r) ← strChars L strict (L.maxTextLength + 2) r [] 0
-      if keys.mem (Linear.keyBits k.toList) then .error ⟨.duplicateKey, s!"duplicate member name \"{msgText k}\""⟩ else
+      let (k, r) ← strChars L strict t (L.maxTextLength + 2) r [] 0
+      if keys.mem (Linear.keyBits k.toList) then .error (.at .duplicateKey s!"duplicate member name \"{msgText k}\"" t) else
       match skipWs r with
       | ':' :: r =>
         let (x, r) ← value L strict fuel depth (skipWs r)
         match skipWs r with
         | ',' :: r' => members L strict fuel depth (skipWs r') ((k, x) :: acc) (keys.insert (Linear.keyBits k.toList))
         | '}' :: r' => .ok (.obj ((k, x) :: acc).reverse, r')
-        | _ => .error ⟨.jsonSyntax, "expected , or }"⟩
-      | _ => .error ⟨.jsonSyntax, "expected :"⟩
-    | _ => .error ⟨.jsonSyntax, "expected a member name"⟩
+        | r => .error (.at .jsonSyntax "expected , or }" r)
+      | r => .error (.at .jsonSyntax "expected :" r)
+    | _ => .error (.at .jsonSyntax "expected a member name" t)
 end
 
 /-- A byte order mark: ignored at the start of the text (§16). -/
@@ -270,10 +317,10 @@ parsed: one over the text limit is `text-too-long`, whatever else is wrong
 with it (§7.2, §16).
 -/
 def parseText (L : Limits) (strict : Bool) (depth : Nat) (t : Text) : Except Error JSON :=
-  if t.length > L.maxTextLength then .error ⟨.textTooLong, s!"a text of more than {L.maxTextLength} characters"⟩
+  if t.length > L.maxTextLength then .error (.at .textTooLong s!"a text of more than {L.maxTextLength} characters" t)
   else do
     let (j, r) ← value L strict (2 * t.length + 4) depth (skipWs t)
-    if skipWs r = [] then .ok j else .error ⟨.jsonSyntax, "text after the value"⟩
+    if skipWs r = [] then .ok j else .error (.at .jsonSyntax "text after the value" (skipWs r))
 
 /-- The limits with the text limit raised, if it must be, so that a reader takes a text as long as `t`. -/
 def textLimits (L : Limits) (t : Text) : Limits := { L with maxTextLength := max L.maxTextLength t.length }
@@ -288,11 +335,14 @@ leading byte order mark is ignored, and isn't counted.
 -/
 def parse (L : Limits) (t : Text) : Except Error JSON := parseDepth L (jsonDepth L) t
 
-/-- Lines of a JSON Lines text: split at line feeds, a CR before one dropped. -/
+/--
+Lines of a JSON Lines text: split at line feeds, a CR at the end of one
+dropped, also of the last (§16). A line feed after the last value doesn't
+start another line, but a CR alone after it does: an empty one.
+-/
 def lines (t : Text) : List Text :=
-  let ls := (t.splitOn '\n').map fun l => if l.getLast? = some '\r' then l.dropLast else l
-  -- A line feed after the last value doesn't start another line.
-  if ls.getLast? = some [] then ls.dropLast else ls
+  let ls := t.splitOn '\n'
+  (if ls.getLast? = some [] then ls.dropLast else ls).map fun l => if l.getLast? = some '\r' then l.dropLast else l
 
 /--
 **JSON Lines** (§16, "Streams"): one JSON text per line. A missing line feed
@@ -302,7 +352,7 @@ text limit is each line's, its line end not counted.
 -/
 def parseLines (L : Limits) (t : Text) : Except Error (List JSON) :=
   (lines (dropBom t)).mapM fun l =>
-    if l.isEmpty then .error ⟨.jsonSyntax, "empty line"⟩ else parseText L false (jsonDepth L) l
+    if l.isEmpty then .error (.at .jsonSyntax "empty line" l) else parseText L false (jsonDepth L) l
 
 /-! ## Writing -/
 
@@ -377,8 +427,39 @@ private def jl (s : String) : Option (List String) :=
 
 #guard jl "1\n[2]\n" == some ["1", "[2]"] && jl "1\r\n2" == some ["1", "2"] && jl "" == some []
 #guard jl "\uFEFF1\n2\n" == some ["1", "2"] && jl "1\n\uFEFF2\n" == none
+#guard jl "\uFEFF" == some [] && jl "\r" == none && jl "\uFEFF\r" == none && jl "1\n\r" == none && jl "1\r" == some ["1"]
 #guard jl "1\n\n2\n" == none && jl "\n" == none && jl "[1,\n2]\n" == none
 #guard rt "1e6145" == none
+
+/-- The code and the place of the error, a text nested at most 5 deep. -/
+private def errorAt (s : String) (L : Limits := { maxDepth := 1 }) : Option (Code × Option (Nat × Nat)) :=
+  match parse L s.toList with
+  | .error e => some (e.code, e.place s.toList)
+  | .ok _ => none
+
+private def syntaxAt (s : String) (l c : Nat) : Bool := errorAt s == some (.jsonSyntax, some (l, c))
+
+-- Places (§8). A number that breaks off is wrong from its first character.
+#guard syntaxAt "[-]" 1 2 && syntaxAt "[-x]" 1 2 && syntaxAt "-Infinity" 1 1 && syntaxAt "1." 1 1 && syntaxAt "[1.x]" 1 2
+#guard syntaxAt "[-0.e1]" 1 2 && syntaxAt "[1e]" 1 2 && syntaxAt "[1e+]" 1 2 && syntaxAt "[1.5E-" 1 2 && syntaxAt "[1,\n -1.]" 2 2
+-- One that is complete ends where the grammar ends it, and what follows is the token found.
+#guard syntaxAt "[01]" 1 3 && syntaxAt "[-01]" 1 4 && syntaxAt "[1x]" 1 3 && syntaxAt "[1-]" 1 3 && syntaxAt "[1.5.5]" 1 5
+#guard syntaxAt "1e5e" 1 4 && syntaxAt "1e+5+" 1 5 && syntaxAt "[+1]" 1 2 && syntaxAt "[.5]" 1 2
+#guard errorAt "[1e99999e]" == some (.exponentTooLarge, some (1, 2)) && errorAt " 1e99999" == some (.exponentTooLarge, some (1, 2))
+-- An escape is at its own backslash.
+#guard errorAt "\"\\u" == some (.invalidUnicodeEscape, some (1, 2)) && errorAt "\"a\\u12\"" == some (.invalidUnicodeEscape, some (1, 3))
+#guard errorAt "\"\\ud83d\\u12\"" == some (.invalidUnicodeEscape, some (1, 8)) && errorAt "\"😀\\x\"" == some (.invalidEscape, some (1, 3))
+#guard errorAt "\"\\ud83d\"" == some (.unpairedSurrogate, some (1, 2)) && errorAt "\"\\ud83d\\u0041\"" == some (.unpairedSurrogate, some (1, 2))
+#guard errorAt "\"a\\udc00\"" == some (.unpairedSurrogate, some (1, 3)) && errorAt "[\"a\\" == some (.invalidEscape, some (1, 4))
+-- A string, a name, a bracket too deep, the text.
+#guard errorAt "[\"a" == some (.unterminatedString, some (1, 2)) && errorAt "[\"a\n\"]" == some (.controlCharacter, some (1, 4))
+#guard errorAt "{\"a\": 1,\n \"\\u0061\": 2}" == some (.duplicateKey, some (2, 2))
+#guard errorAt "[[[[[ [1]]]]]]" == some (.nestingTooDeep, some (1, 7))
+#guard errorAt "\uFEFF1    " { maxTextLength := 4 } == some (.textTooLong, some (1, 2))
+-- Any other syntax error is at the token found, or at the end.
+#guard syntaxAt "" 1 1 && syntaxAt " \n " 2 2 && syntaxAt "[1 2]" 1 4 && syntaxAt "[1,]" 1 4 && syntaxAt "{\"a\" 1}" 1 6
+#guard syntaxAt "{a: 1}" 1 2 && syntaxAt "[tru]" 1 2 && syntaxAt "[truex]" 1 6 && syntaxAt "[1}" 1 3 && syntaxAt "{\"a\": 1" 1 8
+#guard syntaxAt "\"😀\" x" 1 5 && syntaxAt "\uFEFF\uFEFF1" 1 2
 
 private def codeOf (s : String) : Option Code :=
   match parse {} s.toList with

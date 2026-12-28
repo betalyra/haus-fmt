@@ -254,7 +254,7 @@ are records.
 def toValue : JSON → Except Error Value
   | .null => .ok (.variant "None" [])
   | .bool b => .ok (.variant (if b then "True" else "False") [])
-  | .num t => if isJsonNumber t.toList then .ok (.num (normalizeNumber t.toList)) else .error ⟨.jsonSyntax, "not a JSON number"⟩
+  | .num t => if isJsonNumber t.toList then .ok (.num (normalizeNumber t.toList)) else .error (.inValue .jsonSyntax "not a JSON number")
   | .str s => .ok (.str s)
   | .arr xs => (toValueList xs).map .arr
   | .obj ms => (toValueMembers ms).map .record
@@ -304,21 +304,21 @@ def hausJson (v : Value) : JSON := envelope (selfDescribing v)
 
 /-- `{"_num": "…"}`: a normalized literal. -/
 def numOf : JSON → Except Error Value
-  | .str s => if isNormalLit s.toList then .ok (.num s) else .error ⟨.hausJsonNumber, "_num: not a normalized number literal"⟩
-  | _ => .error ⟨.hausJsonNumber, "_num: not a string"⟩
+  | .str s => if isNormalLit s.toList then .ok (.num s) else .error (.inValue .hausJsonNumber "_num: not a normalized number literal")
+  | _ => .error (.inValue .hausJsonNumber "_num: not a string")
 
 /-- `{"_bytes": "…"}`: lowercase hex digits in pairs. -/
 def bytesOf : JSON → Except Error Value
   | .str h =>
     match Bytes.unhex h.toList with
     | some bs => .ok (.bytes bs)
-    | none => .error ⟨.hausJsonBytes, "_bytes: not lowercase hex digits in pairs"⟩
-  | _ => .error ⟨.hausJsonBytes, "_bytes: not a string"⟩
+    | none => .error (.inValue .hausJsonBytes "_bytes: not lowercase hex digits in pairs")
+  | _ => .error (.inValue .hausJsonBytes "_bytes: not a string")
 
 /-- `{"_tag": "…"}`: a tag. -/
 def tagOf : JSON → Except Error String
-  | .str t => if isTag t.toList then .ok t else .error ⟨.invalidTag, "_tag: not a tag"⟩
-  | _ => .error ⟨.invalidTag, "_tag: not a string"⟩
+  | .str t => if isTag t.toList then .ok t else .error (.inValue .invalidTag "_tag: not a tag")
+  | _ => .error (.inValue .invalidTag "_tag: not a string")
 
 /--
 The code of JSON that is no self-describing form: `invalid-tag` for a
@@ -350,7 +350,7 @@ def fromSelfDescribing : JSON → Except Error Value
   | .obj [("_args", .arr (y :: ys)), ("_tag", x)] => do
     let t ← tagOf x
     return .variant t (← fromSelfDescribingList (y :: ys))
-  | j => .error ⟨formCode j, "not a self-describing value"⟩
+  | j => .error (.inValue (formCode j) "not a self-describing value")
 
 def fromSelfDescribingList : List JSON → Except Error (List Value)
   | [] => .ok []
@@ -371,8 +371,8 @@ def unwrap : JSON → Except Error JSON
   | .obj [("_haus", h), ("_value", j)] | .obj [("_value", j), ("_haus", h)] =>
     match h with
     | .num "1" => .ok j
-    | _ => .error ⟨.hausJsonVersion, "_haus: not 1, the only version of self-describing JSON"⟩
-  | _ => .error ⟨.hausJsonForm, "not an envelope {\"_haus\": 1, \"_value\": …}"⟩
+    | _ => .error (.inValue .hausJsonVersion "_haus: not 1, the only version of self-describing JSON")
+  | _ => .error (.inValue .hausJsonForm "not an envelope {\"_haus\": 1, \"_value\": …}")
 
 /--
 **Reading self-describing JSON** (§16.2): the envelope, and in it a
@@ -514,7 +514,7 @@ theorem overLimit_of_fits {L : Limits} {im : Bool} {v : Value} (h : v.fits L = t
 def checkFits (L : Limits) (v : Value) : Except Error Value :=
   match overLimit L false L.maxDepth v with
   | none => .ok v
-  | some (_, c) => .error ⟨c, "outside the limits"⟩
+  | some (_, c) => .error (.inValue c "outside the limits")
 
 /-- The JSON import of a text, within the limits (§16.1): JSON nesting at most `d`. -/
 def readImport (L : Limits) (t : Text) : Except Error Value := do
@@ -540,8 +540,8 @@ counted, and comes before any other error of the line.
 -/
 def readHausJsonLines (L : Limits) (t : Text) : Except Error (List Value) :=
   (lines (dropBom t)).mapM fun l =>
-    if l.length > L.maxTextLength then .error ⟨.textTooLong, s!"a line of more than {L.maxTextLength} characters"⟩
-    else if l.isEmpty then .error ⟨.jsonSyntax, "empty line"⟩ else readHausJsonText L l
+    if l.length > L.maxTextLength then .error (.at .textTooLong s!"a line of more than {L.maxTextLength} characters" l)
+    else if l.isEmpty then .error (.at .jsonSyntax "empty line" l) else readHausJsonText L l
 
 /-! ## Places (§16.3 "Places")
 
@@ -624,11 +624,21 @@ def readHausJsonAt (L : Limits) (t : Text) : Except (List Step × Error) Value :
   | .error e => .error (hausJsonTextPlace L (dropBom t), e)
 
 /--
+An error in line `i` of a stream (after its byte order mark) with the stream's
+characters left, for the stream's line and column (§8): the line's, its line
+end and what follows.
+-/
+def Error.inStream (t : Text) (i : Nat) (line : Text) (e : Error) : Error :=
+  let before := (((t.splitOn '\n').take i).map (·.length + 1)).sum
+  { e with remaining := e.remaining.map fun n => t.length - (before + (line.length - n)) }
+
+/--
 **Self-describing JSON Lines** as `readHausJsonLines` reads them, an error
-with its place: the index of the line, counted from 0, then the place in
-its value (`$[3]._value._num`). An empty line, and a byte order mark at the
-start of a line after the first, are `json-syntax` at their line (§16,
-"Streams").
+with its place. An error in what the JSON says is at the index of the line,
+counted from 0, then the place in its value (`$[3]._value._num`). An error in
+the text is at `$`, with the stream's line and column (§8, `Error.inStream`):
+so are an empty line, and a byte order mark at the start of a line after the
+first, which are `json-syntax` (§16, "Streams").
 -/
 def readHausJsonLinesAt (L : Limits) (t : Text) : Except (List Step × Error) (List Value) :=
   match readHausJsonLines L t with
@@ -637,7 +647,9 @@ def readHausJsonLinesAt (L : Limits) (t : Text) : Except (List Step × Error) (L
     let ls := lines (dropBom t)
     let rejected (l : Text) : Bool := l.length > L.maxTextLength || l.isEmpty || (readHausJsonText L l).toOption.isNone
     let i := (ls.findIdx? rejected).getD 0
-    .error (.index i :: hausJsonTextPlace L (ls.getD i []), e)
+    let line := ls.getD i []
+    let path := if e.remaining.isSome then [] else .index i :: hausJsonTextPlace L line
+    .error (path, e.inStream (dropBom t) i line)
 
 /-- The text of a value's self-describing JSON. -/
 def writeHausJson (v : Value) : Text := write (hausJson v)
@@ -1204,16 +1216,32 @@ private def hausJsonCode (src : String) : Option Code := codeOf (readHausJson {}
 -- JSON Lines: one envelope per line.
 #guard (readHausJsonLines {} "{\"_haus\": 1, \"_value\": \"a\"}\r\n{\"_haus\": 1, \"_value\": []}".toList).toOption.map (·.length) == some 2
 #guard (readHausJsonLines {} "\"a\"\n".toList).toOption.isNone && (readHausJsonLines {} "".toList).toOption == some []
--- An empty line, and a byte order mark at the start of a later line, are `json-syntax`, at their line (§16, "Streams").
+-- An empty line, and a byte order mark at the start of a later line, are `json-syntax`, at `$` (§8, §16 "Streams").
 private def linesError (s : String) : Option (String × Code) :=
   match readHausJsonLinesAt {} s.toList with
   | .error (p, e) => some (placeText p, e.code)
   | .ok _ => none
 private def env1 : String := "{\"_haus\": 1, \"_value\": \"a\"}"
-#guard linesError (env1 ++ "\n\n" ++ env1) == some ("$[1]", .jsonSyntax)
-#guard linesError (env1 ++ "\r\n\r\n") == some ("$[1]", .jsonSyntax)
-#guard linesError (env1 ++ "\n\uFEFF" ++ env1) == some ("$[1]", .jsonSyntax)
+#guard linesError (env1 ++ "\n\n" ++ env1) == some ("$", .jsonSyntax)
+#guard linesError (env1 ++ "\r\n\r\n") == some ("$", .jsonSyntax)
+#guard linesError (env1 ++ "\n\uFEFF" ++ env1) == some ("$", .jsonSyntax)
 #guard (readHausJsonLinesAt {} ("\uFEFF" ++ env1 ++ "\n" ++ env1).toList).toOption.map (·.length) == some 2
+-- An error in the text has the stream's line and column (§8): the mark counts, a CR before the line feed isn't the line's.
+private def linesPlace (s : String) : Option (Nat × Nat) :=
+  match readHausJsonLinesAt {} s.toList with
+  | .error (_, e) => e.place s.toList
+  | .ok _ => none
+#guard linesPlace "\uFEFF\n" == some (1, 2) && linesPlace "\n" == some (1, 1) && linesPlace "\uFEFF \n" == some (1, 3)
+#guard linesPlace "\uFEFF\uFEFF1" == some (1, 2) && linesPlace (env1 ++ "\n\uFEFF1") == some (2, 1)
+#guard linesPlace (env1 ++ "\n1.") == some (2, 1) && linesPlace (env1 ++ "\n\"\\ud83d\\u12\"\n") == some (2, 8)
+#guard linesPlace (env1 ++ "\n  \n") == some (2, 3) && linesPlace (env1 ++ "\n\r\n") == some (2, 1)
+#guard linesPlace ("\uFEFF" ++ env1 ++ "\r\n" ++ env1 ++ "\r\n[1,\r\n" ++ env1) == some (3, 4)
+-- A last line of only a CR is an empty line; only a byte order mark is an empty stream.
+#guard linesPlace "\r" == some (1, 1) && linesPlace "\uFEFF\r" == some (1, 2) && linesPlace (env1 ++ "\n\r") == some (2, 1)
+#guard linesError "\r" == some ("$", .jsonSyntax) && (readHausJsonLines {} "\uFEFF".toList).toOption == some []
+-- What the JSON says is wrong: a path only, from the line's index.
+#guard linesError (env1 ++ "\n\"a\"") == some ("$[1]", .hausJsonForm) && linesError (env1 ++ "\n[") == some ("$", .jsonSyntax)
+#guard linesPlace "\"a\"" == none && linesPlace "{\"_haus\": 1, \"_value\": 1}" == none
 -- Places from the JSON text's root, the line's index first in JSON Lines (§16.3 "Places").
 #guard linesError (env1 ++ "\n" ++ env1 ++ "\n{\"_haus\": 1, \"_value\": [\"a\", {\"_num\": \"01\"}]}") == some ("$[2]._value[1]._num", .hausJsonNumber)
 private def placeOf (s : String) : Option String :=

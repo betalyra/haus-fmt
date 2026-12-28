@@ -624,7 +624,11 @@ as data (`JSON`): numbers keep their text, and `JSON.Equiv` compares as §16
 does, member order ignored and numbers by text. A strict reader for JSON text
 (I-JSON, the limits, a leading byte order mark, JSON Lines) reads back what
 the compact writer writes, for exactly the JSON the reader returns; the
-writer escapes every control character, bidi control and U+2028, U+2029. Three forms sit
+writer escapes every control character, bidi control and U+2028, U+2029. An
+error in the text has a line and a column (§8, `JSON.Error.place`), in JSON
+Lines the stream's; `haus-ref --limits-batch` prints them after the path
+(`$:1:4`), so the fuzzer compares them with the bindings'. An error in what
+the JSON says (`haus-json-form`, a value over a limit) has a path only. Three forms sit
 on it: the JSON import (`JSON.toValue`, `readImport`), self-describing JSON
 (`selfDescribing`, the value without the envelope, as in `Any`; `hausJson`,
 the envelope `{"_haus": 1, "_value": …}` around it; `readHausJson`, which
@@ -646,6 +650,7 @@ normalized literals and its tags are tags, as every parsed value is
 | `toJson_error` | Writing a decoded value fails only for a record payload with a field named `_tag` or `_args` (§16.3) |
 | `record_case_named`, `record_case_ref` | Naming a record changes nothing (§15, design review B7): in a variant, the case `Tag T` with `T` a record through names (in parentheses, `type Disc = { … }`, an alias chain, an applied generic's instance) and `Tag { … }` written in place decode the same haus text, write the same schema-based JSON and read the same JSON, for every value and every fuel of the `Maybe` chains |
 | `positional_one_toJson`, `positional_one_fromJson`, `result_ok_toJson`, `result_ok_fromJson` | A type parameter never makes a record case: one positional argument, `Ok a` of `Result` included, is written as `{"_tag": …, "value": J}` and read from `value` alone, `J` the argument's own JSON, whatever its type (`Case.resolve_positional`) |
+| `parse_error_within`, `parseText_error_within` | Every error of the JSON text reader has a place in the text or at its end (§8, [`Json/Places.lean`](Haus/Json/Places.lean)) |
 | `base64_decode_encode`, `base64_encode_decode` | Base64 reads back, and only canonical base64 is read |
 | `hex_decode_encode`, `hex_encode_decode` | The same for lowercase hex (self-describing `_bytes`) |
 | `normalizeNumber_normal` | A normalized literal normalizes to itself, so a `Decimal` reads back unchanged |
