@@ -98,6 +98,11 @@ values of exactly 256 levels counted as §7 does (`Tag { … }` is one level,
 value 256 levels deep has more than 256 JSON levels (up to four per level), so
 a runner compares it without the JSON depth limit of §16.
 
+`limits/cases.haus` has cases with limits of their own; its head says how a
+case is written. Each is one call of the binding with those limits: every
+limit exactly reached and one beyond, a depth the binding doesn't support, and
+an `Any` that is over the limits it is written with.
+
 ## Values built in code
 
 Every suite file is haus or JSON text, so every value in it is parsed: no
@@ -346,19 +351,19 @@ NOT read `node_modules`, which the cases check.
   No case has it yet: Cargo passes packages through build-script metadata,
   which a file tree can't express, and `haus-build` runs the core cases.
 
-There are 111 cases, all `"core"`; 7 of them have `os: "unix"`, and 2
+There are 115 cases, all `"core"`; 7 of them have `os: "unix"`, and 2
 `unmodelled` (below).
 
 **The 1.0 core and the package layer.** The specification freezes its core
 at 1.0, and the package layer has a version of its own (spec §10,
 [`../spec/packages.md`](../spec/packages.md)). The cases are told apart by
-their `mode`, without a field of their own: the 49 cases with
+their `mode`, without a field of their own: the 50 cases with
 `mode: Explicit {}` (all `"core"`) give the build no package, so they test
 only what the core defines (relative imports, the root, the files a build
 reads, the import rules, ids, a package's `schema.haus` as the entry file);
-the other 62 give it packages and test the package
+the other 65 give it packages and test the package
 layer as well. A binding that implements the core but finds no packages runs
-the 49 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
+the 50 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
 others too. (The `ecosystem` `"core"` is another thing: every implementation
 runs those cases.)
 
@@ -435,3 +440,21 @@ The place of `invalid-utf8` is informative (spec §8): a binding SHOULD give
 the first byte of the maximal ill-formed subsequence and MAY give none.
 Wherever a case gives a line and column with this code (a `Syntax` issue of
 the checker suite, a stream case), runners compare its code only.
+
+## Bugs
+
+[`bugs.haus`](bugs.haus) lists the bugs that were found and what keeps each
+from coming back ([`bugs.schema.haus`](bugs.schema.haus) says what each field
+is). `node spec/scripts/bugs.ts` checks that every test it names exists. For a
+new bug:
+
+1. Write a shared case that fails, or extend a complete list of the fuzzer
+   ([`../fuzz/README.md`](../fuzz/README.md)), and run it on every binding.
+2. Look for the same mistake in the code of the other bindings: the `kind`
+   says where.
+3. Fix it, and add the entry. Where no shared case can show it, the entry says
+   why, and every binding that had it has a test of its own.
+
+A new binding is ready when it passes all suites, all modes of the fuzzer, and
+has a test of its own, where it applies, for each bug here that no shared case
+shows.

@@ -22,6 +22,9 @@
 { text: "12345,", maxValueLength: 5, result: Ok([12345]) },
 { text: "123456,", maxValueLength: 5, result: Err("text-too-long") },
 { text: "123456,1", maxValueLength: 5, result: Err("text-too-long") },
+// both characters of a line's end count, also the one that opens a block string
+{ text: "\"\"\"\r\n\"\"\"", maxValueLength: 8, result: Ok([""]) },
+{ text: "\"\"\"\r\n\"\"\"", maxValueLength: 7, result: Err("text-too-long"), whole: Ok([""]), line: 1, column: 1 },
 // whitespace and comments count
 { text: " 1234", maxValueLength: 5, result: Ok([1234]) },
 { text: " 12345", maxValueLength: 5, result: Err("text-too-long"), whole: Ok([12345]) },
@@ -46,6 +49,9 @@
 // ── where text-too-long is: the character after the previous top-level comma (§7) ──
 { text: "123456", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 1 },
 { text: "\u{FEFF}123456", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 2 },
+// a second one is a character that starts no value
+{ text: "\u{FEFF}\u{FEFF}1", maxValueLength: 5, result: Err("expected-value"), line: 1, column: 2 },
+{ text: "\u{FEFF}\u{FEFF}", maxValueLength: 5, result: Err("expected-value"), line: 1, column: 2 },
 { text: "1,\n 1234567", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 3 },
 { text: "1,1234567,2", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 3 },
 { text: "1,\n2,\n  [1, 2, 3],", maxValueLength: 8, result: Err("text-too-long"), line: 2, column: 3 },

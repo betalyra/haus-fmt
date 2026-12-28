@@ -1,0 +1,33 @@
+/// The bugs that were found in haus, and what keeps each from coming back (README.md, "Bugs").
+type Root = Stream Bug
+
+type Bug = {
+  /// What went wrong, for a reader who doesn't know the code.
+  bug: String,
+  /// The bindings that had it.
+  in: Array Binding,
+  kind: Kind,
+  /// What finds it in every binding: a shared case, or a complete list of the fuzzer. `FILE#TEXT`: a file, from the
+  /// root of the repository, and a text in it that shows the place.
+  everywhere?: Array String,
+  /// Tests of single bindings, written the same way.
+  own?: Array String,
+  /// Why nothing finds it everywhere.
+  why?: String,
+}
+
+type Binding = closed < TypeScript | Effect | Rust | Python | Go | Zig | Swift | Jvm | Ocaml | Roc | Blood | Lean | Spec >
+
+/// Where else to look for the same mistake.
+type Kind = closed <
+  | ExactNumbers  // the fast path at its edge: 2^53, 2^62, 2^63, and the way back from the slow one
+  | Limits        // other limits than the defaults, empty input, a value built with larger ones
+  | Depth         // what counts as a level; the stack
+  | Cost          // work that isn't bounded by the input; steps counted twice or not at all
+  | Secrets       // a value, key or tag in a message, place, title or log
+  | Places        // line, column and path of an error, and its code
+  | Texts         // characters, line ends, byte order marks, invalid UTF-8
+  | Packages      // files, folders, imports
+  | HostTypes     // codecs, order of the steps, what a program's own types do
+  | Grammar       // what is accepted or refused
+>
