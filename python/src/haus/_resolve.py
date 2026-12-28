@@ -19,9 +19,7 @@ A package directory holds a manifest, `package.haus`, and one schema file,
     { name: "@haus-fmt/money", version: "1.2.0" }
 
 The manifest gives types their identity in every language (`@haus-fmt/money@1#Money`).
-A package that is also an npm package has a `package.json` next to its manifest: its
-`version`, when it is a string, must be the manifest's (`package-version`), so that a
-package published with two versions is caught; nothing else in it is read.
+No other file of a package is read.
 A package's schema imports other packages by name, never files. Files outside
 a schema package are identified by `./` and their path from the build's root
 without `.schema.haus` (`./order#Order`, `./billing/order#Order`), the same in
@@ -49,25 +47,24 @@ Messages show paths relative to the root (`../vendor/money` outside it), not
 absolute ones.
 
 Files are read as spec §13.3 says. The names looked up, `package.haus`,
-`schema.haus`, `package.json` and each name of a relative import, must be
-spelled as their directory lists them (a directory that can't be listed has
-none of them). Every file read is a regular file: it is opened in its real
-directory without following a link at its last name and without blocking,
-checked on the opened file and read from it. A package's `package.haus`,
-`schema.haus` and `package.json` are never links (its directory may be one). A schema file
-and a `package.json` are at most 1 MiB (`file-too-large`), and each file is read
-once, by its real path, also when it is needed in two roles: every use sees the
-same bytes, and the checks of each role still apply to it. A build reads at most
-256 schema files: the import of one more is `too-many-files`, before the file is
-opened. So is a text that brings all of them above 16 MiB, and a directory whose
-listing brings those of the build above 1,048,576 entries. Each directory is
-listed once, and each import of a directory's files resolved once.
+`schema.haus` and each name of a relative import, must be spelled as their
+directory lists them (a directory that can't be listed has none of them). Every
+file read is a regular file: it is opened in its real directory without
+following a link at its last name and without blocking, checked on the opened
+file and read from it. A package's `package.haus` and `schema.haus` are never
+links (its directory may be one). A schema file is at most 1 MiB
+(`file-too-large`), and each file is read once, by its real path, also when it
+is needed in two roles: every use sees the same bytes, and the checks of each
+role still apply to it. A build reads at most 256 schema files: the import of
+one more is `too-many-files`, before the file is opened. So is a text that
+brings all of them above 16 MiB, and a directory whose listing brings those of
+the build above 1,048,576 entries. Each directory is listed once, and each
+import of a directory's files resolved once.
 """
 
 from __future__ import annotations
 
 import errno
-import json
 import os
 import re
 import stat
@@ -106,16 +103,12 @@ MANIFEST = "package.haus"
 """The file name of a schema package's manifest."""
 PACKAGE_SCHEMA = "schema.haus"
 """The file name of a schema package's one schema file, next to its manifest."""
-PACKAGE_JSON = "package.json"
-"""The file name of npm's package file, which may sit next to a manifest: its `version` is checked."""
 MAX_MANIFEST_SIZE = 64 * 1024
 """A manifest is at most 64 KiB (spec §13.3, `package-manifest`)."""
-MAX_PACKAGE_JSON_SIZE = 1024 * 1024
-"""A `package.json` is at most 1 MiB (spec §13.3, `file-too-large`)."""
 MAX_FOLDER_ENTRIES = 4096
 """A folder of packages has at most 4096 entries (spec §13.3, `too-many-files`)."""
 MAX_TOTAL_SIZE = 16 * 1024 * 1024
-"""All the texts of one build together: schema files, manifests and `package.json` files (spec §13.3)."""
+"""All the texts of one build together: schema files and manifests (spec §13.3)."""
 MAX_LISTED_ENTRIES = 1024 * 1024
 """The entries of all the directories that a build lists to check how names are spelled (spec §13.3)."""
 EXTENSION = ".schema.haus"
@@ -125,9 +118,9 @@ OFFICIAL_NAMES = frozenset(("@haus-fmt/money", "@haus-fmt/geo", "@haus-fmt/net")
 """The official packages this library has built in (`_packages.OFFICIAL_DIRECTORIES`): the only names in the
 reserved scope."""
 
-_SEGMENT = r"(?!node_modules/|node_modules\Z)[a-z0-9][a-z0-9._-]*"
+_SEGMENT = r"[a-z0-9][a-z0-9._-]*"
 _NAME = re.compile(rf"@{_SEGMENT}/{_SEGMENT}")
-"""A package name: npm's rules for scoped names, in lowercase; no part is `node_modules` (spec §13.3)."""
+"""A package name: `@org/name` in lowercase (spec §13.3)."""
 _MAX_NAME_LENGTH = 214
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _PRE = rf"(?:{_NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
@@ -423,7 +416,7 @@ def _parse_manifest(data: bytes, shown: str, directory: Path | Traversable) -> M
         raise _invalid(
             shown,
             f'the name "{quote(manifest.name)}" isn\'t @org/name in lowercase'
-            " (a-z, 0-9, -, ., _, no part node_modules, at most 214 characters)",
+            " (a-z, 0-9, -, ., _, at most 214 characters)",
         )
     if manifest.name.startswith(RESERVED_SCOPE) and manifest.name not in OFFICIAL_NAMES:
         raise _invalid(
@@ -609,8 +602,8 @@ class _Tree:
         return f"{escape(self.tree.name)}/{escape(name)} (a file tree)"
 
     def entries(self) -> dict[str, Traversable]:
-        """The tree's entries that a build looks up (`package.haus`, `schema.haus`, `package.json`), by name; none
-        for one that can't be listed. The listing is read once, and only those names are kept."""
+        """The tree's entries that a build looks up (`package.haus`, `schema.haus`), by name; none for one that
+        can't be listed. The listing is read once, and only those names are kept."""
         if self._entries is None:
             try:
                 self._entries = {e.name: e for e in self.tree.iterdir() if e.name in _LOOKED_UP}
@@ -660,7 +653,7 @@ class _Tree:
 
 _Source: TypeAlias = _Directory | _Tree
 
-_LOOKED_UP = frozenset((MANIFEST, PACKAGE_SCHEMA, PACKAGE_JSON))
+_LOOKED_UP = frozenset((MANIFEST, PACKAGE_SCHEMA))
 """The names a build looks up in a package's directory or tree."""
 
 
@@ -892,10 +885,6 @@ class FileResolver:
                 except (OSError, ModuleError):
                     self._invalid.append(label)
                     continue
-                # Another version in its package.json: skipped the same way (spec §13.3).
-                if self._version_mismatch(source, manifest) is not None:
-                    self._invalid.append(label)
-                    continue
                 in_folders.setdefault(manifest.name, []).append(_Given(manifest, False, source))
         # A package given by its directory is used instead of the ones in folders with its name. Those that only the
         # entry file's package replaces are kept, to be compared: they are given whatever is compiled.
@@ -911,10 +900,7 @@ class FileResolver:
         if self._invalid:
             dirs = ", ".join(self._invalid[:10])
             more = f" and {len(self._invalid) - 10} more" if len(self._invalid) > 10 else ""
-            message += (
-                f"; these package directories were skipped (no valid {MANIFEST},"
-                f" or another version in their {PACKAGE_JSON}): {dirs}{more}"
-            )
+            message += f"; these package directories were skipped (no valid {MANIFEST}): {dirs}{more}"
         return LookupError(message)
 
     def _package(self, name: str) -> ResolvedModule:
@@ -928,9 +914,6 @@ class FileResolver:
                 raise LookupError(
                     f"{g.source.where(MANIFEST)} names the package {quote(g.manifest.name)}, not {quote(name)}"
                 )
-        for g in given:
-            if (mismatch := self._version_mismatch(g.source, g.manifest)) is not None:
-                raise ModuleError("package-version", mismatch)
         # Each copy's files are read once; equal bytes are one package. One given by its directory is used instead of
         # those in folders, which `_given` keeps for the entry file's package.
         given = [g for g in given if g.direct] or given
@@ -950,45 +933,6 @@ class FileResolver:
         self._modules[name] = module
         self._package_keys[module.key] = quote(name)
         return module
-
-    def _version_mismatch(self, source: _Source, manifest: Manifest) -> str | None:
-        """Why the `package.json` next to the manifest gives another version, or None if it doesn't (spec §13.3).
-
-        A package given explicitly is checked too, as npm would install it: a different version is
-        `package-version` for a package given by its directory, and skips a package of a folder.
-        Python has no npm mode, so the `package.json` only gives a version, and one that can't be read is
-        ignored (spec §13.3, "Package versions"): a link or not a regular file, larger than 1 MiB, not
-        valid JSON, not an object, or a `version` that isn't a string gives no version. The message
-        quotes the version only when it is a semantic version.
-        """
-        if not source.has(PACKAGE_JSON):
-            return None
-        try:
-            data = source.read(
-                PACKAGE_JSON,
-                MAX_PACKAGE_JSON_SIZE,
-                f"{quote(manifest.name)}: its {PACKAGE_JSON}",
-                irregular="package-path",
-                too_large="file-too-large",
-            )
-            package = json.loads(data.decode("utf-8"))
-        except BuildTooLarge:
-            raise
-        except (OSError, ModuleError, ValueError, RecursionError):  # JSONDecodeError and UnicodeDecodeError too
-            return None
-        match package:
-            case {"version": str(version)} if version != manifest.version:
-                theirs = (
-                    f"version {quote(version)}"
-                    if _SEMVER.fullmatch(version)
-                    else "a version that isn't a semantic version"
-                )
-                return (
-                    f"{quote(manifest.name)}: its {MANIFEST} says version {quote(manifest.version)},"
-                    f" its {PACKAGE_JSON} {theirs} ({source.shown})"
-                )
-            case _:
-                return None
 
     def _package_files(self, given: _Given) -> tuple[bytes, bytes]:
         """The bytes of a package's `package.haus` and `schema.haus`, regular files that aren't links."""
@@ -1219,9 +1163,8 @@ class FileResolver:
 
     def given_names(self) -> dict[str, bool]:
         """The names of the packages given, and whether the copies given of each are compared (two of them count: one
-        given by its directory is used instead of those in folders). Reads manifests and the `package.json` beside
-        them, and checks the packages given by their directories: the name in a mapping, and `package-version` for
-        another version in a `package.json` (packages.md §2, packages.read.lazy)."""
+        given by its directory is used instead of those in folders). Reads the manifests, and checks the names in a
+        mapping (packages.md §2, packages.read.lazy)."""
         given = self._given()
         for name, source in self._named:
             manifest = _manifest_of(source)
@@ -1230,9 +1173,6 @@ class FileResolver:
                     "import-not-found",
                     f"{source.where(MANIFEST)} names the package {quote(manifest.name)}, not {quote(name)}",
                 )
-        for g in (g for copies in given.values() for g in copies if g.direct):
-            if (mismatch := self._version_mismatch(g.source, g.manifest)) is not None:
-                raise ModuleError("package-version", mismatch)
         return {name: len(copies) > 1 for name, copies in given.items()}
 
     def read_given(self, name: str) -> tuple[list[ReadPackage], list[ReadPackage | Exception]]:
@@ -1259,8 +1199,6 @@ class FileResolver:
         return tuple(self._invalid)
 
     def _read_package(self, given: _Given) -> ReadPackage:
-        if (mismatch := self._version_mismatch(given.source, given.manifest)) is not None:
-            raise ModuleError("package-version", mismatch)
         try:
             manifest, schema = self._package_files(given)
         except FileNotFoundError as e:

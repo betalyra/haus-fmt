@@ -21,8 +21,7 @@ import (
 // each case is a file tree, written into a temporary directory, a schema
 // file read from it, packages read from the directories and folders it
 // gives, the two compiled, and the result. See test-suite/README.md,
-// "Package suite". Every case is "core": no implementation searches for
-// packages.
+// "Package suite".
 
 // create writes one entry of a case's files under root.
 func create(t *testing.T, root string, entry haus.Variant) {
@@ -44,25 +43,6 @@ func create(t *testing.T, root string, entry haus.Variant) {
 		version, _ := json.Marshal(at(2))
 		write(t, filepath.Join(dir, "package.haus"), fmt.Sprintf("{ name: %s, version: %s }", name, version))
 		write(t, filepath.Join(dir, "schema.haus"), at(3))
-	case "Npm":
-		fields := entry.Arg(1).(haus.Record)
-		doc := map[string]any{}
-		for _, key := range []string{"name", "version"} {
-			if v, ok := fields.Get(key); ok {
-				doc[key] = str(v)
-			}
-		}
-		for _, key := range []string{"dependencies", "peerDependencies", "devDependencies", "optionalDependencies"} {
-			if v, ok := fields.Get(key); ok {
-				deps := map[string]string{}
-				for _, n := range strs(v) {
-					deps[n] = "*"
-				}
-				doc[key] = deps
-			}
-		}
-		b, _ := json.Marshal(doc)
-		write(t, filepath.Join(root, at(0), "package.json"), string(b))
 	case "Fifo":
 		fifo := filepath.Join(root, at(0))
 		if err := os.MkdirAll(filepath.Dir(fifo), 0o755); err != nil {
@@ -296,9 +276,6 @@ func failure(t *testing.T, c haus.Record, h how) string {
 
 // skipped says why a case doesn't run here, or "".
 func skipped(c haus.Record) string {
-	if eco := str(get(c, "ecosystem")); eco != "core" {
-		return eco
-	}
 	if s, ok := get(c, "os").(haus.String); ok && s.String() == "unix" && runtime.GOOS == "windows" {
 		return "unix"
 	}
@@ -330,11 +307,10 @@ func packageCases(t *testing.T, file string) []haus.Record {
 }
 
 // TestPackageSuite runs every case of cases.haus (spec §13.3,
-// spec/packages.md): this binding takes packages given explicitly, reads no
-// node_modules and makes the SHOULD version check (should: True).
+// spec/packages.md): this binding takes packages given explicitly.
 func TestPackageSuite(t *testing.T) {
 	cases := packageCases(t, "cases.haus")
-	ran, should := 0, 0
+	ran := 0
 	skips := map[string]int{}
 	for _, c := range cases {
 		name := str(get(c, "name"))
@@ -343,19 +319,16 @@ func TestPackageSuite(t *testing.T) {
 			continue
 		}
 		ran++
-		if s, ok := get(c, "should").(haus.Variant); ok && s.Tag().String() == "True" {
-			should++
-		}
 		t.Run(name, func(t *testing.T) {
 			if why := failure(t, c, fromDisk); why != "" {
 				t.Error(why)
 			}
 		})
 	}
-	if len(cases) < 104 || ran == 0 {
-		t.Errorf("%d cases, %d run, expected at least 104", len(cases), ran)
+	if len(cases) != 107 || ran == 0 {
+		t.Errorf("%d cases, %d run, expected 107", len(cases), ran)
 	}
-	t.Logf("package suite: %d cases run (%d of them the SHOULD version check), skipped: %v", ran, should, skips)
+	t.Logf("package suite: %d cases run, skipped: %v", ran, skips)
 }
 
 // TestPackageRulesSuite runs packages/rules.haus (spec/packages.md §3, §4,
@@ -380,7 +353,7 @@ func TestPackageRulesSuite(t *testing.T) {
 	}
 }
 
-// TestPackageSuiteFromTrees runs the core cases that give packages again,
+// TestPackageSuiteFromTrees runs the cases that give packages again,
 // with each package and folder given as a file tree over the same directory
 // (os.DirFS, spec §13.3 packages.explicit.file-tree): the same results,
 // except where a case has links, which a tree follows none of.

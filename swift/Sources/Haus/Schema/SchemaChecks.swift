@@ -34,7 +34,7 @@ func checkSchemaFile(_ f: SchemaFile) throws(SchemaFailure) -> [Attribute] {
     if let imp = f.imports.first(where: { $0.module.hasPrefix("@") && !isPackageName(packageOf($0.module)) }) {
         throw SchemaFailure(
             imp.pos, .unknownModule,
-            "unknown module \(quoteForMessage(imp.module)): a package is @org/name, in lowercase letters, digits, -, . and _ (not node_modules)"
+            "unknown module \(quoteForMessage(imp.module)): a package is @org/name, in lowercase letters, digits, -, . and _"
         )
     }
     for d in f.types { try checkParameters(d) }
@@ -191,11 +191,11 @@ func packageOf(_ module: String) -> String {
 }
 
 /// Whether `name` is a package name: `@org/name`, each part lowercase
-/// letters, digits, `-`, `.` and `_`, starting with a letter or digit, not
-/// `node_modules`, at most 214 characters (spec §13.3).
+/// letters, digits, `-`, `.` and `_`, starting with a letter or digit, at
+/// most 214 characters (spec §13.3).
 func isPackageName(_ name: String) -> Bool {
     func segment(_ s: Substring) -> Bool {
-        guard let first = s.utf8.first, s != "node_modules", isLower(first) || isDigit(first) else { return false }
+        guard let first = s.utf8.first, isLower(first) || isDigit(first) else { return false }
         return s.utf8.allSatisfy {
             isLower($0) || isDigit($0) || $0 == ASCII.minus || $0 == ASCII.dot || $0 == ASCII.underscore
         }

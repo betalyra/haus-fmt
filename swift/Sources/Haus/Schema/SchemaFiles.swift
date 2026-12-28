@@ -5,7 +5,7 @@
 // over the network (§9.2).
 //
 // Every file read (the entry file, the files of relative imports, a
-// package's package.haus, schema.haus and package.json) is a regular file:
+// package's package.haus and schema.haus) is a regular file:
 // it is opened by its real path, or in a real directory, without following a
 // link at its last name (O_NOFOLLOW) and without blocking (O_NONBLOCK, so
 // that a FIFO can't block the open), its type and identity are checked on
@@ -31,15 +31,15 @@ import Foundation
 
 /// The limits of spec §13.3.
 public enum SchemaFileLimits {
-    /// The largest schema file and `package.json`, in bytes (1 MiB).
+    /// The largest schema file, in bytes (1 MiB).
     public static let maxFile = 1 << 20
     /// The most entries a folder of packages may have.
     public static let maxFolderEntries = 4096
     /// The most schema files one schema reads, the root included.
     public static let maxFiles = 256
     /// The most bytes the texts of one build have together (16 MiB): its
-    /// schema files, manifests and `package.json` files, read from files by
-    /// one call or given to one compile.
+    /// schema files and manifests, read from files by one call or given to one
+    /// compile.
     public static let maxTexts = 16 << 20
     /// The most entries of all the directories one call lists to check how
     /// names are spelled; a folder of packages has a limit of its own.
@@ -207,16 +207,13 @@ enum FileKind {
     case manifest
     /// A package's schema.haus.
     case packageSchema
-    /// A package's package.json.
-    case packageJSON
     /// A schema file outside packages, read at its real path.
     case schema
 
     var limit: Int { self == .manifest ? HausManifest.maxSize : SchemaFileLimits.maxFile }
 
     /// Whether its name is one the build looks up itself (`package.haus`,
-    /// `schema.haus`, `package.json`), which must be spelled as its
-    /// directory lists it (spec §13.3, "Spelling").
+    /// `schema.haus`), which must be spelled as its directory lists it (spec §13.3, "Spelling").
     var isFixedName: Bool { self != .schema }
 }
 
@@ -299,19 +296,6 @@ private func readBytes(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: 
     #endif
 }
 
-/// A package.json as far as resolution reads it: beside a package's
-/// manifest, only for its version.
-struct PackageJSON {
-    /// Its `version`, if it is a string.
-    let version: String?
-
-    init(_ bytes: [UInt8]) {
-        let valid = bytes.withUnsafeBufferPointer(firstInvalidUTF8) == nil
-        let doc = valid ? try? JSONSerialization.jsonObject(with: Data(bytes), options: [.fragmentsAllowed]) : nil
-        version = (doc as? [String: Any])?["version"] as? String
-    }
-}
-
 /// The files one schema reads, each once (spec §13.3), and the build's root:
 /// a file needed in two roles is read once, and every use sees the same
 /// bytes; each kind of file has its own size limit. A directory is listed
@@ -331,7 +315,6 @@ final class SchemaFiles {
     /// relative imports stay inside it, and messages show paths from it.
     let root: String
     private var opened: [CodePointKey: Opened] = [:]
-    private var json: [CodePointKey: PackageJSON] = [:]
     private var listings: [DirectoryID: Listing] = [:]
     /// The schema files outside packages opened, the entry file included.
     private var schemaFiles = 0
@@ -440,24 +423,6 @@ final class SchemaFiles {
         guard schemaFiles < SchemaFileLimits.maxFiles else { throw tooManyFiles() }
         try keep(key, .schema) { readFile(in: dir, FilePath.base(path), seen: seen, limit: $0) }
         schemaFiles += 1
-    }
-
-    /// The package.json beside a package's manifest at `path`; nil if there
-    /// is none. One that can't be read throws.
-    func packageJSON(_ path: String) throws(HausError) -> PackageJSON? {
-        switch try read(path, .packageJSON) {
-        case .missing: return nil
-        case .notRegular:
-            throw HausError(.packagePath, "\(show(path)) is a symbolic link or not a regular file; it is not read")
-        case .tooLarge(let size): throw tooLargeError(path, size)
-        case .failed(let why): throw notFound("\(show(path)): \(why)")
-        case .bytes(let bytes):
-            let key = CodePointKey(string: path)
-            if let known = json[key] { return known }
-            let doc = PackageJSON(bytes)
-            json[key] = doc
-            return doc
-        }
     }
 
     /// Reads and checks the manifest of the package in `dir` (a real path).

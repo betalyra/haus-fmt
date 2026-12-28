@@ -270,7 +270,7 @@ extension HausError {
         ///
         /// Reported at (informative): The example.
         case ruleExample = "rule-example"
-        /// `unknown-module`: An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that breaks npm's rules (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf).
+        /// `unknown-module`: An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that isn't valid (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf).
         ///
         /// Reported at (informative): The import, at its `import`.
         case unknownModule = "unknown-module"
@@ -306,42 +306,14 @@ extension HausError {
         ///
         /// Reported at (informative): No place: the message names the package and where each copy was given.
         case duplicatePackage = "duplicate-package"
-        /// `undeclared-package`: A schema package imports a package its wrapper doesn't declare: the `schema.haus` imports a package that the `package.json`, `Cargo.toml` or `pyproject.toml` it is published with doesn't list as a dependency, so a project installing it wouldn't get that package. Reported by package checks such as `haus package check`. A build never reports it: every package a schema imports is one given to the build (packages.md), and an import of a package that wasn't given is `import-not-found`.
-        ///
-        /// Reported at (informative): No place in text: the message names the package and the wrapper.
-        case undeclaredPackage = "undeclared-package"
-        /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`, or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
+        /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
         ///
         /// Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
         case packageManifest = "package-manifest"
-        /// `package-version`: A package's `package.haus` has another version than the package manager gives the package (the `version` of its `package.json`, its Cargo version). A check implementations SHOULD make (packages.md §4), also for a package given explicitly by its directory that has a `package.json` next to its manifest. A subdirectory of a folder of packages with such a version is skipped instead, like one with a broken manifest, and named when an import isn't found; a `package.json` beside a package given by its directory that can't be read is ignored, by every implementation.
-        ///
-        /// Reported at (informative): The import that reaches the package; the message names both versions.
-        case packageVersion = "package-version"
-        /// `package-path`: A schema package refers to a file it may not: its `schema.haus` imports a file (`import ./x`) instead of a package; its `package.haus` or `schema.haus` is a symbolic link or not a regular file; or a file outside any package imports a file in a package's directory (`import ./node_modules/x/y`). The file is not read.
+        /// `package-path`: A schema package refers to a file it may not: its `schema.haus` imports a file (`import ./x`) instead of a package; its `package.haus` or `schema.haus` is a symbolic link or not a regular file; or a file outside any package imports a file in a package's directory (`import ./vendor/orders/schema`). The file is not read.
         ///
         /// Reported at (informative): The import that reaches the file; the message names the file.
         case packagePath = "package-path"
-        /// `package-name`: A package manager's name for a schema package differs from its manifest's: the `name` of the `package.json` it is published with isn't the `name` of its `package.haus`. Imports name a package by its manifest's name, so a package published under another name would be given to builds under a name its imports don't use (§13.3). Reported by package checks such as `haus package check`.
-        ///
-        /// Reported at (informative): No place in text: the message names the package and its files.
-        case packageName = "package-name"
-        /// `package-crate`: A schema package's crate can't be named by the code generated for crates that use its types: its `links` is missing or isn't its library's name (`[lib] name`), or a crate depends on a schema package's crate under another name (`package = …`). Generated code names a schema package's crate by its `links`, which is its library's name. Reported by package checks such as `haus package check`.
-        ///
-        /// Reported at (informative): No place in text: the message names the crate.
-        case packageCrate = "package-crate"
-        /// `package-install-script`: A schema package runs code when it is installed: an npm `preinstall`, `install` or `postinstall` script, or a `binding.gyp`, for which npm runs node-gyp. A schema package is data and MUST NOT need code to install (§13.3).
-        ///
-        /// Reported at (informative): No place in text: the message names the package and the script.
-        case packageInstallScript = "package-install-script"
-        /// `package-files`: A package manager's configuration doesn't ship a file of the schema package: `package.haus` or `schema.haus`. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything.
-        ///
-        /// Reported at (informative): No place in text: the message names the package and the file.
-        case packageFiles = "package-files"
-        /// `package-wrapper`: A package manager's file of a schema package can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `[package]`. Reported by package checks such as `haus package check`.
-        ///
-        /// Reported at (informative): No place in text: the message names the file.
-        case packageWrapper = "package-wrapper"
         /// `codec-unreachable`: A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4).
         ///
         /// Reported at (informative): The place of the codec's type in the schema, or in the value (§15).
@@ -406,7 +378,7 @@ extension HausError {
         ///
         /// Reported at: The place of the value that contains itself, or `$`.
         case cyclicValue = "cyclic-value"
-        /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose length differs from the one recorded when it was built (§7.2). A value used as it was built never has this error. A binding whose values are plain data, which records no length (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `text-too-long` there (§11, "Plain-data values").
+        /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose length differs from the one recorded when it was built (§7.2). A value used as it was built never has this error. A binding whose values are plain data, which records no length (such as in Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `text-too-long` there (§11, "Plain-data values").
         ///
         /// Reported at: `$`: the value given to the writer, the canonical form or the hash; `$[i]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$[0]`). From `equals` or `compare`: `$`, and the message says which operand.
         case valueChanged = "value-changed"
@@ -509,7 +481,7 @@ extension HausError.Code {
         case .nestingTooDeep, .numberTooLong, .exponentTooLarge, .textTooLong, .unsupportedDepth: .limits
         case .notOneValue, .streamTruncated: .streams
         case .schemaSyntax, .unknownType, .wrongArity, .duplicateType, .redefinePrelude, .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag, .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream, .unguardedRecursion, .growingRecursion, .typeTooDeep, .schemaTooLarge, .attributeArguments, .attributeTwice, .attributeSpace, .attributeOnSpread, .ruleInvalid, .ruleTooLarge, .ruleExample: .schemaFiles
-        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest, .packageVersion, .packagePath, .packageName, .packageCrate, .packageInstallScript, .packageFiles, .packageWrapper, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
+        case .unknownModule, .unknownImport, .duplicateImport, .importUnavailable, .importNotFound, .importOutsideRoot, .importVersion, .importCycle, .duplicatePackage, .packageManifest, .packagePath, .codecUnreachable, .fileTooLarge, .tooManyFiles: .imports
         case .typeMismatch, .notAnInteger, .outOfRange, .missingField, .unknownField, .unknownTag, .wrongPayload, .invalidTime, .invalidSecret, .ruleRejected, .codecRejected, .cannotEncode, .cyclicValue, .valueChanged, .stepBudget: .decoding
         case .jsonSyntax, .unpairedSurrogate, .hausJsonForm, .hausJsonVersion, .hausJsonNumber, .hausJsonBytes, .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm: .json
         case .unknownAttribute, .deprecated, .spreadDropsRule, .uninhabitedType, .unlistedField, .unlistedTag, .unusedCodec: .hints
@@ -593,16 +565,9 @@ extension HausError.Code {
         case .importOutsideRoot: "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package."
         case .importVersion: "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range."
         case .importCycle: "Move the shared types to a file both import."
-        case .duplicatePackage: "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`."
-        case .undeclaredPackage: "Declare the package as a dependency in the wrapper."
+        case .duplicatePackage: "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in."
         case .packageManifest: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version."
-        case .packageVersion: "Release both with the same version: change them together."
         case .packagePath: "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."
-        case .packageName: "Publish the package under its manifest's name: make the `name` of `package.json` the same."
-        case .packageCrate: "Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names."
-        case .packageInstallScript: "Remove the script: a schema package is its manifest and its schema (its rules are in the schema), and needs nothing run."
-        case .packageFiles: "List `package.haus` and `schema.haus` in what the package manager ships."
-        case .packageWrapper: "Fix the file so that its package manager can read it."
         case .codecUnreachable: "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs."
         case .fileTooLarge: "Split the schema into several files, or raise the limit if you trust the file."
         case .tooManyFiles: "Import fewer or smaller files, or raise the limit if you trust them."

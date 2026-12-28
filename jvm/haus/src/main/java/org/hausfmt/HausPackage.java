@@ -115,8 +115,7 @@ public final class HausPackage {
   /**
    * Reads the package in {@code dir} (spec/packages.md §2): its {@code package.haus} and {@code
    * schema.haus}, regular files and not symbolic links ({@code dir} may be one), within their
-   * limits and spelled exactly; the version of a {@code package.json} beside the manifest, which
-   * must be the manifest's ({@code package-version}). A directory without a manifest is {@code
+   * limits and spelled exactly. No other file there is read. A directory without a manifest is {@code
    * import-not-found}. An error in its schema file is reported when a schema imports it.
    *
    * @throws HausException if the package can't be read
@@ -141,15 +140,13 @@ public final class HausPackage {
   private static HausPackage read(String resolved, String display, boolean inFolder, SchemaFiles files) {
     long before = files.texts();
     SchemaFiles.PackageFiles read = files.readPackage(resolved, display);
-    checkVersion(read.pkg(), files.lenientVersion(resolved), display);
     return of(read.pkg(), read.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, inFolder,
         files.texts() - before);
   }
 
   /**
-   * Reads the package whose files are the classpath resources {@code prefix/package.haus}, {@code
-   * prefix/schema.haus} and, if there, {@code prefix/package.json} of {@code loader}
-   * (spec/packages.md §2, a file tree given by code), such as a schema package
+   * Reads the package whose files are the classpath resources {@code prefix/package.haus} and {@code
+   * prefix/schema.haus} of {@code loader} (spec/packages.md §2, a file tree given by code), such as a schema package
    * published inside a library's jar, under the requirements of a directory. A resource that is a
    * file on disk (a class loader over a directory) is read as that directory; a jar holds no links.
    *
@@ -191,16 +188,14 @@ public final class HausPackage {
     }
     SchemaFiles files = new SchemaFiles();
     SchemaFiles.PackageFiles read = files.readPackage(res);
-    checkVersion(read.pkg(), files.lenientVersion(res), res.label());
     return of(read.pkg(), read.schema(), read.pkg().dir + SchemaFiles.SCHEMA_FILE, res.label(), false, files.texts());
   }
 
   /**
    * Reads the packages in {@code folder} (spec/packages.md §2): its subdirectories (or links to
    * directories) that have a {@code package.haus} spelled so, not deeper, each as {@link #read}
-   * reads one. A subdirectory whose manifest can't be read, or whose {@code package.json} gives
-   * another version, is in the list as a value whose {@link #skipped()} says why: a compile uses
-   * no package from it, and names it when an import isn't found, by the last name of the folder's
+   * reads one. A subdirectory whose manifest can't be read or is invalid is in the list
+   * as a value whose {@link #skipped()} says why: a compile uses no package from it, and names it when an import isn't found, by the last name of the folder's
    * real path and its own ({@code schemas/broken}). A package found in a folder doesn't replace
    * one given by its directory.
    *
@@ -266,21 +261,6 @@ public final class HausPackage {
 
   private static HausPackage skippedDir(String named, HausException why) {
     return new HausPackage(null, null, null, named, true, why, List.of(), false, 0);
-  }
-
-  /**
-   * The version check of a package read from files: a package.json beside its manifest, read
-   * leniently, that gives another version is {@code package-version} (spec/packages.md §4).
-   */
-  private static void checkVersion(SchemaFiles.FoundPackage pkg, SchemaFiles.Version version, String shown) {
-    Manifest m = pkg.manifest;
-    if (version.present() && !version.text().equals(m.version())) {
-      String given = Manifest.isSemver(version.text())
-          ? "its package manager " + Quoting.forMessage(version.text())
-          : "and the version its package manager gives isn't a semantic version";
-      throw HausException.of(ErrorCode.PACKAGE_VERSION, "the package.haus of " + m.name() + " says version "
-          + Quoting.forMessage(m.version()) + ", " + given + " (" + SchemaFiles.shown(shown) + ")");
-    }
   }
 
   // ── the official packages ──
@@ -373,7 +353,7 @@ public final class HausPackage {
 
   /**
    * Why a subdirectory of a folder that {@link #readFolder} read is no package (its manifest can't
-   * be read, or its package.json gives another version); empty for a package.
+   * be read or is invalid); empty for a package.
    */
   public Optional<HausException> skipped() {
     return Optional.ofNullable(skipped);

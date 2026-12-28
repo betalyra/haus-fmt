@@ -132,8 +132,7 @@ def _from_read(read: ReadPackage, origin: Origin) -> Package:
 def read_package(source: PackageSource) -> Package:
     """Read a package's directory, or a read-only file tree (an `importlib.resources` `Traversable`), as a
     package value (packages.md §2): its `package.haus` and `schema.haus`, checked as spec §13.3 says (and
-    without the field `rules` of packages.md 0.2, §4), and the version of a `package.json` beside them
-    (`package-version`).
+    without the field `rules` of packages.md 0.2, §4).
 
     Raises `HausSchemaFileError` for a package that can't be used, `OSError` for files that can't be read."""
     try:
@@ -176,7 +175,7 @@ class Sources:
     found: Mapping[str, tuple[Package | Exception, ...]] = field(default_factory=_empty_mapping, repr=False)
     """The packages found in folders given, by name, or the error reading one."""
     skipped: tuple[str, ...] = ()
-    """The subdirectories of folders skipped (no valid manifest, or another version in a `package.json`)."""
+    """The subdirectories of folders skipped (no valid manifest)."""
     unread: tuple[str, ...] = ()
     """The names of the packages given that no import reaches, whose schemas weren't read (`haus.load_schema`)."""
 
@@ -419,8 +418,7 @@ class Resolver:
         if skipped := self.sources.skipped:
             more = f" and {len(skipped) - 10} more" if len(skipped) > 10 else ""
             message += (
-                f"; these package directories were skipped (no valid {MANIFEST},"
-                f" or another version in their package.json): {', '.join(skipped[:10])}{more}"
+                f"; these package directories were skipped (no valid {MANIFEST}): {', '.join(skipped[:10])}{more}"
             )
         return LookupError(message)
 

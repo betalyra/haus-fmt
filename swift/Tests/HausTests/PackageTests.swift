@@ -6,8 +6,7 @@ import Testing
 /// The package suite (test-suite/packages, spec §13.3): each case is a file
 /// tree, written into a temporary directory, a schema file loaded from it
 /// with packages given explicitly, and the result. See test-suite/README.md,
-/// "Package suite". No implementation searches for packages (packages.md
-/// §2): every case is of the `core` ecosystem, and this binding runs them all.
+/// "Package suite". This binding runs every case.
 struct PackageSuiteTests {
     struct Case: CustomTestStringConvertible, Sendable {
         let fields: HausRecord
@@ -43,7 +42,6 @@ struct PackageSuiteTests {
 
     /// Why this binding skips a case, or nil if it runs it.
     static func skipped(_ c: Case) -> String? {
-        if c.string("ecosystem") != "core" { return "ecosystem \(c.string("ecosystem"))" }
         #if os(Windows)
             if c.string("os") == "unix" { return "Unix only" }
         #endif
@@ -51,26 +49,24 @@ struct PackageSuiteTests {
         return nil
     }
 
-    static let core = cases.filter { skipped($0) == nil }
+    static let runnable = cases.filter { skipped($0) == nil }
 
     @Test func everyCase() {
-        // At least the cases there were when this was written: more may be added, and an empty suite fails.
-        #expect(Self.cases.count >= 104)
-        #expect(Self.cases.allSatisfy { $0.string("ecosystem") == "core" })
+        #expect(Self.cases.count == 107)
         let reasons = Dictionary(grouping: Self.cases.compactMap(Self.skipped), by: { $0 }).mapValues(\.count)
-        print("package suite: \(Self.core.count) cases run, skipped: \(reasons)")
+        print("package suite: \(Self.runnable.count) cases run, skipped: \(reasons)")
     }
 
-    @Test(arguments: core)
+    @Test(arguments: runnable)
     func run(_ c: Case) throws {
         try Self.check(c, tree: false)
     }
 
-    /// The core cases with packages given, as a file tree given in code (a
+    /// The cases with packages given, as a file tree given in code (a
     /// `Bundle` over the temporary directory, spec §13.3), behave as the
     /// same directories on disk. A tree follows no links: cases with links
     /// are left out.
-    static let treeCases = core.filter { c in
+    static let treeCases = runnable.filter { c in
         let (packages, folders) = c.given
         return !(packages.isEmpty && folders.isEmpty) && !c.entries.contains("Link")
     }
@@ -252,18 +248,6 @@ struct TemporaryTree {
         case "Package":
             try file(at(0) + "/package.haus", "{ name: \(jsonString(at(1))), version: \(jsonString(at(2))) }")
             try file(at(0) + "/schema.haus", at(3))
-        case "Npm":
-            guard case .record(let r) = args[1] else { return }
-            let members = r.fields.compactMap { key, value -> String? in
-                switch value {
-                case .string(let s): "\(jsonString(key)):\(jsonString(s))"
-                case .array:
-                    "\(jsonString(key)):{" + strings(value).map { "\(jsonString($0)):\"*\"" }.joined(separator: ",")
-                        + "}"
-                default: nil
-                }
-            }
-            try file(at(0) + "/package.json", "{" + members.joined(separator: ",") + "}")
         case "Link":
             let link = URL(fileURLWithPath: path + "/" + at(0))
             try FileManager.default.createDirectory(
@@ -367,7 +351,6 @@ struct SchemaFileTests {
         try root.file("app/a.schema.haus", "import @acme/x@1 (X)\ntype Root = { x: X }")
         try root.file("vendor/x/package.haus", #"{ name: "@acme/x", version: "1.0.0" }"#)
         try root.file("vendor/x/schema.haus", "type X = { a: Strin }")
-        try root.file("vendor/x/package.json", String(repeating: " ", count: SchemaFileLimits.maxFile + 1))
         let error = thrown(HausError.self) {
             try Self.compile(root.path + "/app/a.schema.haus", [HausPackage.read(root.path + "/vendor/x")])
         }
@@ -377,18 +360,15 @@ struct SchemaFileTests {
             try Self.compile(root.path + "/app/a.schema.haus", [HausPackage.read(root.path + "/vendor/x")])
         }
         #expect(again?.code == .packagePath)
-        try root.file("vendor/x/schema.haus", "type X = Int")
-        try root.file("vendor/x/package.json", #"{ "version": "1.0.1" }"#)
-        let version = thrown(HausError.self) {
-            try Self.compile(root.path + "/app/a.schema.haus", [HausPackage.read(root.path + "/vendor/x")])
-        }
-        #expect(version?.code == .packageVersion)
+        try root.file("vendor/y/package.haus", #"{ name: "@acme/y", version: "1.0.0" }"#)
+        let noSchema = thrown(HausError.self) { try HausPackage.read(root.path + "/vendor/y") }
+        #expect(noSchema?.code == .importNotFound)
         // Read before any build: the path is from the directory it is given in.
-        #expect(version?.message.contains("(x)") == true, "\(version!)")
+        #expect(noSchema?.message.contains("(y)") == true, "\(noSchema!)")
         try root.file("app/b.schema.haus", "import ./missing (M)\ntype B = M")
         let missing = thrown(HausError.self) { try Self.compile(root.path + "/app/b.schema.haus") }
         #expect(missing?.message.contains("file not found: missing.schema.haus") == true, "\(missing!)")
-        for e in [error, again, version, missing] {
+        for e in [error, again, noSchema, missing] {
             #expect(e?.description.contains(realPath(root.path)!) == false, "\(e!)")
             #expect(e?.description.contains(root.path) == false, "\(e!)")
         }
@@ -548,17 +528,15 @@ struct SchemaFileTests {
         let within = try HausPackage.read(folder: root.path + "/s")
         #expect(within.count == n - 1 && within.allSatisfy { $0.skipped == nil })
         try root.file("s/q/package.haus", Self.manifest(n))
-        try root.file("s/q/package.json", #"{ "version": "1.0.0" }"#)
         try root.file("s/q/schema.haus", Self.padded("type T = Int", SchemaFileLimits.maxFile))
         #expect(thrown(HausError.self) { try HausPackage.read(folder: root.path + "/s") }?.code == .tooManyFiles)
         let tree = URL(fileURLWithPath: realPath(root.path)!)
         #expect(thrown(HausError.self) { try HausPackage.read(folder: "s", in: tree) }?.code == .tooManyFiles)
 
         // With small limits: each file of a package counts, and one more byte is too many.
-        let files = [
-            "package.haus": Self.manifest(7), "package.json": #"{ "version": "1.0.0" }"#,
-            "schema.haus": "type T = Int",
-        ]
+        // A file that isn't read counts only as an entry.
+        let files = ["package.haus": Self.manifest(7), "schema.haus": "type T = Int"]
+        try root.file("t/p/package.json", #"{ "version": "2.0.0" }"#)
         for (name, text) in files { try root.file("t/p/\(name)", text) }
         let size = files.values.reduce(0) { $0 + $1.utf8.count }
         let dir = realPath(root.path + "/t")!
@@ -750,7 +728,7 @@ struct SchemaFileTests {
         #expect(m.id == "@haus-fmt/money@1")
         for bad in [
             #"{ name: "@Acme/x", version: "1.0.0" }"#, #"{ name: "@acme/x", version: "1.0" }"#,
-            #"{ name: "@acme/x", version: "01.0.0" }"#, #"[1]"#, #"{ name: "@acme/node_modules", version: "1.0.0" }"#,
+            #"{ name: "@acme/x", version: "01.0.0" }"#, #"[1]"#,
         ] {
             #expect(thrown(HausError.self) { try HausManifest(parsing: bad.utf8) }?.code == .packageManifest)
         }

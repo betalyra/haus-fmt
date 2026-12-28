@@ -132,7 +132,6 @@ pub const haus_build_options = extern struct {
     trees: ?[*]const haus_package_tree = null,
     trees_len: usize = 0,
     root: ?[*:0]const u8 = null,
-    skip_version_check: c_int = 0,
     /// Packages given as values (packages.md §3): a manifest's text and a
     /// schema's text each, from anywhere. Copied.
     values: ?[*]const haus_package_value = null,
@@ -1275,13 +1274,12 @@ fn buildOptions(arena: std.mem.Allocator, o: haus_build_options) OptionError!hau
         .trees = tree_list,
         .values = value_list,
         .root = if (o.root == null) null else try copyOfZ(arena, o.root),
-        .check_versions = o.skip_version_check == 0,
     };
 }
 
 /// Builds the schema of the schema file at `entry` (a path) with what it
 /// imports (spec §13.3): packages given by directory, by folder, or as
-/// trees of files in memory, the build's root, the version check. `options`
+/// trees of files in memory, the build's root. `options`
 /// may be NULL. A mistake is HAUS_SCHEMA_ERROR, with paths relative to the
 /// root in its message.
 pub export fn haus_schema_build(entry: ?[*:0]const u8, options: ?*const haus_build_options, out: ?*?*haus_schema, err: ?*haus_error) c_int {

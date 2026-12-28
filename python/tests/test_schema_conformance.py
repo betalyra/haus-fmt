@@ -179,7 +179,6 @@ INVALID = {
     "import-not-a-version": "expected a major version after '@'",
     "import-package-dot-scope": "unknown module @../x: a package name is @org/name in lowercase",
     "import-package-dot-segment": "unknown module @acme/..: a package name is @org/name in lowercase",
-    "import-package-node-modules": "and no part is node_modules",
     "import-package-three-parts": "unknown module @acme/x/y: a package name is @org/name in lowercase",
     "import-package-uppercase": "a package name is @org/name in lowercase",
     "import-path-at": "expected '(', found 'b'",

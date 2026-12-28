@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -171,6 +172,17 @@ func moneyTree() fstest.MapFS {
 	}
 }
 
+// openedFS keeps the names a tree is asked to open.
+type openedFS struct {
+	fs.FS
+	names []string
+}
+
+func (f *openedFS) Open(name string) (fs.File, error) {
+	f.names = append(f.names, name)
+	return f.FS.Open(name)
+}
+
 func loadWith(t *testing.T, packages ...schema.Package) (*schema.Schema, error) {
 	t.Helper()
 	return schema.Parse([]byte("import @acme/money@1 (Money)\ntype Root = { total: Money }"), schema.WithPackage(packages...))
@@ -223,11 +235,16 @@ func TestPackageFS(t *testing.T) {
 		_, err := schema.ReadPackageFS(tree, "money")
 		wantCode(t, err, haus.CodeImportNotFound)
 	})
-	t.Run("version", func(t *testing.T) {
+	t.Run("other-files-not-read", func(t *testing.T) {
 		tree := moneyTree()
 		tree["money/package.json"] = &fstest.MapFile{Data: []byte(`{ "version": "1.3.0" }`)}
-		_, err := schema.ReadPackageFS(tree, "money")
-		wantCode(t, err, haus.CodePackageVersion)
+		opened := &openedFS{FS: tree}
+		if _, err := schema.ReadPackageFS(opened, "money"); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(opened.names, "money/package.json") {
+			t.Errorf("opened %v", opened.names)
+		}
 	})
 	t.Run("imports-a-file", func(t *testing.T) {
 		tree := moneyTree()

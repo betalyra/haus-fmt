@@ -34,16 +34,15 @@ import org.junit.jupiter.api.io.TempDir;
  * tree, written into a temporary directory, a schema file loaded from it with the packages given
  * explicitly, and the result.
  *
- * <p>No implementation searches for packages (spec/packages.md §2), so every case is of the
- * {@code "core"} ecosystem and gives its packages explicitly. Cases with {@code os: "unix"} are skipped on Windows, and those with a {@code Mode} entry when the tests run
- * as root, which permissions don't stop; both are counted. The core cases whose packages are given
+ * <p>Cases with {@code os: "unix"} are skipped on Windows, and those with a {@code Mode} entry when the tests run
+ * as root, which permissions don't stop; both are counted. The cases whose packages are given
  * by their directories run a second time with each package given as classpath resources, through
  * a class loader over the temporary directory (spec §13.3, a file tree given by code); those with
  * folders of packages can't (a class loader lists no directories).
  */
 class PackageSuiteTest {
   /** The fewest cases the suite has: new ones may come, and a suite that isn't found or read whole fails. */
-  private static final int CASES = 104;
+  private static final int CASES = 107;
   /** The fewest cases of packages/rules.haus. */
   private static final int RULES_CASES = 20;
   /** How long a case may take: a resolver that opens a FIFO blocking would hang. */
@@ -70,7 +69,6 @@ class PackageSuiteTest {
   private List<DynamicTest> suite(String file, int least) {
     List<Value.Variant> cases = Suite.cases(Suite.suite("packages", file));
     List<DynamicTest> tests = new ArrayList<>();
-    int core = 0;
     int otherOs = 0;
     int asRoot = 0;
     int asResources = 0;
@@ -79,11 +77,8 @@ class PackageSuiteTest {
       Value.Variant c = cases.get(i);
       assertEquals("Case", c.tag(), "every entry is Case { … }");
       Value.Record r = c.payload();
-      String ecosystem = text(r.get("ecosystem"));
       String mode = ((Value.Variant) r.get("mode")).tag();
-      assertEquals("core", ecosystem, "unknown ecosystem");
       assertEquals("Explicit", mode, "every case gives its packages explicitly");
-      core++;
       if (r.get("os") != null && WINDOWS) {
         assertEquals("unix", text(r.get("os")));
         otherOs++;
@@ -109,7 +104,7 @@ class PackageSuiteTest {
     // A test of its own, so that a suite with fewer cases still runs every case.
     tests.add(0, dynamicTest(file + " has at least " + least + " cases",
         () -> assertTrue(cases.size() >= least, cases.size() + " cases in the suite")));
-    System.out.println("package suite, " + file + ": " + core + " core cases (" + otherOs + " skipped on this OS, " + asRoot
+    System.out.println("package suite, " + file + ": " + cases.size() + " cases (" + otherOs + " skipped on this OS, " + asRoot
         + " skipped as root, " + asResources + " run again as classpath resources, " + withFolders
         + " with folders not)");
     return tests;
@@ -237,9 +232,6 @@ class PackageSuiteTest {
         write(dir.resolve("schema.haus"), arg(entry, 3));
         break;
       }
-      case "Npm":
-        write(root.resolve(arg(entry, 0)).resolve("package.json"), packageJson((Value.Record) entry.get(1)));
-        break;
       case "Link": {
         // The target relative to the link's directory, as ln -s makes it.
         Path link = root.resolve(arg(entry, 0));
@@ -316,47 +308,6 @@ class PackageSuiteTest {
         return FileVisitResult.CONTINUE;
       }
     });
-  }
-
-  /** The package.json of an Npm entry: name and version, and each dependency list as an object to "*". */
-  private static String packageJson(Value.Record fields) {
-    StringBuilder b = new StringBuilder("{");
-    for (String key : List.of("name", "version")) {
-      if (fields.containsKey(key)) {
-        member(b, key).append(jsonString(text(fields.get(key))));
-      }
-    }
-    for (String key : List.of("dependencies", "peerDependencies", "devDependencies", "optionalDependencies")) {
-      if (fields.containsKey(key)) {
-        member(b, key).append('{');
-        List<String> names = strings(fields.get(key));
-        for (int i = 0; i < names.size(); i++) {
-          b.append(i > 0 ? "," : "").append(jsonString(names.get(i))).append(":\"*\"");
-        }
-        b.append('}');
-      }
-    }
-    return b.append('}').toString();
-  }
-
-  private static StringBuilder member(StringBuilder b, String key) {
-    return b.append(b.length() > 1 ? "," : "").append(jsonString(key)).append(':');
-  }
-
-  /** A JSON string: the suite's strings need only quotes, backslashes and controls escaped. */
-  private static String jsonString(String s) {
-    StringBuilder b = new StringBuilder("\"");
-    for (int i = 0; i < s.length(); i++) {
-      char ch = s.charAt(i);
-      if (ch == '"' || ch == '\\') {
-        b.append('\\').append(ch);
-      } else if (ch < 0x20) {
-        b.append(String.format("\\u%04x", (int) ch));
-      } else {
-        b.append(ch);
-      }
-    }
-    return b.append('"').toString();
   }
 
   private static void write(Path path, String text) {
