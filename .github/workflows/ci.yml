@@ -1178,6 +1178,10 @@ jobs:
           - { mode: broken-3, run: "node fuzz/src/broken-table.ts --modes parser,canonical,schema,next-streams", pr: 0, nightly: 0 }
           - { mode: broken-4, run: "node fuzz/src/broken-table.ts --modes rule-list,rule-diff,rules,limits,imports,build", pr: 0, nightly: 0 }
           - { mode: broken-5, run: "node fuzz/src/broken-table.ts --modes schema-check,all-errors,next-canonical,next-streams-lean", pr: 0, nightly: 0 }
+          - { mode: broken-6, run: "node fuzz/src/broken-table.ts --modes next-schema,next-json,next-all-errors", pr: 0, nightly: 0 }
+          - { mode: broken-7, run: "node fuzz/src/broken-table.ts --modes next-schema-lean,next-json-lean,next-all-errors-lean", pr: 0, nightly: 0 }
+          - { mode: broken-8, run: "node fuzz/src/broken-table.ts --modes next-schema-files,next-schema-lists,next-schema-files-lean,next-rules,next-rule-files,next-rule-files-lean", pr: 0, nightly: 0 }
+          - { mode: broken-9, run: "node fuzz/src/broken-table.ts --modes next-rule-lists,next-hostile,next-limits,next-limits-lean", pr: 0, nightly: 0 }
           - { mode: parser, run: "node fuzz/src/main.ts", pr: 100000, nightly: 1000000 }
           - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
@@ -1188,6 +1192,23 @@ jobs:
           - { mode: next-streams, run: "node fuzz/next/src/main.ts streams", pr: 100000, nightly: 1000000, only-reports: true }
           - { mode: next-canonical, run: "node fuzz/next/src/main.ts canonical", pr: 100000, nightly: 1000000, only-reports: true }
           - { mode: next-format, run: "node fuzz/next/src/main.ts format", pr: 5000, nightly: 50000, only-reports: true }
+          # Values with a schema, JSON, and every error. A pull request leaves the longest list of JSON texts out in part
+          # (--quick), and the run says so; at night it is complete.
+          - { mode: next-schema, run: "node fuzz/next/src/main.ts schema", pr: 20000, nightly: 500000, only-reports: true }
+          - { mode: next-json, run: "node fuzz/next/src/main.ts json ${{ !(github.event_name == 'schedule' || inputs.nightly) && '--quick' || '' }}", pr: 4000, nightly: 50000, only-reports: true }
+          - { mode: next-all-errors, run: "node fuzz/next/src/main.ts all-errors", pr: 2000, nightly: 50000, only-reports: true }
+          - { mode: next-schema-files, run: "node fuzz/next/src/main.ts schema-files", pr: 20000, nightly: 500000, only-reports: true }
+          # Complete lists from spec/grammar.ebnf, which must reach their part of the coverage table; the count is how many
+          # entries of the longer lists come after them, others for each seed.
+          - { mode: next-schema-lists, run: "node fuzz/next/src/main.ts schema-lists", pr: 20000, nightly: 500000, only-reports: true }
+          - { mode: next-rule-lists, run: "node fuzz/next/src/main.ts rule-lists", pr: 2000, nightly: 200000, only-reports: true }
+          # The count is for all five schemas together.
+          - { mode: next-rules, run: "node fuzz/next/src/main.ts rules", pr: 150000, nightly: 3500000, only-reports: true }
+          - { mode: next-rule-files, run: "node fuzz/next/src/main.ts rule-files", pr: 2000, nightly: 30000, only-reports: true }
+          # Four files of each of 25 categories in a hundred.
+          - { mode: next-hostile, run: "node fuzz/next/src/main.ts hostile", pr: 200, nightly: 5000, only-reports: true }
+          - { mode: next-limits, run: "node fuzz/next/src/main.ts limits", pr: 20000, nightly: 800000, only-reports: true }
+          - { mode: next-big-limits, run: "node fuzz/next/src/main.ts big-limits", pr: 14, nightly: 14, only-reports: true }
           # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
           # (TypeScript's always), compared with Lean's model line by line; the count is per schema.
           - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 30000, nightly: 700000 }

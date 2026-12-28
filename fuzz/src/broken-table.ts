@@ -26,6 +26,9 @@ interface Mode {
 const main = (flag: string, runners: string): Mode => ({ args: ["main.ts", ...(flag ? [`--${flag}`] : []), "--runners", runners], victim: "go-runner", name: "go" })
 const next = (mode: string, ...flags: readonly string[]): Mode => ({ args: ["../next/src/main.ts", mode, ...flags, "--runners", "go"], victim: "go-runner", name: "go" })
 const brokenLean = (mode: Mode): Mode => ({ ...mode, victim: "haus-ref", name: "lean" })
+/** The modes of rules have runners of their own. */
+const rules = (mode: string, ...flags: readonly string[]): Mode => ({ ...next(mode, ...flags), victim: "go-rule-runner" })
+const brokenRulesLean = (mode: Mode): Mode => ({ ...mode, victim: "haus-rulelang", name: "lean" })
 const MODES: Readonly<Record<string, Mode>> = {
   // Without its list of short texts: a runner that crashes on some of them is run again for each.
   parser: { args: ["main.ts", "--no-list", "--runners", "lean,go"], victim: "go-runner", name: "go" },
@@ -46,9 +49,31 @@ const MODES: Readonly<Record<string, Mode>> = {
   "next-canonical": next("canonical"),
   "next-format": { ...next("format"), count: 100 },
   "next-format-lean": { ...brokenLean(next("format")), count: 100 },
+  "next-schema-files": next("schema-files"),
+  "next-schema-files-lean": brokenLean(next("schema-files")),
+  "next-schema-lists": next("schema-lists"),
+  "next-schema-lists-lean": brokenLean(next("schema-lists")),
+  "next-rules": rules("rules", "--batch", "60"),
+  "next-rules-lean": brokenRulesLean(rules("rules", "--batch", "60")),
+  "next-rule-files": { ...rules("rule-files"), count: 60 },
+  "next-rule-files-lean": { ...brokenRulesLean(rules("rule-files")), count: 60 },
+  // Small batches: a spoilt runner has 5 s for each.
+  "next-rule-lists": { ...rules("rule-lists", "--batch", "100"), count: 60 },
+  "next-rule-lists-lean": { ...brokenRulesLean(rules("rule-lists", "--batch", "100")), count: 60 },
+  "next-hostile": { ...rules("hostile", "--batch", "1"), count: 25 },
+  "next-hostile-lean": { ...brokenRulesLean(rules("hostile", "--batch", "1")), count: 25 },
+  "next-limits": next("limits", "--no-list"),
+  "next-limits-lean": brokenLean(next("limits", "--no-list")),
   "next-parser-lean": brokenLean(next("parser", "--no-list")),
   "next-streams-lean": brokenLean(next("streams", "--no-list")),
   "next-canonical-lean": brokenLean(next("canonical")),
+  // Without their complete lists, as above; the old modes of the same names say what is caught without them.
+  "next-schema": next("schema", "--no-list"),
+  "next-json": next("json", "--no-list"),
+  "next-all-errors": next("all-errors", "--no-list"),
+  "next-schema-lean": brokenLean(next("schema", "--no-list")),
+  "next-json-lean": brokenLean(next("json", "--no-list")),
+  "next-all-errors-lean": brokenLean(next("all-errors", "--no-list")),
   rules: { args: ["rules.ts", "--runners", "lean,go"], victim: "go-rule-runner", name: "go" },
   "rule-diff": { args: ["rule-diff.ts", "--runners", "go", "--no-ref", "--no-list", "--hostile-share", "0"], victim: "go-rule-runner", name: "go", count: 60 },
   // The complete lists by themselves: no random files.
@@ -59,7 +84,9 @@ const MODES: Readonly<Record<string, Mode>> = {
 /** Faults a mode misses today, and why: `MODE FAULT`. */
 const OPEN: ReadonlySet<string> = new Set([
   // The place of an error in a schema file is informative (spec §8).
-  "schema-check wrong-place",
+  "schema-check wrong-place", "next-schema-files wrong-place", "next-schema-lists wrong-place",
+  // It isn't asked for values: Lean's decoder prints one after `ok`, which the mode doesn't use.
+  "next-all-errors-lean wrong-value",
 ])
 
 const { values: args } = parseArgs({
