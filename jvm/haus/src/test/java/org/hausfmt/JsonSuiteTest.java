@@ -146,7 +146,9 @@ class JsonSuiteTest {
     assertEquals(Suite.str(c, "code"), e.code().code(), e.getMessage());
     Value path = c.payload().get("path");
     if (path != null) {
-      assertEquals(((Value.Text) path).value(), e.path(), e.getMessage());
+      // An error in the text has a line and column, and no path: it is at `$` (spec §8).
+      String place = e.path() == null && e.line() > 0 ? "$" : e.path();
+      assertEquals(((Value.Text) path).value(), place, e.getMessage());
     }
     assertEquals(List.of(), Suite.shown(c, e), e.getMessage());
   }

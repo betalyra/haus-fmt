@@ -32,6 +32,11 @@ subprojects {
             useJUnitPlatform()
             // The repository: the conformance suite and the shared example files.
             systemProperty("haus.root", rootDir.parentFile.absolutePath)
+            // Gradle must know them, or it gives an old result again after a case has changed.
+            inputs.files(rootProject.fileTree(rootDir.parentFile) {
+                include("test-suite/**", "spec/*.haus", "spec/std/**", "examples/**/*.haus", "extensions/*/*.haus")
+                exclude("**/node_modules/**", "**/target/**", "**/build/**")
+            }).withPropertyName("sharedFiles").withPathSensitivity(PathSensitivity.RELATIVE)
             testLogging {
                 events("failed")
                 exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
