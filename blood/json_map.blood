@@ -1413,9 +1413,14 @@ priv fn from_schema_json_rec(
     let r_secret = secret_inside || schema.types[rtid].secret_inside
     match schema.types[rtid].shape {
         .Secret(inner) => {
+            let at = path.len()
             match try from_schema_json_rec(schema, inner, j, lim, depth, mut path, mut trail) {
                 .Ok(v) => move v
-                .Err(_) => fail err_at_path("invalid-secret", path.view_of(), "expected a Secret value (not shown)")
+                .Err(_) => {
+                    // The steps inside the secret may be keys of its value.
+                    path.truncate(at)
+                    fail err_at_path("invalid-secret", path.view_of(), "expected a Secret value (not shown)")
+                }
             }
         }
         .Builtin(bk) => {
