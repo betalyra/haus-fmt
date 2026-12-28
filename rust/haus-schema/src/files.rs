@@ -4,9 +4,9 @@
 //! while data is parsed, and never over the network (§9.2).
 //!
 //! Every file a build reads (the entry file, the files of relative imports,
-//! a package's `package.haus`, `schema.haus` and `package.json`) is a regular
-//! file, opened by its real path or in a real directory without following a
-//! link at its last name (`O_NOFOLLOW`), without blocking (`O_NONBLOCK`, so
+//! a package's `package.haus` and `schema.haus`) is a regular file, opened by
+//! its real path or in a real directory without following a link at its last
+//! name (`O_NOFOLLOW`), without blocking (`O_NONBLOCK`, so
 //! that a FIFO can't block the open) and without becoming a controlling
 //! terminal (`O_NOCTTY`). Its type, size, device and inode are checked on
 //! the opened file against what `lstat` saw, and it is read from that file,
@@ -19,10 +19,9 @@
 //! them, so a regular file replaced by another with all three the same,
 //! between that check and the open, is not told apart.
 //!
-//! The names a build looks up itself (`package.haus`, `schema.haus`,
-//! `package.json`) and every name of a relative import's path match only an
-//! entry their directory lists with that spelling, also on file systems that
-//! ignore case; a directory that can't be listed lists nothing (spec §13.3,
+//! The names a build looks up itself (`package.haus`, `schema.haus`) and
+//! every name of a relative import's path match only an entry their directory
+//! lists with that spelling, also on file systems that ignore case; a directory that can't be listed lists nothing (spec §13.3,
 //! "Spelling").
 //!
 //! Only the entry file and the `root` option are resolved to real paths
@@ -40,11 +39,10 @@
 //! still be followed there (the file opened is still a regular file).
 
 use crate::locator::{Locator, duplicate};
-use crate::packages::{MANIFEST, MAX_MANIFEST, Manifest, OFFICIAL, SCHEMA, has_manifest, is_semver};
+use crate::packages::{MANIFEST, MAX_MANIFEST, Manifest, OFFICIAL, SCHEMA, has_manifest};
 use crate::sources::PackageText;
 use crate::{Error, Result, quote, quote_module, shown};
 use haus::ErrorCode;
-use haus::json::Json;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata, OpenOptions};
@@ -54,10 +52,10 @@ use std::rc::Rc;
 
 /// A schema file's extension, always added to relative imports.
 pub(crate) const EXTENSION: &str = ".schema.haus";
-/// The largest schema file and `package.json`, in bytes (1 MiB).
+/// The largest schema file, in bytes (1 MiB).
 pub const MAX_FILE: u64 = 1024 * 1024;
 /// The most bytes the texts of one build have together (16 MiB): its schema
-/// files, manifests and `package.json` files, read or given as values.
+/// files and manifests, read or given as values.
 pub const MAX_TEXTS: u64 = 16 * 1024 * 1024;
 /// The most entries of the directories that one build lists, together.
 pub const MAX_ENTRIES: usize = 1024 * 1024;
@@ -72,8 +70,6 @@ pub(crate) enum Kind {
     Manifest,
     /// A package's `schema.haus`: at most 1 MiB, its name spelled exactly.
     PackageSchema,
-    /// A package's `package.json`: at most 1 MiB, its name spelled exactly.
-    PackageJson,
     /// A schema file outside packages, read at its real path: at most 1 MiB.
     Schema,
 }
@@ -315,8 +311,7 @@ fn within(opened: Opened, kind: Kind) -> Opened {
 /// use of a file sees the same bytes. Each use still gets its own checks: a
 /// package's files are spelled exactly, and each kind of file has its own
 /// size limit. [`Schema::load`](crate::Schema::load) makes one for each
-/// schema, with the build's root, which messages show paths relative to; a
-/// [`Locator`] reads `package.json` files through it.
+/// schema, with the build's root, which messages show paths relative to.
 ///
 /// What an import names is looked up once too, and each directory is listed
 /// once: a schema may import from one file thousands of times, next to
@@ -335,8 +330,6 @@ pub struct FileCache {
     given: HashSet<PathBuf>,
     /// By real path; a file that isn't there by the path it was looked for at.
     opened: HashMap<PathBuf, Opened>,
-    /// The `package.json` files parsed, by real path: `null` if not valid JSON.
-    json: HashMap<PathBuf, Rc<Json>>,
     /// The names of the directories listed.
     listings: HashMap<DirId, Rc<Names>>,
     /// What imports name, by where they are looked up from and the module as written.
@@ -484,11 +477,6 @@ impl FileCache {
     }
 
     pub(crate) fn open(&mut self, path: &Path, kind: Kind) -> Opened {
-        self.opened_at(path, kind).1
-    }
-
-    /// The file at `path`, read as `kind` says, and the path it is cached by.
-    fn opened_at(&mut self, path: &Path, kind: Kind) -> (PathBuf, Opened) {
         let mut over = None;
         let lists = |dir: &Path, name: &OsStr| {
             self.lists(dir, name).unwrap_or_else(|together| {
@@ -497,50 +485,27 @@ impl FileCache {
             })
         };
         if unlisted(path, kind, lists) {
-            return (path.to_owned(), over.map_or(Opened::Missing, Opened::TooMany));
+            return over.map_or(Opened::Missing, Opened::TooMany);
         }
         let key = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         if self.full && kind.is_schema() && !self.opened.contains_key(&key) {
-            return (key, Opened::TooMany(Together::Files));
+            return Opened::TooMany(Together::Files);
         }
         // Never through a link at its last name (checked again on the opened file).
         match fs::symlink_metadata(path) {
-            Ok(m) if !m.is_file() => return (path.to_owned(), Opened::NotRegular),
-            Err(e) if e.kind() == ErrorKind::NotFound => return (path.to_owned(), Opened::Missing),
+            Ok(m) if !m.is_file() => return Opened::NotRegular,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Opened::Missing,
             _ => {}
         }
         let opened = match self.opened.get(&key) {
             Some(opened) => opened.clone(),
             None => {
                 let opened = read(path, MAX_READ, self.left.texts);
-                self.keep(key.clone(), &opened);
+                self.keep(key, &opened);
                 opened
             }
         };
-        (key, within(opened, kind))
-    }
-
-    /// A package's `package.json`: None if there is none, JSON `null` if it
-    /// isn't valid JSON (it declares nothing and gives no version).
-    pub(crate) fn package_json(&mut self, path: &Path) -> Result<Option<Rc<Json>>> {
-        let (key, opened) = self.opened_at(path, Kind::PackageJson);
-        match opened {
-            Opened::Missing => Ok(None),
-            Opened::NotRegular => {
-                let reason = format!("{} is a symbolic link or not a regular file; it is not read", self.shown(path));
-                Err(Error::new(ErrorCode::PackagePath, reason))
-            }
-            Opened::TooLarge(size) => Err(too_large(&self.shown(path), size)),
-            Opened::TooMany(together) => Err(together.error()),
-            Opened::Failed(e) => Err(not_found(format!("{}: {e}", self.shown(path)))),
-            Opened::Read(bytes) => {
-                let json = self.json.entry(key).or_insert_with(|| {
-                    let json = std::str::from_utf8(&bytes).ok().and_then(|text| haus::json::parse(text).ok());
-                    Rc::new(json.unwrap_or(Json::Null))
-                });
-                Ok(Some(json.clone()))
-            }
-        }
+        within(opened, kind)
     }
 
     /// The bytes of the manifest and the schema of the package in `dir` (a
@@ -691,11 +656,10 @@ pub(crate) struct Found {
 }
 
 /// The package `name` for the file at `from` (a real path), found by
-/// `packages` (which checks that `from` declares it, `undeclared-package`)
-/// and checked: the manifest (`package-manifest`) and its name
-/// (`import-not-found`), its version (`package-version`), its files
-/// (`package-path`, `file-too-large`), and that a package found in a folder
-/// that the package manager has too is the same (`duplicate-package`).
+/// `packages` and checked: the manifest (`package-manifest`) and its name
+/// (`import-not-found`), its files (`package-path`, `file-too-large`), and
+/// that a package found in a folder that the next locator finds too is the
+/// same (`duplicate-package`).
 pub(crate) fn package(
     packages: &dyn Locator,
     name: &str,
@@ -711,9 +675,9 @@ fn locate(packages: &dyn Locator, name: &str, from: Option<&Path>, files: &mut F
     if let Some(value) = &location.value {
         return value_package(&location.dir, name, value, files);
     }
-    let source = open_package(&location.dir, name, location.version.as_deref(), files)?;
+    let source = open_package(&location.dir, name, files)?;
     if let Some(copy) = &location.same_as {
-        let other = open_package(copy, name, None, files)?;
+        let other = open_package(copy, name, files)?;
         let (a, b) = (source.package.as_ref().expect("a package"), other.package.as_ref().expect("a package"));
         if a.dir != b.dir && (a.manifest_text != b.manifest_text || source.text != other.text) {
             return Err(duplicate((&a.manifest, &files.shown(&a.dir)), (&b.manifest, &files.shown(&b.dir))));
@@ -740,8 +704,8 @@ fn value_package(dir: &Path, name: &str, value: &PackageText, files: &mut FileCa
     Ok(Source { path: dir.join(SCHEMA), text: value.schema.as_str().into(), package: Some(Rc::new(found)) })
 }
 
-/// The package in `dir`, which must be called `name`, with `version` from its package manager.
-fn open_package(dir: &Path, name: &str, version: Option<&str>, files: &mut FileCache) -> Result<Source> {
+/// The package in `dir`, which must be called `name`.
+fn open_package(dir: &Path, name: &str, files: &mut FileCache) -> Result<Source> {
     let dir = dir.canonicalize().map_err(|e| not_found(format!("{}: {e}", files.shown(dir))))?;
     let (manifest, manifest_text) = files.manifest(&dir)?;
     if manifest.name != name {
@@ -752,22 +716,6 @@ fn open_package(dir: &Path, name: &str, version: Option<&str>, files: &mut FileC
             quote(name)
         );
         return Err(not_found(reason));
-    }
-    if let Some(version) = version.filter(|v| *v != manifest.version) {
-        let (name, says) = (quote(name), quote(&manifest.version));
-        let reason = match is_semver(version) {
-            true => format!(
-                "the package.haus of {name} says version {says}, its package manager {} ({})",
-                quote(version),
-                files.shown(&dir)
-            ),
-            false => format!(
-                "the package.haus of {name} says version {says}, and the version its package manager gives \
-                 isn't a semantic version ({})",
-                files.shown(&dir)
-            ),
-        };
-        return Err(Error::new(ErrorCode::PackageVersion, reason));
     }
     let path = dir.join(SCHEMA);
     let shown_dir = files.shown(&dir);

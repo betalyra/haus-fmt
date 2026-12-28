@@ -28,7 +28,7 @@ pub const SCHEMA: &str = "schema.haus";
 /// The largest manifest, in bytes (64 KiB).
 pub const MAX_MANIFEST: u64 = 64 * 1024;
 /// The file in a package crate's `OUT_DIR` that lists the packages its
-/// schema reaches, other than itself: `[{ name, dir, krate, version }]`,
+/// schema reaches, other than itself: `[{ name, dir, krate }]`,
 /// `krate` being the path of the package's crate from this one
 /// (`haus_money`, `haus_ledger::__haus_deps::haus_money`).
 pub const GRAPH: &str = "haus_graph.haus";
@@ -97,7 +97,7 @@ impl Manifest {
         if !is_package_name(&name) {
             return Err(format!(
                 "\"{}\" is not a package name: @org/name in lowercase, each part starting with a letter or digit, \
-                 made of a-z, 0-9, -, . and _, and not node_modules, at most {MAX_NAME} characters",
+                 made of a-z, 0-9, -, . and _, at most {MAX_NAME} characters",
                 quote(&name)
             ));
         }
@@ -166,25 +166,24 @@ impl Manifest {
     }
 }
 
-/// The longest package name (npm's limit).
+/// The longest package name.
 const MAX_NAME: usize = 214;
 
-/// Whether `name` is `@org/name` (spec §13.3, `grammar.ebnf`), npm's rules
-/// for scoped names in lowercase: each part starts with a lowercase letter
-/// or digit, has only `a`–`z`, `0`–`9`, `-`, `.` and `_`, and is not
-/// `node_modules`; the whole name has at most 214 characters.
+/// Whether `name` is `@org/name` (spec §13.3, `grammar.ebnf`): each part
+/// starts with a lowercase letter or digit and has only `a`–`z`, `0`–`9`,
+/// `-`, `.` and `_`; the whole name has at most 214 characters.
 pub fn is_package_name(name: &str) -> bool {
     let segment = |s: &str| {
         s.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
             && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._".contains(&b))
-            && s != "node_modules"
     };
     name.len() <= MAX_NAME
         && name.strip_prefix('@').and_then(|n| n.split_once('/')).is_some_and(|(org, pkg)| segment(org) && segment(pkg))
 }
 
 /// Whether `version` is a semantic version (SemVer 2.0): `1.2.0`, `1.0.0-rc.1+build.5`.
-pub(crate) fn is_semver(version: &str) -> bool {
+#[doc(hidden)]
+pub fn is_semver(version: &str) -> bool {
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
     let ident = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let (version, build) = version.split_once('+').map_or((version, None), |(v, b)| (v, Some(b)));
@@ -203,9 +202,6 @@ pub struct Crate {
     pub dir: PathBuf,
     /// The Rust crate with its types: `haus_money`.
     pub krate: String,
-    /// The version its package manager gives it (Cargo's package version),
-    /// if known: the manifest's must be the same (`package-version`).
-    pub version: Option<String>,
     /// Its types and their number of parameters.
     pub types: HashMap<String, usize>,
     /// For a package that is not a dependency of this crate, but of a
@@ -240,11 +236,7 @@ impl Packages {
         links.sort();
         let direct = links
             .iter()
-            .map(|(links, dir)| {
-                let package = Crate::load(Path::new(dir), var(&format!("DEP_{links}_HAUS_CRATE"))?)?;
-                // Set by haus-fmt-build 0.1.1 and later.
-                Ok(Crate { version: env::var(format!("DEP_{links}_HAUS_VERSION")).ok(), ..package })
-            })
+            .map(|(links, dir)| Crate::load(Path::new(dir), var(&format!("DEP_{links}_HAUS_CRATE"))?))
             .collect::<Result<Vec<_>>>()?;
         let mut packages = Packages { packages: direct, graphs: vec![] };
         for (links, _) in &links {
@@ -258,9 +250,6 @@ impl Packages {
                 }
                 let krate = format!("{through}::{DEPS_MODULE}::{}", entry.krate);
                 packages = packages.through(Path::new(&entry.dir), &krate)?;
-                if let Some(p) = packages.packages.last_mut() {
-                    p.version = entry.version;
-                }
             }
         }
         Ok(packages)
@@ -289,7 +278,6 @@ impl Packages {
             .into_iter()
             .map(|name| {
                 let p = self.find(name)?;
-                let version = p.version.clone().unwrap_or_else(|| p.manifest.version.clone());
                 let dir = p.dir.to_str().ok_or_else(|| {
                     Error::at(&p.dir, ErrorCode::ImportNotFound, "the directory of a schema package must be UTF-8")
                 })?;
@@ -297,7 +285,6 @@ impl Packages {
                     ("name".to_owned(), name.to_owned()),
                     ("dir".to_owned(), dir.to_owned()),
                     ("krate".to_owned(), p.krate.clone()),
-                    ("version".to_owned(), version),
                 ]))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -311,8 +298,8 @@ impl Packages {
             [] => Err(Error::new(
                 ErrorCode::ImportNotFound,
                 format!(
-                    "package {name} not found among this crate's dependencies: \
-                     add the crate that provides it (its build script calls haus_build::package)"
+                    "package {name} not found among this crate's dependencies: add the crate that provides it \
+                     (its build script calls haus_build::package) to [dependencies] in Cargo.toml"
                 ),
             )),
             [a, b, ..] => Err(Error::new(
@@ -342,14 +329,15 @@ impl Locator for Packages {
         // A package's file: its imports were checked when its crate was built.
         let in_package = from.and_then(Path::parent).is_some_and(|d| self.packages.iter().any(|p| p.dir == d));
         match &p.through {
-            Some(through) if !in_package => Err(Error::new(
-                ErrorCode::UndeclaredPackage,
-                format!(
-                    "{name} is a dependency of {through}, not of this crate: add the crate that provides it to \
-                     [dependencies] to import it"
-                ),
-            )),
-            _ => Ok(Location { version: p.version.clone(), ..Location::new(&p.dir) }),
+            Some(through) if !in_package => {
+                let lib = p.krate.rsplit("::").next().unwrap_or(&p.krate);
+                let reason = format!(
+                    "{name} is a dependency of {through}, not of this crate: to import it, add the crate that provides \
+                     it (its library is {lib}) to [dependencies] in Cargo.toml"
+                );
+                Err(Error::new(ErrorCode::ImportNotFound, reason))
+            }
+            _ => Ok(Location::new(&p.dir)),
         }
     }
 }
@@ -358,7 +346,6 @@ impl Locator for Packages {
 struct Entry {
     dir: String,
     krate: String,
-    version: Option<String>,
 }
 
 /// The entries of the [`GRAPH`] at `path`, which a dependency's build script wrote.
@@ -370,9 +357,8 @@ fn read_graph(path: &Path) -> Result<Vec<Entry>> {
         .into_iter()
         .map(|mut e| {
             let mut take = |key: &str| e.remove(key);
-            let (dir, krate, version) = (take("dir"), take("krate"), take("version"));
-            match (dir, krate) {
-                (Some(dir), Some(krate)) => Ok(Entry { dir, krate, version }),
+            match (take("dir"), take("krate")) {
+                (Some(dir), Some(krate)) => Ok(Entry { dir, krate }),
                 _ => Err(Error::at(path, ErrorCode::ImportNotFound, "an entry without its dir or krate")),
             }
         })
@@ -400,7 +386,7 @@ impl Crate {
         let file = syntax::parse(&text).map_err(|e| Error::from(e).in_file(&named.join(SCHEMA)))?;
         imports_no_files(&manifest, &file, &text).map_err(|e| e.in_file(&named.join(SCHEMA)))?;
         let types = file.types.into_iter().map(|t| (t.name, t.params.len())).collect();
-        Ok(Crate { manifest, dir: dir.to_owned(), krate, version: None, types, through: None })
+        Ok(Crate { manifest, dir: dir.to_owned(), krate, types, through: None })
     }
 }
 

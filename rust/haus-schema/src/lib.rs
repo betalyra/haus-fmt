@@ -60,8 +60,8 @@
 //!   the item it is in. [`Schema::check_stream`]
 //!   checks a stream's values as they arrive, with one cap for all of them.
 //! - [`Locator`]: where packages are: [`Explicit`] (packages given by the
-//!   user) and [`Packages`] (a Cargo crate's direct dependencies). This
-//!   binding never looks in `node_modules` (spec §13.3, "Installed packages").
+//!   user) and [`Packages`] (a Cargo crate's direct dependencies).
+//!   Neither searches for packages, such as in `node_modules` (packages.md §2).
 //! - Relative imports stay inside the build's root ([`Options::root`]: by
 //!   default the directory of the schema file loaded), and every file is
 //!   read as a regular file, by its real path, without following a link at
@@ -104,8 +104,6 @@ pub use files::{FileCache, MAX_ENTRIES, MAX_FILE, MAX_FILES, MAX_TEXTS};
 pub use files::{Opened, Together, open_regular, read_regular};
 #[doc(hidden)]
 pub use graph::components;
-#[doc(hidden)]
-pub use locator::shown_version;
 pub use locator::{Explicit, Location, Locator, NoImports, Or};
 pub use packages::{Manifest, Packages};
 pub use report::compile_report;

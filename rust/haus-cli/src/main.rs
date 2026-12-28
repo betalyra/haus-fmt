@@ -3,6 +3,7 @@
 
 mod check;
 mod cli;
+mod codes;
 mod diagnostic;
 mod fmt;
 mod highlight;

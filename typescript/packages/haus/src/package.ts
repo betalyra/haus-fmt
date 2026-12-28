@@ -96,7 +96,7 @@ export const readManifest = (text: string, shown: string): Manifest => {
   const name = field("name")
   const version = field("version")
   if (!isPackageName(name) || name.length > MAX_NAME) {
-    bad(`the name "${quoteText(name)}" is not a lowercase @org/name (a-z, 0-9, - . _, each part starting with a letter or digit and not node_modules, at most ${MAX_NAME} characters)`)
+    bad(`the name "${quoteText(name)}" is not a lowercase @org/name (a-z, 0-9, - . _, each part starting with a letter or digit, at most ${MAX_NAME} characters)`)
   }
   if (name.startsWith(RESERVED_SCOPE) && !OFFICIAL_NAMES.has(name)) {
     bad(`the name "${quoteText(name)}" is in the scope ${RESERVED_SCOPE}, reserved for the official packages built in (${[...OFFICIAL_NAMES].join(", ")})`)

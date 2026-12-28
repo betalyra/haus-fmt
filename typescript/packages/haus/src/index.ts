@@ -110,7 +110,7 @@ export { slashes } from "./paths.js"
 export { reaching } from "./reach.js"
 export { writtenTypes, type WrittenTypes } from "./shared-types.js"
 export {
-  folderWalk, isSchemaFile, MANIFEST, MAX_FOLDER_ENTRIES, MAX_PACKAGE_JSON_BYTES, MAX_READ, PACKAGE_SCHEMA, packageWalk, readPackage, readPackages, runAsync, runSync, sourcesWalk, UNANSWERED,
+  folderWalk, isSchemaFile, MANIFEST, MAX_FOLDER_ENTRIES, MAX_READ, PACKAGE_SCHEMA, packageWalk, readPackage, readPackages, runAsync, runSync, sourcesWalk, UNANSWERED,
   type FileRequest, type ReadSourcesOptions, type Walk,
 } from "./read.js"
 export { checkRules, Codec, fileCheckRules, engineSchemaOf, parseOptionsOf, schemaFileAt, Schema, Sources, sourcesOf, type DecodeOptions, type EncodeOptions, type Folder, type ReadFailure, type CheckRule, type CheckRules, type WriteSchemaOptions } from "./compile.js"

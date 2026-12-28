@@ -8,16 +8,15 @@
 
 use crate::check::{self, Failure};
 use crate::cli::{Color, PackageCheckArgs};
+use crate::codes::{Code, PackageCode};
 use crate::diagnostic::{self, Diagnostic, Severity};
 use crate::input::{read_linked, read_small};
 use crate::json::{self, Members, b, n, s};
 use crate::output::{self, Status, count};
 use haus::ErrorCode;
 use haus::json::Json;
-use haus_schema::packages::{MANIFEST, SCHEMA};
-use haus_schema::{
-    Explicit, Locator, MAX_FILE, Manifest, Opened, Options, Schema, quote, quote_module, shown_version, syntax,
-};
+use haus_schema::packages::{MANIFEST, SCHEMA, is_semver};
+use haus_schema::{Explicit, Locator, MAX_FILE, Manifest, Opened, Options, Schema, quote, quote_module, syntax};
 use ignore::Match;
 use ignore::gitignore::GitignoreBuilder;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -34,7 +33,7 @@ const MAX_PACKAGES: usize = 256;
 const MAX_LISTED: usize = 20;
 /// The crates of haus itself: dependencies that are no schema packages.
 const HAUS_CRATES: [&str; 3] = ["haus-fmt", "haus-fmt-schema", "haus-fmt-build"];
-/// npm's fields of dependencies that count for a package's `schema.haus` (spec §13.3).
+/// npm's fields of dependencies that count for a package's `schema.haus`.
 const NPM_FIELDS: [&str; 3] = ["dependencies", "peerDependencies", "optionalDependencies"];
 /// npm scripts that run when a package is installed.
 const INSTALL_SCRIPTS: [&str; 3] = ["preinstall", "install", "postinstall"];
@@ -245,11 +244,25 @@ impl Package<'_> {
         self.out.push(d.in_file(output::name(self.dir.join(file))));
     }
 
-    fn error(&mut self, code: ErrorCode, file: &str, at: Option<(&str, Range<usize>)>, message: String, hint: &str) {
+    fn error(
+        &mut self,
+        code: impl Into<Code>,
+        file: &str,
+        at: Option<(&str, Range<usize>)>,
+        message: String,
+        hint: &str,
+    ) {
         self.report(Diagnostic::new(Severity::Error, code, message).with_hint(hint), file, at);
     }
 
-    fn warn(&mut self, code: ErrorCode, file: &str, at: Option<(&str, Range<usize>)>, message: String, hint: &str) {
+    fn warn(
+        &mut self,
+        code: impl Into<Code>,
+        file: &str,
+        at: Option<(&str, Range<usize>)>,
+        message: String,
+        hint: &str,
+    ) {
         self.report(Diagnostic::new(Severity::Warning, code, message).with_hint(hint), file, at);
     }
 
@@ -369,7 +382,7 @@ impl Package<'_> {
                 if let Some(krate) = &dep.renames {
                     let at = dep.span.clone().map(|span| (d.text.as_str(), span));
                     self.error(
-                        ErrorCode::PackageCrate,
+                        PackageCode::Crate,
                         file,
                         at,
                         format!(
@@ -390,11 +403,11 @@ impl Package<'_> {
                     (Wrapper::Npm, []) => self.report(
                         Diagnostic::new(
                             Severity::Error,
-                            ErrorCode::UndeclaredPackage,
+                            PackageCode::Undeclared,
                             format!("schema.haus imports {import}, but package.json doesn't declare it"),
                         )
                         .with_hint(format!(
-                            "Add \"{import}\" to the peerDependencies of package.json (spec §13.3: npm then installs \
+                            "Add \"{import}\" to the peerDependencies of package.json (npm then installs \
                              one copy for the application)."
                         )),
                         file,
@@ -403,7 +416,7 @@ impl Package<'_> {
                     (Wrapper::Npm, found) if found.iter().all(|dep| dep.field == "devDependencies") => self.report(
                         Diagnostic::new(
                             Severity::Error,
-                            ErrorCode::UndeclaredPackage,
+                            PackageCode::Undeclared,
                             format!(
                                 "schema.haus imports {import}, but package.json lists it only in devDependencies, \
                                  which aren't installed with the package"
@@ -414,7 +427,7 @@ impl Package<'_> {
                         found[0].span.clone().map(|span| (d.text.as_str(), span)),
                     ),
                     (Wrapper::Npm, found) if !found.iter().any(|dep| dep.field == "peerDependencies") => self.warn(
-                        ErrorCode::UndeclaredPackage,
+                        PackageCode::Undeclared,
                         file,
                         found[0].span.clone().map(|span| (d.text.as_str(), span)),
                         format!(
@@ -423,7 +436,7 @@ impl Package<'_> {
                             found[0].field
                         ),
                         "Move it to peerDependencies, so that npm installs one copy for the whole application or \
-                         reports a conflict when installing (spec §13.3).",
+                         reports a conflict when installing.",
                     ),
                     (_, []) => {
                         let mut unknown =
@@ -437,7 +450,7 @@ impl Package<'_> {
                             true => self.report(
                                 Diagnostic::new(
                                     Severity::Error,
-                                    ErrorCode::UndeclaredPackage,
+                                    PackageCode::Undeclared,
                                     format!(
                                         "schema.haus imports {import}, but none of the dependencies in {file} is that \
                                          package"
@@ -448,7 +461,7 @@ impl Package<'_> {
                                 None,
                             ),
                             false => self.warn(
-                                ErrorCode::UndeclaredPackage,
+                                PackageCode::Undeclared,
                                 file,
                                 None,
                                 format!(
@@ -469,16 +482,18 @@ impl Package<'_> {
     // ── wrappers ────────────────────────────────────────────────
 
     /// A wrapper's text, if the package has it: a regular file of at most
-    /// 1 MiB, as spec §13.3 has it for `package.json`. None is read through a
-    /// link: the excerpts would show lines of the file it leads to.
+    /// 1 MiB, as a schema file (spec §13.3). None is read through a link: the
+    /// excerpts would show lines of the file it leads to.
     fn read_wrapper(&mut self, wrapper: Wrapper) -> Option<String> {
         let file = wrapper.file();
         let path = self.dir.join(file);
         let unreadable = |why: &str| {
-            Diagnostic::new(Severity::Error, ErrorCode::PackageWrapper, format!("cannot read {file}: {why}"))
+            Diagnostic::new(Severity::Error, PackageCode::Wrapper, format!("cannot read {file}: {why}"))
                 .with_hint("Fix the file.")
         };
-        let refused = |code, why: &str| Diagnostic::new(Severity::Error, code, format!("{file} {why}; it is not read"));
+        let refused = |code: ErrorCode, why: &str| {
+            Diagnostic::new(Severity::Error, code, format!("{file} {why}; it is not read"))
+        };
         let problem = match haus_schema::read_regular(&path, MAX_FILE) {
             Opened::Missing => return None,
             Opened::Read(bytes) => match std::str::from_utf8(&bytes) {
@@ -505,14 +520,14 @@ impl Package<'_> {
         if let Some(m) = manifest.filter(|m| m.version != version) {
             let (says, theirs) = (quote(&m.version), shown_version(version));
             let message = format!("package.haus says version {says}, {file} {theirs}");
-            self.report(Diagnostic::new(Severity::Error, ErrorCode::PackageVersion, message), file, at);
+            self.report(Diagnostic::new(Severity::Error, PackageCode::Version, message), file, at);
         }
     }
 
     /// Each of the `required` files is shipped, as `ships` says; `how` says why one isn't.
     fn ships(&mut self, file: &str, required: &[String], how: &str, ships: impl Fn(&str) -> bool, hint: &str) {
         for path in required.iter().filter(|path| !ships(path)) {
-            self.error(ErrorCode::PackageFiles, file, None, format!("{path} is not shipped: {how}"), hint);
+            self.error(PackageCode::Files, file, None, format!("{path} is not shipped: {how}"), hint);
         }
     }
 
@@ -526,7 +541,7 @@ impl Package<'_> {
             Ok(json @ Json::Object(_)) => json,
             Ok(_) => {
                 self.error(
-                    ErrorCode::PackageWrapper,
+                    PackageCode::Wrapper,
                     file,
                     None,
                     "package.json is not a JSON object".into(),
@@ -537,7 +552,7 @@ impl Package<'_> {
             Err(e) => {
                 let at = Some((text.as_str(), e.offset..e.offset));
                 self.error(
-                    ErrorCode::PackageWrapper,
+                    PackageCode::Wrapper,
                     file,
                     at,
                     format!("package.json is not valid JSON: {}", quote_module(&e.reason)),
@@ -549,7 +564,7 @@ impl Package<'_> {
         let at = |key: &str| json_key(&text, key).map(|span| (text.as_str(), span));
         match (member(&json, "name"), manifest) {
             (Some(Json::String(name)), Some(m)) if *name != m.name => self.error(
-                ErrorCode::PackageName,
+                PackageCode::Name,
                 file,
                 at("name"),
                 format!("package.json names the package {}, its package.haus {}", quote(name), quote_module(&m.name)),
@@ -557,7 +572,7 @@ impl Package<'_> {
             ),
             (Some(Json::String(_)), _) => {}
             _ => self.error(
-                ErrorCode::PackageWrapper,
+                PackageCode::Wrapper,
                 file,
                 None,
                 "package.json has no name".into(),
@@ -567,7 +582,7 @@ impl Package<'_> {
         match member(&json, "version") {
             Some(Json::String(version)) => self.same_version(wrapper, manifest, version, at("version")),
             _ => self.report(
-                Diagnostic::new(Severity::Error, ErrorCode::PackageVersion, "package.json has no version"),
+                Diagnostic::new(Severity::Error, PackageCode::Version, "package.json has no version"),
                 file,
                 None,
             ),
@@ -575,21 +590,21 @@ impl Package<'_> {
         if let Some(Json::Object(scripts)) = member(&json, "scripts") {
             for (script, _) in scripts.iter().filter(|(name, _)| INSTALL_SCRIPTS.contains(&name.as_str())) {
                 self.error(
-                    ErrorCode::PackageInstallScript,
+                    PackageCode::InstallScript,
                     file,
                     at(script),
                     format!("package.json has a {script} script: npm runs it when the package is installed"),
-                    "Remove it: a schema package is data, and needs no code to install (spec §13.3).",
+                    "Remove it: a schema package is data, and needs no code to install (packages.md §5).",
                 );
             }
         }
         if self.dir.join("binding.gyp").exists() {
             self.error(
-                ErrorCode::PackageInstallScript,
+                PackageCode::InstallScript,
                 "binding.gyp",
                 None,
                 "the package has a binding.gyp: npm runs node-gyp when the package is installed".into(),
-                "Remove it: a schema package is data, and needs no code to install (spec §13.3).",
+                "Remove it: a schema package is data, and needs no code to install (packages.md §5).",
             );
         }
         let hint = "List package.haus and schema.haus in the files of package.json.";
@@ -612,7 +627,7 @@ impl Package<'_> {
                 );
             }
             Some(_) => self.error(
-                ErrorCode::PackageFiles,
+                PackageCode::Files,
                 file,
                 at("files"),
                 "the files of package.json are not a list".into(),
@@ -666,7 +681,7 @@ impl Package<'_> {
             Err(e) => {
                 let at = e.span().map(|span| (text.as_str(), span));
                 self.error(
-                    ErrorCode::PackageWrapper,
+                    PackageCode::Wrapper,
                     file,
                     at,
                     format!("Cargo.toml is not valid TOML: {}", quote_module(e.message())),
@@ -677,7 +692,7 @@ impl Package<'_> {
         };
         let Some(package) = get(&root, &["package"]) else {
             self.error(
-                ErrorCode::PackageWrapper,
+                PackageCode::Wrapper,
                 file,
                 None,
                 "Cargo.toml has no [package]".into(),
@@ -694,7 +709,7 @@ impl Package<'_> {
                 None => match workspace.get(self.dir).and_then(|ws| ws.str(&["workspace", "package", "version"])) {
                     Some(version) => self.same_version(wrapper, manifest, &version, at(v)),
                     None => self.warn(
-                        ErrorCode::PackageVersion,
+                        PackageCode::Version,
                         file,
                         at(v),
                         "the version of Cargo.toml can't be read here: it isn't a string, nor found in the workspace"
@@ -713,7 +728,7 @@ impl Package<'_> {
         match get(package.get_ref(), &["links"]) {
             Some(links) if links.get_ref().as_str() == Some(&lib) => {}
             Some(links) => self.error(
-                ErrorCode::PackageCrate,
+                PackageCode::Crate,
                 file,
                 at(links),
                 format!(
@@ -724,7 +739,7 @@ impl Package<'_> {
                 &format!("Set links = \"{shown}\", the library's name."),
             ),
             None => self.error(
-                ErrorCode::PackageCrate,
+                PackageCode::Crate,
                 file,
                 at(package),
                 "Cargo.toml has no links: crates that depend on the package find its schema through it".into(),
@@ -770,7 +785,7 @@ impl Package<'_> {
             Err(e) => {
                 let at = e.span().map(|span| (text.as_str(), span));
                 self.error(
-                    ErrorCode::PackageWrapper,
+                    PackageCode::Wrapper,
                     file,
                     at,
                     format!("pyproject.toml is not valid TOML: {}", quote_module(e.message())),
@@ -786,19 +801,17 @@ impl Package<'_> {
         match get(project.get_ref(), &["version"]) {
             Some(v) => match v.get_ref().as_str() {
                 Some(version) => self.same_version(wrapper, manifest, version, at(v)),
-                None => {
-                    self.error(ErrorCode::PackageWrapper, file, at(v), "the version is not a string".into(), "Fix it.")
-                }
+                None => self.error(PackageCode::Wrapper, file, at(v), "the version is not a string".into(), "Fix it."),
             },
             None if dynamic("version") => self.warn(
-                ErrorCode::PackageVersion,
+                PackageCode::Version,
                 file,
                 at(project),
                 "the version is dynamic: whether it is package.haus's can't be told from the files".into(),
                 "Write the version in [project], or check the built wheel's version yourself.",
             ),
             None => self.report(
-                Diagnostic::new(Severity::Error, ErrorCode::PackageVersion, "pyproject.toml has no version"),
+                Diagnostic::new(Severity::Error, PackageCode::Version, "pyproject.toml has no version"),
                 file,
                 at(project),
             ),
@@ -817,7 +830,7 @@ impl Package<'_> {
                 );
             }
             other => self.warn(
-                ErrorCode::PackageFiles,
+                PackageCode::Files,
                 file,
                 get(&root, &["build-system"]).and_then(at),
                 format!(
@@ -830,6 +843,15 @@ impl Package<'_> {
         }
         let deps = python_deps(&root, self.dir);
         Some(Declared { wrapper, text, deps })
+    }
+}
+
+/// A wrapper's version, for a message: text that is no semantic version is
+/// not repeated.
+fn shown_version(version: &str) -> String {
+    match is_semver(version) {
+        true => quote(version),
+        false => "one that isn't a semantic version".to_owned(),
     }
 }
 
@@ -1030,10 +1052,9 @@ impl Hatch {
 
 /// The packages imports are found in: those given, the path dependencies
 /// of the package's wrappers that are schema packages, and theirs (so that
-/// a package's dependencies find their own). Never node_modules (spec
-/// §13.3: only implementations of the npm ecosystem look there). Explicit
-/// packages count as declared: whether the package declares them is
-/// checked for each wrapper.
+/// a package's dependencies find their own). Nothing is searched, such as
+/// `node_modules` (packages.md §2). Explicit packages count as declared:
+/// whether the package declares them is checked for each wrapper.
 fn packages(given: &Explicit, declared: &[Declared]) -> impl Locator + use<> {
     let mut explicit = given.clone();
     let mut queue: Vec<PathBuf> =

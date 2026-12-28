@@ -27,9 +27,8 @@
  *   imports are kept in the sources and reported at the import when compiling.
  * - Every file read is a regular file, read once by its real path whatever
  *   roles it has: the entry file, relative imports, a package's
- *   `package.haus`, `schema.haus` and the `package.json` beside a package
- *   given explicitly (read leniently, for its version only). `package.haus`
- *   and `schema.haus` are spelled exactly. How a file is opened (no link
+ *   `package.haus` and `schema.haus`, which are spelled exactly. No other
+ *   file of a package is read. How a file is opened (no link
  *   followed at its last name, the file opened the one looked at, no
  *   blocking) is the file access's part: `nodeFiles` does it on Node and Bun.
  * - What one read reads and lists together is limited (`MAX_BUILD_BYTES`,
@@ -41,7 +40,7 @@
 import type { Folder, ReadFailure, Sources } from "./compile.js"
 import { HausPackageError, isHausError, type ErrorCode, type HausError } from "./errors.js"
 import type { FileKind, Files, FilesSync } from "./files.js"
-import { MAX_MANIFEST_BYTES, packageOf, readManifest, SEMVER, type Package } from "./package.js"
+import { MAX_MANIFEST_BYTES, packageOf, readManifest, type Package } from "./package.js"
 import { basename, dirname, inside, isAbsolute, join, relative, resolve } from "./paths.js"
 import { Result } from "./result.js"
 import { BuildTooLargeError, MAX_BUILD_BYTES, MAX_BUILD_ENTRIES, MAX_SCHEMA_BYTES, ModuleError, quoteText, schemaOutline } from "./schema-file.js"
@@ -51,15 +50,12 @@ import { quotePath } from "./chars.js"
 export const MANIFEST = "package.haus"
 /** A schema package's schema file, next to its manifest. */
 export const PACKAGE_SCHEMA = "schema.haus"
-/** The largest package.json read, in bytes (spec §13.3). */
-export const MAX_PACKAGE_JSON_BYTES = 1024 * 1024
 /** The most entries a folder of packages may have (spec §13.3). */
 export const MAX_FOLDER_ENTRIES = 4096
 /** The most bytes read from any file: the largest limit, so one read serves every role (spec §13.3). */
-export const MAX_READ = Math.max(MAX_MANIFEST_BYTES, MAX_SCHEMA_BYTES, MAX_PACKAGE_JSON_BYTES)
+export const MAX_READ = Math.max(MAX_MANIFEST_BYTES, MAX_SCHEMA_BYTES)
 /** The most schema files of one schema, the entry file included (spec §13.3). */
 const MAX_FILES = 256
-const PACKAGE_JSON = "package.json"
 const EXTENSION = ".schema.haus"
 
 /** A name of a path as an import spells it (grammar.ebnf `path_name`). */
@@ -328,32 +324,6 @@ const notRegular = (r: Reader, what: string, path: string, read: Read): never =>
 
 // ── packages ─────────────────────────────────────────────────
 
-/** The `version` of the package.json beside a package's manifest, read leniently (packages.md §4): one that can't be read gives none. */
-const packageJsonVersion = function* (r: Reader, dir: string): Step<unknown> {
-  if (!(yield* has(r, dir, PACKAGE_JSON))) return undefined
-  let got: Read
-  try {
-    got = yield* readFile(r, join(dir, PACKAGE_JSON), MAX_PACKAGE_JSON_BYTES)
-  } catch (e) {
-    if (e instanceof ModuleError && e.code === "invalid-utf8") return undefined
-    throw e
-  }
-  if (got.kind !== "file") return undefined
-  try {
-    const json: unknown = JSON.parse(got.text)
-    return typeof json === "object" && json !== null && !Array.isArray(json) ? (json as Record<string, unknown>).version : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/** The `package-version` message if the package.json gives another version than the manifest, quoted only when it is a version. */
-const versionMismatch = (p: { readonly name: string; readonly version: string }, npmVersion: unknown, where: string): string | undefined => {
-  if (typeof npmVersion !== "string" || npmVersion === p.version) return undefined
-  const theirs = SEMVER.test(npmVersion) ? `version ${quoteText(npmVersion)}` : "a version that is not a semantic version"
-  return `${p.name}: its package.haus says version ${quoteText(p.version)}, its package.json ${theirs} (${where})`
-}
-
 /** `kindOf`, a failure as nothing there. */
 const kindOrNone = function* (r: Reader, path: string): Step<FileKind | undefined> {
   try {
@@ -366,10 +336,9 @@ const kindOrNone = function* (r: Reader, path: string): Step<FileKind | undefine
 
 /**
  * The package in the real directory `dir` (core §13.3): its manifest and
- * schema, regular files of at most 64 KiB and 1 MiB, spelled exactly; a
- * package.json beside it whose version differs is `package-version`
- * (packages.md §4). Throws ModuleError or HausPackageError; `shownAs` names
- * the directory in messages.
+ * schema, regular files of at most 64 KiB and 1 MiB, spelled exactly.
+ * Throws ModuleError or HausPackageError; `shownAs` names the directory in
+ * messages.
  */
 const packageIn = function* (r: Reader, dir: string, shownAs: string, origin: "directory" | "folder"): Step<Package> {
   const manifestPath = join(dir, MANIFEST)
@@ -378,8 +347,6 @@ const packageIn = function* (r: Reader, dir: string, shownAs: string, origin: "d
   if (got.kind === "link" || got.kind === "special") return notRegular(r, "the manifest", manifestPath, got)
   if (got.kind === "large") throw new ModuleError("package-manifest", `${shownAs}/${MANIFEST} is not a valid manifest: it is larger than ${MAX_MANIFEST_BYTES / 1024} KiB`)
   const manifest = readManifest(got.text, `${shownAs}/${MANIFEST}`)
-  const mismatch = versionMismatch(manifest, yield* packageJsonVersion(r, dir), shownAs)
-  if (mismatch !== undefined) throw new ModuleError("package-version", mismatch)
   const schemaPath = join(dir, PACKAGE_SCHEMA)
   const schema: Read = (yield* has(r, dir, PACKAGE_SCHEMA)) ? yield* readFile(r, schemaPath, MAX_SCHEMA_BYTES) : { kind: "missing" }
   if (schema.kind === "missing") throw new ModuleError("import-not-found", `${manifest.name} has no ${PACKAGE_SCHEMA} next to its manifest (${shownAs})`)
@@ -408,8 +375,7 @@ const cwdOf = (files: { readonly cwd?: string | undefined }): string => resolve(
 
 /**
  * The walk reading the schema package in the directory `dir` (relative to
- * `cwd`): its manifest and schema, and the version of a
- * package.json beside it.
+ * `cwd`): its manifest and schema.
  */
 export const packageWalk = (dir: string, cwd: string): Walk<Package> =>
   walking(function* () {
@@ -420,8 +386,7 @@ export const packageWalk = (dir: string, cwd: string): Walk<Package> =>
 
 /**
  * Read the schema package in the directory `dir` (core §13.3, packages.md
- * §2): its manifest and schema, and the version of a
- * package.json beside it. Its rules are in its schema.
+ * §2): its manifest and schema, which has its rules.
  *
  *   const acme = await readPackage("vendor/acme", nodeFiles)
  */
@@ -429,9 +394,8 @@ export const readPackage = (dir: string, files: Files): Promise<Result<Package, 
 
 /**
  * The packages of a folder (packages.md §2): each direct subdirectory with a
- * `package.haus`. One whose manifest can't be read or whose package.json
- * gives another version is skipped, and named (by the folder's last name and
- * its own) when an import isn't found.
+ * `package.haus`. One whose manifest can't be read is skipped, and named
+ * (by the folder's last name and its own) when an import isn't found.
  */
 const folderIn = function* (r: Reader, folder: string): Step<Folder> {
   const name = basename(folder)

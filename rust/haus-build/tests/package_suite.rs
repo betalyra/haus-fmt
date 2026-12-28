@@ -1,19 +1,14 @@
 //! The package suite (test-suite/packages, spec §13.3) through both
-//! generators: the `core` cases (packages given explicitly), loaded by
-//! haus-fmt-schema as `Config::compile` and `haus-gen roc` load them, must
+//! generators: the packages given explicitly, loaded by haus-fmt-schema as `Config::compile` and `haus-gen roc` load them, must
 //! generate code (`Ok`) or fail with the case's error (`Err`).
 //!
-//! The `npm` cases are not run: neither generator reads node_modules (Cargo
-//! gives a build script its dependencies; haus-gen takes packages
-//! explicitly). The `cargo` cases (none yet) would be this suite's own:
 //! Cargo passes packages through build-script metadata, which a file tree
-//! can't express, so the crates of haus-build-tests test that. It runs on
+//! can't express: the crates of haus-build-tests test that. It runs on
 //! Unix and Windows (where making links needs Developer Mode or an
 //! administrator, as on CI); Windows skips the cases with `os: "unix"`.
 #![cfg(any(unix, windows))]
 
 use haus::Value;
-use haus::json::Json;
 use haus_build::roc::RocConfig;
 use haus_build::{Config, Error, Explicit, Options};
 use std::fs;
@@ -86,24 +81,6 @@ fn create(root: &Path, entry: &Value) {
             let manifest = format!("{{ name: {:?}, version: {:?} }}", string(name), string(version));
             write(&dir.join("package.haus"), &manifest);
             write(&dir.join("schema.haus"), string(schema));
-        }
-        ("Npm", [dir, fields]) => {
-            let mut members = vec![];
-            for key in ["name", "version"] {
-                if let Some(v) = field(fields, key) {
-                    members.push((key.to_owned(), Json::String(string(v).to_owned())));
-                }
-            }
-            for key in ["dependencies", "peerDependencies", "devDependencies", "optionalDependencies"] {
-                if let Some(names) = field(fields, key) {
-                    let deps = strings(Some(names)).into_iter().map(|n| (n, Json::String("*".into())));
-                    members.push((key.to_owned(), Json::object(deps).unwrap()));
-                }
-            }
-            write(
-                &root.join(string(dir)).join("package.json"),
-                &haus::json::write(&Json::object(members).unwrap()).unwrap(),
-            );
         }
         ("Link", [path, target]) => {
             let path = root.join(string(path));
@@ -260,15 +237,13 @@ fn package_suite() {
             _ => panic!("every entry is Case {{ … }}"),
         })
         .collect();
-    let of = |ecosystem: &str| cases.iter().filter(|c| text(c, "ecosystem") == Some(ecosystem)).collect::<Vec<_>>();
-    let (core, npm, cargo) = (of("core"), of("npm"), of("cargo"));
     let has_mode = |c: &Value| match field(c, "files") {
         Some(Value::Array(files)) => files.iter().any(|e| variant(e).0 == "Mode"),
         _ => false,
     };
     let (unix, root) = (cfg!(unix), as_root());
     let (run, skipped): (Vec<&Value>, Vec<&Value>) =
-        core.iter().partition(|c| (unix || text(c, "os") != Some("unix")) && !(root && has_mode(c)));
+        cases.iter().partition(|c| (unix || text(c, "os") != Some("unix")) && !(root && has_mode(c)));
     // A case broken in the suite is expected to fail; once it passes, it is a failure to drop it from BROKEN.
     let failures: Vec<String> = run
         .iter()
@@ -282,15 +257,13 @@ fn package_suite() {
         })
         .collect();
     println!(
-        "package suite through the generators: {} core cases run, {} skipped here ({}), {} npm cases skipped, \
-         {} cargo cases (the ids of an Ok are compared by haus-schema's runner, not here)",
+        "package suite through the generators: {} cases run, {} skipped here ({}) (the ids of an Ok \
+         are compared by haus-schema's runner, not here)",
         run.len(),
         skipped.len(),
         if unix { "Mode cases as root" } else { "os: unix" },
-        npm.len(),
-        cargo.len(),
     );
     // A lower bound, so that a new shared case needs no change here; a suite that runs nothing still fails.
-    assert!(core.len() >= 104, "only {} core cases", core.len());
+    assert!(cases.len() >= 107, "only {} cases", cases.len());
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), run.len(), failures.join("\n"));
 }

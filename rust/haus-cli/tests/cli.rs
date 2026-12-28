@@ -663,7 +663,7 @@ fn packages_and_their_files() {
     assert_eq!(code, 0, "{}", pretty(&json));
     let kinds: Vec<&str> = array(&json, "files").iter().map(|f| str_of(f, "kind")).collect();
     assert_eq!(kinds, ["data", "schema"], "package.haus, schema.haus");
-    // node_modules is never read (spec §13.3: only the npm ecosystem looks there).
+    // Nothing is searched, such as node_modules (packages.md §2).
     write("app/package.json", r#"{ "name": "app", "dependencies": { "@acme/orders": "*" } }"#);
     write("app/node_modules/@acme/orders/package.haus", &manifest("@acme/orders"));
     write("app/node_modules/@acme/orders/schema.haus", "type Order = Int");

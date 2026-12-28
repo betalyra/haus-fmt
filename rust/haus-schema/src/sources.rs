@@ -70,8 +70,7 @@ impl Package {
     /// The package in the directory `dir`, read (packages.md §2): its
     /// `package.haus` and `schema.haus` as regular files, spelled exactly
     /// (`import-not-found`, `package-path`, `package-manifest`,
-    /// `file-too-large`), the `version` of a `package.json` beside them
-    /// (`package-version`, read leniently).
+    /// `file-too-large`).
     pub fn read(dir: impl AsRef<Path>) -> Result<Package> {
         Package::read_through(dir.as_ref(), &mut FileCache::new())
     }
@@ -82,7 +81,6 @@ impl Package {
         let shown_dir = files::shown_given(&real);
         cache.set_package(&real);
         let (manifest, manifest_text) = cache.manifest(&real)?;
-        crate::locator::check_version(&manifest, &real, cache)?;
         let path = real.join(SCHEMA);
         let schema = cache.schema(&path, Kind::PackageSchema, || {
             format!("{} has no {SCHEMA} next to its manifest ({shown_dir})", quote(&manifest.name))
@@ -129,10 +127,9 @@ impl Package {
 
 /// The packages of the folder `folder` (packages.md §2): its
 /// subdirectories that have a `package.haus`, each read as
-/// [`Package::read`] reads it. One that can't be read, or whose
-/// `package.json` gives another version, is left out, and named (by the
-/// folder's last name and its own, `schemas/broken`) with why. More than a
-/// build may read together is `too-many-files`.
+/// [`Package::read`] reads it. One that can't be read is left out, and
+/// named (by the folder's last name and its own, `schemas/broken`) with
+/// why. More than a build may read together is `too-many-files`.
 pub fn read_folder(folder: impl AsRef<Path>) -> Result<Folder> {
     Explicit::new().folder(folder)?.read_values()
 }

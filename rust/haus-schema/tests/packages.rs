@@ -1,15 +1,11 @@
 //! The package suite (test-suite/packages, spec §13.3): each case is a file
 //! tree, written into a temporary directory, a schema file loaded from it
 //! with the packages given explicitly, and the result. See
-//! test-suite/README.md, "Package suite". This binding runs the `core`
-//! cases: it is no implementation of the npm ecosystem, so it never looks in
-//! `node_modules` and skips the `npm` cases (with a count). It runs on Unix
-//! and Windows (where making links needs Developer Mode or an
+//! test-suite/README.md, "Package suite". It runs on Unix and Windows (where making links needs Developer Mode or an
 //! administrator, as on CI); Windows skips the cases with `os: "unix"`.
 #![cfg(any(unix, windows))]
 
 use haus::Value;
-use haus::json::Json;
 use haus_schema::{Error, Explicit, FileCache, Location, Locator, Options, Package, Schema};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -77,24 +73,6 @@ fn create(root: &Path, entry: &Value) {
             let manifest = format!("{{ name: {:?}, version: {:?} }}", string(name), string(version));
             write(&dir.join("package.haus"), &manifest);
             write(&dir.join("schema.haus"), string(schema));
-        }
-        ("Npm", [dir, fields]) => {
-            let mut members = vec![];
-            for key in ["name", "version"] {
-                if let Some(v) = field(fields, key) {
-                    members.push((key.to_owned(), Json::String(string(v).to_owned())));
-                }
-            }
-            for key in ["dependencies", "peerDependencies", "devDependencies", "optionalDependencies"] {
-                if let Some(names) = field(fields, key) {
-                    let deps = strings(Some(names)).into_iter().map(|n| (n, Json::String("*".into())));
-                    members.push((key.to_owned(), Json::object(deps).unwrap()));
-                }
-            }
-            write(
-                &root.join(string(dir)).join("package.json"),
-                &haus::json::write(&Json::object(members).unwrap()).unwrap(),
-            );
         }
         ("Link", [path, target]) => {
             let path = root.join(string(path));
@@ -287,15 +265,13 @@ const BROKEN: &[(&str, &str)] = &[];
 #[test]
 fn package_suite() {
     let cases = cases();
-    let core: Vec<&Value> = cases.iter().filter(|c| text(c, "ecosystem") == Some("core")).collect();
-    let npm = cases.iter().filter(|c| text(c, "ecosystem") == Some("npm")).count();
     let has_mode = |c: &Value| match field(c, "files") {
         Some(Value::Array(files)) => files.iter().any(|e| variant(e).0 == "Mode"),
         _ => false,
     };
     let (unix, root) = (cfg!(unix), as_root());
     let (run, skipped): (Vec<&Value>, Vec<&Value>) =
-        core.iter().partition(|c| (unix || text(c, "os") != Some("unix")) && !(root && has_mode(c)));
+        cases.iter().partition(|c| (unix || text(c, "os") != Some("unix")) && !(root && has_mode(c)));
     // A case broken in the suite is expected to fail; once it passes, it is a failure to drop it from BROKEN.
     let failures: Vec<String> = run
         .iter()
@@ -308,17 +284,14 @@ fn package_suite() {
             }
         })
         .collect();
-    // This binding makes the SHOULD checks (`should: True`).
-    let should = run.iter().filter(|c| field(c, "should").is_some_and(|s| matches!(variant(s), ("True", [])))).count();
     println!(
-        "package suite: {} core cases run ({should} of them the SHOULD version check), {} skipped here ({}), \
-         {npm} npm cases skipped (this binding never reads node_modules)",
+        "package suite: {} cases run, {} skipped here ({})",
         run.len(),
         skipped.len(),
         if unix { "Mode cases as root" } else { "os: unix" }
     );
     // A lower bound, so that a new shared case needs no change here; a suite that runs nothing still fails.
-    assert!(core.len() >= 104, "only {} core cases", core.len());
+    assert!(cases.len() >= 107, "only {} cases", cases.len());
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), run.len(), failures.join("\n"));
 }
 
@@ -341,7 +314,7 @@ impl Locator for Nearest {
 /// Copies are one package only if their imports reach the same packages,
 /// whichever copy is loaded first (spec §13.3): two identical copies of
 /// orders, whose import of common finds 1.4.0 from one place and 1.2.0 from
-/// the other (as the npm case identical-copies-different-dependencies).
+/// the other.
 #[test]
 fn copies_are_checked_in_either_order() {
     let orders = "import @acme/common@1 (Address)\ntype Order = { to: Address }";
@@ -365,29 +338,6 @@ fn copies_are_checked_in_either_order() {
         let e = Schema::load(dir.path().join("app/app.schema.haus"), &Nearest).expect_err(root);
         assert_eq!(e.code().map(|c| c.as_str()), Some("duplicate-package"), "{e}");
         assert!(e.to_string().contains("1.2.0") && e.to_string().contains("1.4.0"), "{e}");
-    }
-}
-
-/// Text of a `package.json` that is no version is in no message (spec §9.2),
-/// however the package is read.
-#[test]
-fn text_that_is_no_version_is_not_repeated() {
-    let dir = tempfile::tempdir().unwrap();
-    let package = dir.path().join("schemas/common");
-    write(&package.join("package.haus"), "{ name: \"@acme/common\", version: \"1.0.0\" }");
-    write(&package.join("schema.haus"), "type Address = Int");
-    write(&package.join("package.json"), "{ \"version\": \"1.0.0 do-not-print\" }");
-    let app = dir.path().join("app.schema.haus");
-    write(&app, "import @acme/common@1 (Address)\ntype Root = Address");
-    let folder = Explicit::new().folder(dir.path().join("schemas")).unwrap();
-    for (e, code) in [
-        (Explicit::new().package(&package).unwrap_err(), "package-version"),
-        (Package::read(&package).unwrap_err(), "package-version"),
-        (Schema::load(&app, &folder).unwrap_err(), "import-not-found"),
-    ] {
-        assert_eq!(e.code().map(|c| c.as_str()), Some(code), "{e}");
-        assert!(!e.to_string().contains("do-not-print"), "{e}");
-        assert!(e.to_string().contains("semantic version"), "{e}");
     }
 }
 

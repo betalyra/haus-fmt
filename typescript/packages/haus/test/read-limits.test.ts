@@ -109,10 +109,9 @@ describe("the texts of a build together", slow, () => {
     expect(codeOf(given(packages))).toBe("too-many-files")
   })
 
-  it("of a folder of packages, manifests and package.json included", async () => {
+  it("of a folder of packages, manifests included", async () => {
     const files = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [
       [`schemas/p${i}/package.haus`, manifest(i)],
-      [`schemas/p${i}/package.json`, `{"version":"1.0.0"}`],
       [`schemas/p${i}/schema.haus`, padded("type T = Int", MIB)],
     ]).flat())
     const { given, files: counted } = counting(Files.fromMap(files))

@@ -784,7 +784,7 @@ export class ModuleError extends Error {
 
 /** The largest schema, in bytes of UTF-8, a file or a text given in code (spec §13.3). */
 export const MAX_SCHEMA_BYTES = 1024 * 1024
-/** The most bytes the schema files, manifests and package.json files of one build have together (spec §13.3). */
+/** The most bytes the schema files and manifests of one build have together (spec §13.3). */
 export const MAX_BUILD_BYTES = 16 * 1024 * 1024
 /** The most entries of the directories one build lists, together, folders of packages left out (spec §13.3). */
 export const MAX_BUILD_ENTRIES = 1024 * 1024
@@ -841,14 +841,10 @@ interface Unit extends Scope {
   readonly definitions: readonly RuleDefinition[]
 }
 
-/** npm's rules for scoped names, in lowercase (spec §13.3): `@org/name`, each part starting with a letter or digit. */
-const PACKAGE_NAME = /^@([a-z0-9][a-z0-9._-]*)\/([a-z0-9][a-z0-9._-]*)$/
+const PACKAGE_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/
 
-/** A package name (spec §13.3): `@org/name` in lowercase, by npm's rules, and neither part `node_modules`. The length is checked separately. */
-export const isPackageName = (name: string): boolean => {
-  const m = PACKAGE_NAME.exec(name)
-  return m !== null && m[1] !== "node_modules" && m[2] !== "node_modules"
-}
+/** A package name (spec §13.3): `@org/name` in lowercase, each part starting with a letter or digit. The length is checked separately. */
+export const isPackageName = (name: string): boolean => PACKAGE_NAME.test(name)
 
 const majorOf = (version: string) => /^v?(\d+)/.exec(version)?.[1]
 
@@ -922,7 +918,7 @@ function loadFiles(text: string, options: ParseSchemaOptions): readonly Unit[] {
       if (!/^(@[^/]+\/|\.\.?\/)/.test(imp.module)) fail("unknown-module", `unknown module ${quoteText(imp.module)}: import std/…, a package @org/name or a file ./name`, imp.pos)
       const name = imp.module.replace(/@[0-9]+$/, "")
       if (name.startsWith("@") && !isPackageName(name)) {
-        fail("unknown-module", `${quoteText(name)} is not a package name: package names are lowercase, @org/name with a-z, 0-9, - . _, each part starting with a letter or digit and not node_modules`, imp.pos)
+        fail("unknown-module", `${quoteText(name)} is not a package name: package names are lowercase, @org/name with a-z, 0-9, - . _, each part starting with a letter or digit`, imp.pos)
       }
       importNames(imp, yield* sub(loadImport(imp, key, fail)))
     }

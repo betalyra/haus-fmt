@@ -19,7 +19,6 @@ const SUITE = join(import.meta.dirname, "../../../../test-suite/packages")
 type Entry =
   | { readonly kind: "File"; readonly path: string; readonly text: string }
   | { readonly kind: "Package"; readonly dir: string; readonly name: string; readonly version: string; readonly schema: string }
-  | { readonly kind: "Npm"; readonly dir: string; readonly json: Record<string, unknown> }
   | { readonly kind: "Link"; readonly path: string; readonly target: string }
   | { readonly kind: "Fifo"; readonly path: string }
   | { readonly kind: "Large"; readonly path: string; readonly bytes: number }
@@ -41,18 +40,14 @@ type Expect =
   | { readonly ok: true; readonly packages: readonly string[]; readonly ids: readonly Id[] }
   | { readonly ok: false; readonly code: string; readonly mentions: readonly string[]; readonly hides: readonly string[] }
 
-type Ecosystem = "core" | "cargo"
-
 interface Case {
   readonly file: string
   readonly name: string
   readonly files: readonly Entry[]
   readonly root: string
   readonly rootDir: string | undefined
-  readonly ecosystem: Ecosystem
   readonly unix: boolean
   readonly mode: Mode
-  readonly should: boolean
   readonly expect: Expect
 }
 
@@ -72,10 +67,6 @@ const string = (v: Value | undefined): string => (v?.kind === "string" ? v.value
 const strings = (v: Value | undefined): string[] => (v === undefined ? [] : v.kind === "array" ? v.items.map(string) : bad(v))
 const variant = (v: Value | undefined) => (v?.kind === "variant" ? v : bad(v))
 
-const DEPENDENCIES = ["dependencies", "peerDependencies", "devDependencies", "optionalDependencies"]
-const packageJson = (v: Value | undefined): Record<string, unknown> =>
-  Object.fromEntries([...fields(v)].map(([k, x]) => [k, DEPENDENCIES.includes(k) ? Object.fromEntries(strings(x).map((n) => [n, "*"])) : string(x)]))
-
 const entry = (v: Value): Entry => {
   const { tag, args } = variant(v)
   const s = (i: number) => string(args[i])
@@ -84,8 +75,6 @@ const entry = (v: Value): Entry => {
       return { kind: "File", path: s(0), text: s(1) }
     case "Package":
       return { kind: "Package", dir: s(0), name: s(1), version: s(2), schema: s(3) }
-    case "Npm":
-      return { kind: "Npm", dir: s(0), json: packageJson(args[1]) }
     case "Link":
       return { kind: "Link", path: s(0), target: s(1) }
     case "Fifo":
@@ -107,8 +96,6 @@ const mode = (v: Value | undefined): Mode => {
   return bad(v)
 }
 
-const bool = (v: Value | undefined): boolean => (v === undefined ? false : v.kind === "variant" && (v.tag === "True" || v.tag === "False") ? v.tag === "True" : bad(v))
-
 const expectation = (v: Value | undefined): Expect => {
   const e = variant(v)
   const f = fields(e.args[0])
@@ -128,8 +115,6 @@ const readCases = (file: string): Case[] =>
     const c = variant(v)
     if (c.tag !== "Case") bad(c)
     const f = fields(c.args[0])
-    const ecosystem = string(f.get("ecosystem"))
-    if (ecosystem !== "core" && ecosystem !== "cargo") bad(f.get("ecosystem"))
     const os = f.get("os")
     if (os !== undefined && string(os) !== "unix") bad(os)
     return {
@@ -138,10 +123,8 @@ const readCases = (file: string): Case[] =>
       files: (f.get("files")?.kind === "array" ? (f.get("files") as Extract<Value, { kind: "array" }>).items : []).map(entry),
       root: string(f.get("root")),
       rootDir: f.get("rootDir") === undefined ? undefined : string(f.get("rootDir")),
-      ecosystem: ecosystem as Ecosystem,
       unix: os !== undefined,
       mode: mode(f.get("mode")),
-      should: bool(f.get("should")),
       expect: expectation(f.get("expect")),
     }
   })
@@ -163,9 +146,6 @@ const write = (files: readonly Entry[]): string => {
       case "Package":
         file(`${e.dir}/package.haus`, `{ name: ${JSON.stringify(e.name)}, version: ${JSON.stringify(e.version)} }`)
         file(`${e.dir}/schema.haus`, e.schema)
-        break
-      case "Npm":
-        file(`${e.dir}/package.json`, JSON.stringify(e.json, null, 2))
         break
       case "Large":
         file(e.path, " ".repeat(e.bytes))
@@ -248,7 +228,6 @@ const run = (c: Case): void => {
 }
 
 const skipped = (c: Case): string | undefined => {
-  if (c.ecosystem === "cargo") return "cargo"
   if (c.unix && process.platform === "win32") return "Unix only"
   if (c.files.some((e) => e.kind === "Mode") && process.getuid?.() === 0) return "Mode as root"
   return undefined
@@ -260,7 +239,7 @@ for (const file of Object.keys(AT_LEAST)) {
   const skips: string[] = []
   describe(`package suite (test-suite/packages/${file})`, () => {
     for (const c of cases) {
-      const name = `${c.name}${c.should ? " (should)" : ""}`
+      const { name } = c
       const skip = skipped(c)
       if (skip !== undefined) {
         skips.push(`${c.name} (${skip})`)
