@@ -1,5 +1,6 @@
 import Haus.Stream.Bytes
 import Haus.Canonical
+import Haus.Built
 import Haus.Layout.Pretty
 import Haus.Layout.Format
 import Haus.Json.SchemaBased
@@ -59,6 +60,13 @@ import Lean.Data.Json
     haus-ref --haus-json-read-batch FILE  for each line `HEX` (JSON text, an envelope):
                                   `ok <canonical form>` or `err $ <code> <reason>`
     haus-ref --import-batch FILE         the same for the JSON import (spec §16.1)
+    haus-ref --limits-batch FILE         each line `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`
+                                  with limits of its own (spec §7; fuzz/src/limits.ts): KIND is
+                                  `parse` (one value), `stream`, `json-read`, `json-import`,
+                                  `json-lines`, or `write` (parsed with the default limits, then
+                                  built with the case's): `ok <canonical forms>`, a comma between
+                                  two, or `err <place> <code> <reason>`, the place being
+                                  `<line>:<column>` for `parse` and `stream`
     haus-ref --packages FILE [CASE]      run the package suite FILE (test-suite/packages/cases.haus,
                                   spec §13.3) with the reference resolver, or only the case
                                   CASE, printing its result and the files it read
@@ -858,6 +866,78 @@ def runLineBatch (f : String → String) (file : System.FilePath) : IO UInt32 :=
     if !line.isEmpty then out.putStrLn (f line)
   return 0
 
+/-- A value built again with limits `L` by the constructors (spec §7.2, §11), its parts first. -/
+partial def builtWith (L : Limits) : Value → Except Code Built
+  | .num t => Built.num L t
+  | .str s => Built.str L s
+  | .bytes bs => Built.bytes L bs
+  | .arr xs => do Built.arr L (← xs.mapM (builtWith L))
+  | .record fs => do Built.record L (← fs.mapM fun (k, v) => return (k, ← builtWith L v))
+  | .variant t xs => do Built.variant L t (← xs.mapM (builtWith L))
+
+/--
+The characters before the first byte that is no UTF-8, or `none` if there is
+no such byte: more of them than the text limit come before `invalid-utf8` (spec §7.2).
+-/
+def beforeInvalid (bytes : ByteArray) : Option Text :=
+  let rec go : List UInt8 → Option Haus.Stream.Bytes.Partial → Text → Option Text
+    | [], none, _ => none
+    | [], some _, read => some read.reverse
+    | b :: bs, part, read =>
+      match Haus.Stream.Bytes.decode1 part b with
+      | .char c => go bs none (c :: read)
+      | .more p => go bs (some p) read
+      | .bad => some read.reverse
+  go bytes.toList none []
+
+/-- One line of `--limits-batch`: `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`. -/
+def limitsLine (line : String) : String :=
+  let forms (vs : List Value) : String := s!"ok {",".intercalate (vs.map canonicalText)}"
+  let parsed (t : Text) : Except Parser.Error Value → String
+    | .ok v => forms [v]
+    | .error e => let (l, c) := position t e; s!"err {l}:{c} {e.code} {oneLine e.reason}"
+  let placed : Except (List JSON.Step × JSON.Error) (List Value) → String
+    | .ok vs => forms vs
+    | .error (p, e) => s!"err {JSON.placeText p} {e.code} {oneLine e.reason}"
+  match line.splitOn " " with
+  | [depth, number, exponent, length, kind, hex] =>
+    -- No literal of the case, nor its decimal form, is longer than this: a larger number limit means
+    -- the same, and the model would work out a power of ten of that size (`maxHexDigits`).
+    let longest := 8 * hex.length + 8
+    let L : Limits :=
+      { maxDepth := depth.toNat!, maxNumberLength := min number.toNat! longest, maxExponent := exponent.toNat!
+        maxTextLength := length.toNat! }
+    let bytes := unhex hex
+    -- The stream reader takes bytes; the others text, so what they are given is decoded first.
+    if kind == "stream" then
+      match Haus.Stream.Bytes.read { limits := L, maxText := L.maxTextLength } [bytes.toList] with
+      | (vs, none) => forms vs.toList
+      | (_, some e) => s!"err {e.line}:{e.column} {e.code} {oneLine e.reason}"
+    else match String.fromUTF8? bytes with
+    | none =>
+      let bom := (beforeInvalid bytes).any (·.head? == some '\uFEFF')
+      let start := if bom then "1:2" else "1:1"
+      let place := if kind == "parse" then start else "$"
+      let over := ((beforeInvalid bytes).getD []).length - (if bom then 1 else 0) > L.maxTextLength
+      if kind == "json-lines" then "skip the lines of a text that isn't UTF-8"
+      else if over then s!"err {place} {Code.textTooLong} a text of more than {L.maxTextLength} characters"
+      else s!"err {if kind == "parse" then "0:0" else "$"} {Code.invalidUtf8} invalid UTF-8"
+    | some s =>
+      let t := s.toList
+      match kind with
+      | "parse" => parsed t (Parser.parseTextDocument L t)
+      | "json-read" => placed ((Haus.JSON.readHausJsonAt L t).map ([·]))
+      | "json-import" => placed (((Haus.JSON.readImport L t).map ([·])).mapError (([], ·)))
+      | "json-lines" => placed (Haus.JSON.readHausJsonLinesAt L t)
+      | "write" =>
+        match Parser.parseTextDocument {} t with
+        | .error e => parsed t (.error e)
+        | .ok v => match builtWith L v with
+          | .ok b => forms [b.value]
+          | .error c => s!"err $ {c} a value built over a limit"
+      | _ => s!"crash unknown kind {kind}"
+  | _ => "crash bad line"
+
 /--
 One line of `--schema-check-batch`: `HEX`, a schema file's bytes, read by the
 reference's schema-file checker as `loadSchemaFile` reads a file: `ok`, or
@@ -1584,9 +1664,10 @@ def main : List String → IO UInt32
   | ["--haus-json-read-batch", file] => runLineBatch (readLine (Haus.JSON.readHausJsonAt {})) file
   -- The import's errors are errors in the text (§16.1), at `$`.
   | ["--import-batch", file] => runLineBatch (readLine fun t => (Haus.JSON.readImport {} t).mapError (([], ·))) file
+  | ["--limits-batch", file] => runLineBatch limitsLine file
   | ["--schema-check-batch", file] => runLineBatch schemaCheckLine file
   | [file] => do
       match parseBytes (← IO.FS.readBinFile file) with
       | .ok vs => IO.print (String.ofList (Haus.JSON.writeHausJsonLines vs)); return 0
       | .error e => IO.eprintln s!"error: {e}"; return 1
-  | _ => do IO.eprintln "usage: haus-ref FILE | --document FILE | --suite DIR | --batch DIR N | --canonical FILE | --compact FILE | --minimised FILE | --pretty FILE [INDENT WIDTH] | --canonical-batch DIR N | --write-batch LAYOUT DIR N | --time TYPE TEXT | --time-batch FILE | --schema-suite DIR [TYPES] | --schema-batch TYPES FILE | --json-suite DIR [TYPES] | --json-batch TYPES FILE | --json-read-batch TYPES FILE | --haus-json-batch FILE | --haus-json-read-batch FILE | --import-batch FILE | --schema-check-batch FILE | --packages FILE [CASE] | --packages-batch FILE | --packages-report FILE | --stream-suite DIR | --positions FILE | --equality FILE | --format-options FILE | --format-suite DIR | --format-batch STYLE INDENT WIDTH DIR N"; return 2
+  | _ => do IO.eprintln "usage: haus-ref FILE | --document FILE | --suite DIR | --batch DIR N | --canonical FILE | --compact FILE | --minimised FILE | --pretty FILE [INDENT WIDTH] | --canonical-batch DIR N | --write-batch LAYOUT DIR N | --time TYPE TEXT | --time-batch FILE | --schema-suite DIR [TYPES] | --schema-batch TYPES FILE | --json-suite DIR [TYPES] | --json-batch TYPES FILE | --json-read-batch TYPES FILE | --haus-json-batch FILE | --haus-json-read-batch FILE | --import-batch FILE | --limits-batch FILE | --schema-check-batch FILE | --packages FILE [CASE] | --packages-batch FILE | --packages-report FILE | --stream-suite DIR | --positions FILE | --equality FILE | --format-options FILE | --format-suite DIR | --format-batch STYLE INDENT WIDTH DIR N"; return 2

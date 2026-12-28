@@ -24,7 +24,8 @@ import {
 } from "../../typescript/packages/haus/dist/index.js"
 import * as h from "../../typescript/packages/haus/dist/schema.js"
 import { parseOutcome, ROC_WITHOUT, without, type Outcome } from "./schema-runners.ts"
-import { runProgram, timeoutFor } from "./spawn.ts"
+import { eachOutcome } from "./batch.ts"
+import { attempted, runProgram, timeoutFor } from "./spawn.ts"
 
 export type Mode = "write" | "read" | "haus-json-write" | "haus-json-read" | "import"
 export const MODES: readonly Mode[] = ["write", "read", "haus-json-write", "haus-json-read", "import"]
@@ -39,6 +40,8 @@ export interface JsonCase {
   readonly text: string
   /** Raw bytes instead of `text` (for input that isn't UTF-8). */
   readonly bytes?: Uint8Array | undefined
+  /** It has at most one mistake (`slipJ`), so every runner's error is at the same place. */
+  readonly slip?: boolean
 }
 
 export interface JsonRunner {
@@ -62,20 +65,13 @@ export const caseLine = (c: JsonCase) => {
  * an error is `err PLACE CODE REASON` (parseOutcome in schema-runners.ts).
  */
 function external(name: string, command: (mode: Mode, file: string) => readonly [string, readonly string[]], codes = false): JsonRunner {
-  const runRange = (mode: Mode, file: string, cases: readonly JsonCase[]): Outcome[] => {
-    const part = `${file}.${name}`
-    writeFileSync(part, cases.map((c) => caseLine(c) + "\n").join(""))
-    const [program, args] = command(mode, part)
-    const p = runProgram(name, program, args, timeoutFor(cases.length))
-    const lines = (p.stdout ?? "").split("\n").filter((l) => l !== "")
-    if (p.status === 0 && lines.length === cases.length) return lines.map((l) => parseOutcome(l, codes))
-    if (cases.length === 1) {
-      const why = p.error ? String(p.error) : p.signal ? `signal ${p.signal}` : `exit ${p.status}, ${lines.length} lines`
-      return [{ kind: "crash", reason: `CRASH (${why}): ${(p.stderr ?? "").trim().split("\n").slice(0, 3).join(" ").slice(0, 300)}` }]
-    }
-    const mid = cases.length >> 1
-    return [...runRange(mode, file, cases.slice(0, mid)), ...runRange(mode, file, cases.slice(mid))]
-  }
+  const runRange = (mode: Mode, file: string, cases: readonly JsonCase[]): Outcome[] =>
+    eachOutcome<JsonCase, Outcome>(cases, (some) => {
+      const part = `${file}.${name}`
+      writeFileSync(part, some.map((c) => caseLine(c) + "\n").join(""))
+      const [program, args] = command(mode, part)
+      return attempted(runProgram(name, program, args, timeoutFor(some.length)), some.length, (l) => parseOutcome(l, codes))
+    }, (why) => ({ kind: "crash", reason: `CRASH (${why})` }))
   return { name, run: runRange }
 }
 

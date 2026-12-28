@@ -36,9 +36,11 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { arr, bytes as hbytes, canonical, hash, num, rec, str, stringify, variant, type Value } from "../../typescript/packages/haus/dist/index.js"
 import { canonicalNumber } from "../../typescript/packages/haus/dist/number.js"
+import { claimFolder } from "./folder.ts"
 import { number as validNumber, Rng, TAGS } from "./generate.ts"
 import { external, fromWtf8Hex, type LineRunner, wtf8Hex } from "./lines.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
+import { noteFinding } from "./shrink-time.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 
@@ -90,6 +92,8 @@ const normalized = (text: string): string | undefined => canonicalNumber(text)
 export interface Facts {
   readonly mistakes: string[]
   readonly limits: string[]
+  /** Whether a text of it has an unpaired surrogate, tags included: only then may a runner say `na`. */
+  loneSurrogate: boolean
 }
 
 /** The codes a value with these facts may fail with (§11, §17): any of its mistakes or limits; empty if it must be built. */
@@ -101,7 +105,12 @@ const MAX_EXPONENT = 6144
 
 /** The facts of a tree, found again from the tree (the shrinker changes trees). */
 export function facts(t: Tree): Facts {
-  const f: Facts = { mistakes: [], limits: [] }
+  const f: Facts = { mistakes: [], limits: [], loneSurrogate: false }
+  const lone = (s: string): boolean => {
+    const is = isLoneSurrogate(s)
+    if (is) f.loneSurrogate = true
+    return is
+  }
   const go = (t: Tree): void => {
     switch (t.k) {
       case "n": {
@@ -113,14 +122,14 @@ export function facts(t: Tree): Facts {
         if (e && (e[1]!.length > 15 || Number(e[1]) > MAX_EXPONENT)) f.limits.push("exponent-too-large")
         return
       }
-      case "s": if (isLoneSurrogate(t.s)) f.mistakes.push("cannot-encode"); return
+      case "s": if (lone(t.s)) f.mistakes.push("cannot-encode"); return
       case "b": return
       case "a": return t.items.forEach(go)
       case "r": {
         const seen = new Set<string>()
         for (const [k, v] of t.fields) {
           // A key with an unpaired surrogate that is there twice is both mistakes.
-          if (isLoneSurrogate(k)) f.mistakes.push("cannot-encode")
+          if (lone(k)) f.mistakes.push("cannot-encode")
           if (seen.has(k)) f.mistakes.push("duplicate-key")
           seen.add(k)
           go(v)
@@ -129,6 +138,7 @@ export function facts(t: Tree): Facts {
       }
       case "v": {
         // A tag with an unpaired surrogate is no tag: invalid-tag, checked before it is encoded (§11).
+        lone(t.tag)
         if (!TAG_RE.test(t.tag)) f.mistakes.push("invalid-tag")
         return t.args.forEach(go)
       }
@@ -499,6 +509,7 @@ function pattern(names: readonly string[], outs: readonly string[], f: Facts): s
   const parsed = outs.map(ops)
   parsed.forEach((p, i) => {
     if (typeof p === "string" && p !== "na") problems.push(`${names[i]}: ${p.startsWith("crash") ? "crash" : "bad output"}`)
+    if (p === "na" && !f.loneSurrogate) problems.push(`${names[i]}: na, for a value its strings can hold`)
   })
   const all = parsed.flatMap((p, i) => (Array.isArray(p) ? [[names[i]!, p] as const] : []))
   // The codes the spec allows (§11, §17): a value with several mistakes or limits may fail with any of them.
@@ -549,7 +560,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const count = Number(args.count)
   const seed = Number(args.seed)
   const out = args.out!
-  mkdirSync(out, { recursive: true })
+  claimFolder(out)
   const wanted = args.runners!.split(",")
   const useLean = wanted.includes("lean")
   const runners = wanted.filter((n) => n !== "lean").map(runner)
@@ -679,6 +690,7 @@ export async function run(argv: readonly string[]): Promise<number> {
         continue
       }
       console.error(`disagreement: ${p}; shrinking`)
+      noteFinding(p)
       found.set(p, { tree: await shrink(trees[i]!, p), count: 1 })
     }
   }

@@ -12,6 +12,7 @@
 //	go-runner --json MODE FILE                       the JSON mappings
 //	go-runner --schema-check FILE                    schema files, as schema.Parse reads them
 //	go-runner --build FILE                           values built in code, then written (api.go)
+//	go-runner --limits FILE                          each case with limits of its own (limits.go)
 //	go-runner --imports FILE                         relative imports, schema.Load on file trees (api.go)
 //
 // The modes with DIR N read DIR/00000.haus … DIR/{N-1}.haus, the others a
@@ -33,7 +34,7 @@ import (
 )
 
 const usage = "usage: go-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream] | --write STYLE [--indent N] [--width N] [--stream]] DIR N" +
-	" | --stream-stdin | --time FILE | --rule FILE | --schema FILE | --all-errors FILE | --json MODE FILE | --schema-check FILE | --build FILE | --imports FILE"
+	" | --stream-stdin | --time FILE | --rule FILE | --schema FILE | --all-errors FILE | --json MODE FILE | --schema-check FILE | --build FILE | --limits FILE | --imports FILE"
 
 // root is the checkout this program was built from: the schema files and
 // extensions it reads are found there.
@@ -72,6 +73,8 @@ func run(args []string, out *bufio.Writer) error {
 		return perLine(args[1:], out, checkLine)
 	case "--build":
 		return perLine(args[1:], out, buildLine)
+	case "--limits":
+		return withLines(args[1:], out, limitLines)
 	case "--imports":
 		return perLine(args[1:], out, importLine)
 	case "--json":

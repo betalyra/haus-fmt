@@ -19,12 +19,13 @@
  *   node fuzz/src/main.ts --json …   (the same)
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
+import { claimFolder } from "./folder.ts"
 import { Rng, value as hausValue } from "./generate.ts"
 import {
-  anyJ, badEnvelopeJ, badHausValueJ, envelope, hausJsonJ, hausValueJ, mutateJ, nested, normJ, NOT_JSON, Obj, parseJ, PlainGen, single, smallerJ, textOf, wrongJ, writeJ, type J,
+  anyJ, badEnvelopeJ, badHausValueJ, envelope, hausJsonJ, hausValueJ, mutateJ, slipJ, nested, normJ, NOT_JSON, Obj, parseJ, PlainGen, single, smallerJ, textOf, wrongJ, writeJ, type J,
 } from "./json-gen.ts"
 import {
   blood, caseBytes, caseLine, effectRunner, go, jvm, lean, MODES, python, roc, rust, swift, typed, typescriptRunner, writes, zig, type JsonCase, type JsonRunner, type Mode,
@@ -33,6 +34,8 @@ import { shrinkCase } from "./schema.ts"
 import { Generator, type Env, type Type } from "./schema-gen.ts"
 import { noStepBudget } from "./step-budget.ts"
 import { schemaTexts, unfuzzed, type Outcome } from "./schema-runners.ts"
+import { depthCases } from "./json-depth.ts"
+import { mayShrink, noteFinding } from "./shrink-time.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 const SCHEMA_DIRS = [join(root, "test-suite/schema"), join(root, "fuzz/schema"), join(root, "test-suite/json"), join(root, "fuzz/json")]
@@ -57,7 +60,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const batch = Number(args.batch)
   const modes = args.modes!.split(",") as Mode[]
   for (const m of modes) if (!MODES.includes(m)) throw new Error(`unknown mode ${m} (${MODES.join(", ")})`)
-  mkdirSync(out, { recursive: true })
+  claimFolder(out)
 
   // ── the types ──────────────────────────────────────────────
   const suites = SCHEMA_DIRS.flatMap((dir) => {
@@ -121,9 +124,18 @@ export async function run(argv: readonly string[]): Promise<number> {
   /** Two errors at the same place (`$` for one in the text) with codes (spec §17): which error comes first is not fixed, but a place has one mistake. */
   const codesAt = (ref: Outcome, o: Outcome) => ref.kind === "err" && o.kind === "err" && ref.code !== undefined && o.code !== undefined && ref.place === o.place
   const sameCode = (ref: Outcome, o: Outcome) => !codesAt(ref, o) || (ref.kind === "err" && o.kind === "err" && ref.code === o.code)
-  const pattern = (mode: Mode, rs: readonly Outcome[]): string => {
+  /** For a case with one mistake: whether both name it at one place with one code. Where the JSON nests too deep is informative (spec §16.3). */
+  const sameMistake = (ref: Outcome, o: Outcome) =>
+    ref.kind !== "err" || o.kind !== "err" || ref.code === undefined || o.code === undefined ||
+    (ref.code === o.code && (ref.place === o.place || ref.code === "nesting-too-deep"))
+  const pattern = (mode: Mode, rs: readonly Outcome[], slip = false): string => {
     const ref = result(mode, rs[0]!)
-    return rs.map((o, i) => (i === 0 ? rs[0]!.kind : o.kind === "skip" ? "=" : ref !== "crash" && result(mode, o) === ref && sameCode(rs[0]!, o) ? "=" : o.kind)).join(" ")
+    return rs.map((o, i) =>
+      i === 0 ? rs[0]!.kind
+      : o.kind === "skip" ? "="
+      : ref === "crash" || result(mode, o) !== ref || !sameCode(rs[0]!, o) ? o.kind
+      : slip && !sameMistake(rs[0]!, o) ? "elsewhere"
+      : "=").join(" ")
   }
   const disagrees = (p: string) => p.startsWith("crash") || p.split(" ").slice(1).some((x) => x !== "=")
   /** The pattern of each case; an empty case without a type can't be given to the runners (an empty line), so it is skipped. */
@@ -135,6 +147,8 @@ export async function run(argv: readonly string[]): Promise<number> {
 
   /** The smallest case with the same pattern. */
   const shrink = (c: JsonCase, p: string): JsonCase => {
+    // A smaller one may have a second mistake, and then either place is right.
+    if (p.includes("elsewhere")) return c
     if (writes(c.mode)) {
       const small = shrinkCase(c, p, (cs) => patterns(c.mode, cs.map((x) => ({ ...c, text: x.text }))))
       return { ...c, text: small.text }
@@ -194,6 +208,7 @@ export async function run(argv: readonly string[]): Promise<number> {
           if (r.chance(0.04)) return ofText(textOf(r, deepHausJson(), 0.05))
           const v = single(anyHaus())
           let inner: J = v ? hausValueJ(v) : badHausValueJ(r)
+          if (v && r.chance(0.3)) return { ...ofText(writeJ(slipJ(r, envelope(inner)))), slip: true }
           if (r.chance(0.3)) inner = mutateJ(r, inner, badHausValueJ)
           const j = r.chance(0.1) ? badEnvelopeJ(r, inner) : envelope(inner)
           return ofText(textOf(r, j, 0.08))
@@ -226,6 +241,10 @@ export async function run(argv: readonly string[]): Promise<number> {
           const e = i < fromLean ? sources[i]! : pickEntry()
           const w = i < fromLean ? written[i]! : undefined
           let j: J | undefined = w?.kind === "ok" ? parseJ(w.text) : undefined
+          if (j !== undefined && r.chance(0.4)) {
+            cases.push({ ...ofText(writeJ(slipJ(r, j)), e), slip: true })
+            continue
+          }
           if (j !== undefined && r.chance(0.4)) j = mutateJ(r, j, wrongJ)
           if (j === undefined) j = plainGen.get(e.suite)!.value(r, { ref: e.type }, { miss: missRate(), maxDepth: r.pick([1, 2, 3, 4, 6]), deep: deepness() })
           if (r.chance(0.01)) {
@@ -243,8 +262,15 @@ export async function run(argv: readonly string[]): Promise<number> {
     }
   }
 
+  /** The JSON that Lean writes for haus texts of the depth schema. */
+  const writtenByLean = (texts: readonly string[]): string[] =>
+    runners[0]!.run("write", join(out, "depth-cases.txt"), texts.map((text) => ({ mode: "write", suite: "depth", type: "Node", text }))).map((o) => {
+      if (o.kind !== "ok") throw new Error(`lean doesn't write a part of json-depth.ts: ${o.reason}`)
+      return o.text
+    })
+
   // ── run ────────────────────────────────────────────────────
-  console.log(`seed ${seed}: ${count} cases per mode (${modes.join(", ")}; ${entries.length} types in ${envs.size} schema files) through ${runners.map((x) => x.name).join(", ")}`)
+  console.log(`seed ${seed}: ${count} random cases per mode, and the nestings at the depth limit (${modes.join(", ")}; ${entries.length} types in ${envs.size} schema files) through ${runners.map((x) => x.name).join(", ")}`)
   const found = new Map<string, { case: JsonCase; pattern: string; outcomes: Outcome[]; hits: number }>()
   const coverage: string[] = []
   for (const mode of modes) {
@@ -252,9 +278,14 @@ export async function run(argv: readonly string[]): Promise<number> {
     let accepted = 0
     /** Errors whose codes were compared: lean's and another runner's, at the same place. */
     let codesCompared = 0
+    /** Errors whose places were compared: of cases with one mistake. */
+    let placesCompared = 0
     let before = found.size
-    for (let done = 0; done < count; done += batch) {
-      const cases = generate(mode, Math.min(batch, count - done))
+    /** First the complete list of nestings at the depth limit, then random cases. */
+    const listed = mode === "write" || mode === "read" ? depthCases(mode, writtenByLean) : []
+    for (let done = -1; done < count; done = done < 0 ? 0 : done + batch) {
+      const cases = done < 0 ? listed : generate(mode, Math.min(batch, count - done))
+      if (cases.length === 0) continue
       const results = runAll(mode, cases)
       results.forEach((rs, i) => {
         const c = cases[i]!
@@ -264,17 +295,19 @@ export async function run(argv: readonly string[]): Promise<number> {
         stat.total++
         if (rs[0]!.kind === "ok") (stat.ok++, accepted++)
         if (rs.slice(1).some((o) => codesAt(rs[0]!, o))) codesCompared++
-        const p = pattern(mode, rs)
+        if (c.slip && rs[0]!.kind === "err") placesCompared++
+        const p = pattern(mode, rs, c.slip)
         if (!disagrees(p)) return
         const groupKey = `${mode} ${typedKey(c)} ${p}`
         const seen = found.get(groupKey)
         if (seen) return void seen.hits++
+        noteFinding(groupKey)
         const small = shrink(c, p)
         found.set(groupKey, { case: small, pattern: p, outcomes: runAll(mode, [small])[0]!, hits: 1 })
       })
       process.stdout.write(`  ${mode}: ${Math.min(done + batch, count)} cases, ${found.size - before} disagreements\n`)
     }
-    const line = `${mode}: ${accepted} accepted, ${count - accepted} rejected (by lean); ${codesCompared} error codes compared (at the same place); ${found.size - before} disagreements`
+    const line = `${mode}: ${accepted} accepted, ${count + listed.length - accepted} rejected (by lean); ${codesCompared} error codes compared (at the same place), ${placesCompared} places (of a single mistake); ${found.size - before} disagreements`
     console.log(line)
     coverage.push(line)
     if (mode === "write" || mode === "read") {
@@ -315,7 +348,7 @@ function shrinkJson(c: JsonCase, p: string, patterns: (cs: readonly JsonCase[]) 
   if (c.bytes) {
     let best = c.bytes
     let size = Math.max(1, best.length >> 1)
-    for (let round = 0; round < 400 && best.length > 1; round++) {
+    for (let round = 0; round < 400 && best.length > 1 && mayShrink(); round++) {
       const candidates: JsonCase[] = []
       for (let at = 0; at < best.length; at += size) candidates.push({ ...c, bytes: Uint8Array.from([...best.subarray(0, at), ...best.subarray(at + size)]) })
       const i = patterns(candidates).findIndex((q) => q === p)
@@ -327,7 +360,7 @@ function shrinkJson(c: JsonCase, p: string, patterns: (cs: readonly JsonCase[]) 
   }
   let j = parseJ(c.text)
   if (j !== undefined && patterns([withText(writeJ(j))])[0] === p) {
-    for (let round = 0; round < 300; round++) {
+    for (let round = 0; round < 300 && mayShrink(); round++) {
       const seen = new Set<string>()
       const candidates = [...smallerJ(j)].map((x) => writeJ(x)).filter((t) => !seen.has(t) && seen.add(t)).sort((x, y) => x.length - y.length).slice(0, 400)
       if (candidates.length === 0) break
@@ -341,7 +374,7 @@ function shrinkJson(c: JsonCase, p: string, patterns: (cs: readonly JsonCase[]) 
   let best = [...c.text]
   let size = Math.max(1, best.length >> 1)
   let start = 0
-  for (let round = 0; round < 600 && best.length > 1; round++) {
+  for (let round = 0; round < 600 && best.length > 1 && mayShrink(); round++) {
     const candidates: JsonCase[] = []
     const chunks = Math.ceil(best.length / size)
     for (let k = 0; k < 400 && start + k < chunks; k++) {

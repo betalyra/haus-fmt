@@ -8,6 +8,9 @@
 //! --stream-stdin` reads one stream from standard input and prints `ok COUNT`
 //! (the timing suite's flat-memory check).
 //!
+//! `--limits FILE` is the limits fuzzer's mode (fuzz/src/limits.ts), a case a
+//! line with limits of its own: see `limit_line`.
+//!
 //! The formatter fuzzer (`main.ts --format`) uses two more modes:
 //! `--format STYLE [--indent N] [--width N] DIR N` formats each file in the
 //! layout STYLE (`pretty`, `compact` or `minimised`) and prints `ok` and the
@@ -73,9 +76,12 @@ fn chunks(bytes: &[u8], i: usize) -> Vec<&[u8]> {
 }
 
 fn streamed(bytes: &[u8], i: usize) -> Result<Vec<Value>, haus::SyntaxError> {
-    let mut reader = haus::stream::Reader::default();
+    read_all(haus::stream::Reader::default(), chunks(bytes, i))
+}
+
+fn read_all(mut reader: haus::stream::Reader, chunks: Vec<&[u8]>) -> Result<Vec<Value>, haus::SyntaxError> {
     let mut values = Vec::new();
-    for chunk in chunks(bytes, i) {
+    for chunk in chunks {
         values.extend(reader.push(chunk)?);
     }
     values.extend(reader.finish()?);
@@ -137,6 +143,80 @@ fn style(name: &str) -> haus::Style {
     }
 }
 
+fn unhex(hex: &str) -> Vec<u8> {
+    let digit = |c: u8| if c.is_ascii_digit() { c - b'0' } else { c - b'a' + 10 };
+    hex.as_bytes().chunks(2).map(|p| digit(p[0]) * 16 + digit(p[1])).collect()
+}
+
+/// An error of haus text: `err LINE:COLUMN CODE REASON`.
+fn text_error(e: haus::SyntaxError) -> String {
+    format!("err {}:{} {} {}", e.line, e.column, e.code, e.reason)
+}
+
+/// An error of JSON or of a value: its path, and its place in the text if it has one.
+fn placed_error(e: haus::Error) -> String {
+    match e {
+        haus::Error::Syntax(e) => format!("err $:{}:{} {} {}", e.line, e.column, e.code, e.reason),
+        haus::Error::Decode(e) => format!("err {} {} {e}", e.place(), e.code),
+        haus::Error::Encode(e) => format!("err {} {} {e}", e.place(), e.code),
+        haus::Error::Io(e) => format!("crash {e}"),
+    }
+}
+
+fn forms(values: Vec<Value>) -> String {
+    values.iter().map(haus::canonical).collect::<Vec<_>>().join(",")
+}
+
+/// With `--limits`: case `i`, `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`,
+/// with these limits. KIND says what is done with the bytes: `parse` (one
+/// value), `stream` (in pieces), `json-read` and `json-lines`
+/// (self-describing JSON), `json-import`, or `write`: parsed with the default
+/// limits, then encoded with the case's. Prints `ok` and the canonical forms,
+/// a comma between two, an error, or `skip` for bytes the function doesn't take.
+fn limit_line(line: &str, i: usize) -> String {
+    let [depth, number, exponent, length, kind, hex] = line.split(' ').collect::<Vec<_>>()[..] else {
+        return "crash bad line".into();
+    };
+    let limits = haus::Limits {
+        max_depth: depth.parse().expect("DEPTH"),
+        max_number_length: number.parse().expect("NUMBERLENGTH"),
+        max_exponent: exponent.parse().expect("EXPONENT"),
+        max_text_length: length.parse().expect("TEXTLENGTH"),
+    };
+    let bytes = unhex(hex);
+    // The JSON readers take text: bytes that are none are no input of theirs.
+    let text = || std::str::from_utf8(&bytes).map_err(|_| "skip not UTF-8".to_string());
+    let out = match kind {
+        "parse" => match std::str::from_utf8(&bytes) {
+            Ok(text) => haus::parse_one_with(text, &limits).map(|v| haus::canonical(&v)).map_err(text_error),
+            // Not UTF-8: only the function that takes bytes can say which error comes first.
+            Err(_) => haus::parse_bytes_with(&bytes, &limits).map(forms).map_err(text_error),
+        },
+        "stream" => {
+            let reader = haus::stream::Reader::new(haus::stream::Options { limits, ..Default::default() });
+            // The pieces of a long text are of 64 KiB.
+            let pieces = if bytes.len() > 1 << 20 { bytes.chunks(1 << 16).collect() } else { chunks(&bytes, i) };
+            read_all(reader, pieces).map(forms).map_err(text_error)
+        }
+        "json-read" => text().and_then(|t| {
+            haus::json::from_haus_json_with(t, &limits).map(|v| haus::canonical(&v)).map_err(placed_error)
+        }),
+        "json-import" => text()
+            .and_then(|t| haus::json::import_json_with(t, &limits).map(|v| haus::canonical(&v)).map_err(placed_error)),
+        "json-lines" => {
+            haus::json::haus_values(&bytes[..], limits).collect::<Result<Vec<_>, _>>().map(forms).map_err(placed_error)
+        }
+        "write" => haus::parse_bytes(&bytes).map_err(text_error).and_then(|vs| match &vs[..] {
+            [v] => haus::Encode::encode_with(v, haus::Encoder::new(&limits))
+                .map(|v| haus::canonical(&v))
+                .map_err(|e| placed_error(haus::Error::Encode(e))),
+            _ => Err("crash not a single value".into()),
+        }),
+        _ => Err("crash unknown kind".into()),
+    };
+    out.map_or_else(|e| e, |forms| format!("ok {forms}")).replace(['\n', '\r'], " ")
+}
+
 enum Mode {
     Parse,
     Stream,
@@ -145,7 +225,7 @@ enum Mode {
     Write(haus::Style),
 }
 
-const USAGE: &str = "usage: fuzz_runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream] | --write STYLE [--stream]] DIR N";
+const USAGE: &str = "usage: fuzz_runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream] | --write STYLE [--stream]] DIR N | --limits FILE";
 
 /// With `--stream-stdin` (the timing suite's flat-memory check): one stream
 /// from standard input through `haus::stream::values`, each value dropped as
@@ -166,6 +246,15 @@ fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     if args == ["--stream-stdin"] {
         println!("{}", stream_stdin());
+        return;
+    }
+    if let [flag, file] = &args[..]
+        && flag == "--limits"
+    {
+        let mut out = BufWriter::new(std::io::stdout().lock());
+        for (i, line) in fs::read_to_string(file).expect("read FILE").lines().enumerate() {
+            writeln!(out, "{}", limit_line(line, i)).unwrap();
+        }
         return;
     }
     assert!(args.len() >= 2, "{USAGE}");

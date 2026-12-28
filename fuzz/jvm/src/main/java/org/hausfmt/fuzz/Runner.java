@@ -40,6 +40,7 @@ import org.hausfmt.Value;
  * jvm-runner --time FILE                                          StdTime.check (TimeMode)
  * jvm-runner --rule FILE                                          the codecs of ext.money and ext.geo (RuleMode)
  * jvm-runner --build FILE                                         values built in code, then written (ApiModes)
+ * jvm-runner --limits FILE                                        each case with limits of its own (LimitsMode)
  * jvm-runner --imports FILE                                       relative imports, Schema.load on file trees (ApiModes)
  * jvm-runner --strings FILE                                       the APIs that take a String (ApiModes)
  * </pre>
@@ -71,7 +72,7 @@ public final class Runner {
       "usage: jvm-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream]"
           + " | --write STYLE [--indent N] [--width N] [--stream]] DIR N"
           + " | --json MODE FILE | --time FILE | --rule FILE | --schema FILE | --schema-check FILE"
-          + " | --build FILE | --imports FILE | --strings FILE | --stream-stdin";
+          + " | --build FILE | --limits FILE | --imports FILE | --strings FILE | --stream-stdin";
   private static final int[] CHUNKS = {1, 2, 3, 5, 8, 13, 64};
 
   private Runner() {}
@@ -140,6 +141,10 @@ public final class Runner {
     }
     if (args.length == 2 && args[0].equals("--build")) {
       perLine(Paths.get(args[1]), ApiModes::buildLine, out);
+      return;
+    }
+    if (args.length == 2 && args[0].equals("--limits")) {
+      perLine(Paths.get(args[1]), LimitsMode.lines(), out);
       return;
     }
     if (args.length == 2 && args[0].equals("--imports")) {
@@ -273,19 +278,25 @@ public final class Runner {
 
   /** The chunks of case i, the same in every runner: chunk k has size CHUNKS[(i + k) % 7]. */
   private static List<Value> streamed(byte[] src, int i) throws IOException {
-    List<byte[]> chunks = new ArrayList<>();
-    for (int at = 0, k = 0; at < src.length; k++) {
-      int end = Math.min(src.length, at + CHUNKS[(i + k) % CHUNKS.length]);
-      chunks.add(Arrays.copyOfRange(src, at, end));
-      at = end;
-    }
     List<Value> values = new ArrayList<>();
-    try (StreamReader r = new StreamReader(new Chunks(chunks))) {
+    try (StreamReader r = new StreamReader(pieces(src, i))) {
       for (Value v; (v = r.read()) != null; ) {
         values.add(v);
       }
     }
     return values;
+  }
+
+  /** The chunks of case i as an input, or pieces of 64 KiB of a text over 1 MiB (LimitsMode). */
+  static InputStream pieces(byte[] src, int i) {
+    List<byte[]> chunks = new ArrayList<>();
+    for (int at = 0, k = 0; at < src.length; k++) {
+      int size = src.length > 1 << 20 ? 1 << 16 : CHUNKS[(i + k) % CHUNKS.length];
+      int end = Math.min(src.length, at + size);
+      chunks.add(Arrays.copyOfRange(src, at, end));
+      at = end;
+    }
+    return new Chunks(chunks);
   }
 
   /** One stream from standard input, each value dropped as it comes: {@code ok COUNT}. */

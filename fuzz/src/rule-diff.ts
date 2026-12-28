@@ -8,7 +8,12 @@
  *   node fuzz/src/rule-diff.ts [--count N] [--seed S] [--batch B] [--out DIR] [--no-ref]
  *                              [--runners NAME,…] [--runner NAME=COMMAND]…
  *                              [--limit MS] [--limit-per-file MS] [--limit-per-hostile MS] [--hang-budget MIN]
- *                              [--hostile] [--categories A,B] [--hostile-share P]
+ *                              [--hostile] [--categories A,B] [--hostile-share P] [--no-list]
+ *
+ * Before the random files comes the complete list of rule-list.ts: every
+ * operator on every edge value, the same in every run, whose results are known
+ * without an engine. Each runner is compared with those, Lean too.
+ * `--count 0` runs only the list, `--no-list` (and `--hostile`) only the files.
  *
  * Runners: `ts` (node fuzz/src/rule-runner-ts.ts) by default, and `ref`, the
  * PARTIAL derivation reference (rule-ref.ts), which judges only the files in
@@ -20,7 +25,7 @@
  *   --runner rust=rust/target/release/examples/rule_runner   (cargo build --release -p haus-fmt-schema --example rule_runner)
  *   --runner lean=spec/lean/.lake/build/bin/haus-rulelang
  *
- * The first runner other than `ref` is the one the others are compared with.
+ * Lean, when it runs, is the one the others are compared with; else the first runner other than `ref`.
  *
  * Cost is checked too, as a bug every engine shares looks like agreement: a
  * runner gets `--limit` ms for a batch, and `--limit-per-file` ms more for
@@ -47,13 +52,16 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { loadRules } from "../../typescript/packages/haus/dist/rules/batch.js"
+import { claimFolder } from "./folder.ts"
 import { generateFile, rng, type GenFile } from "./rule-gen.ts"
 import { HOSTILE, generateHostile, type Category } from "./rule-hostile.ts"
 import { KNOWN_RULES } from "./known.ts"
+import { differs, ruleList, smaller } from "./rule-list.ts"
 import { hasTwoReadings } from "./rule-ref.ts"
-import { RULE_RUNNERS } from "./rule-runners.ts"
+import { RULE_RUNNERS, strayLine } from "./rule-runners.ts"
 import { runProgram } from "./spawn.ts"
 import { saysStepBudget } from "./step-budget.ts"
+import { mayShrink } from "./shrink-time.ts"
 
 const { values: args } = parseArgs({
   options: {
@@ -70,6 +78,7 @@ const { values: args } = parseArgs({
     hostile: { type: "boolean", default: false },
     categories: { type: "string" },
     "hostile-share": { type: "string", default: "0.02" },
+    "no-list": { type: "boolean", default: false },
     "hang-budget": { type: "string", default: "10" },
   },
 })
@@ -99,7 +108,7 @@ const runners: Runner[] = [
   ...(args.runner ?? []).map((r) => ({ name: r.slice(0, r.indexOf("=")), command: r.slice(r.indexOf("=") + 1).split(" ").filter((x) => x !== "") })),
   ...(args["no-ref"] ? [] : [{ name: "ref", command: ["node", join(root, "fuzz/src/rule-ref.ts")] }]),
 ]
-const primary = runners.find((r) => r.name !== "ref")!
+const primary = runners.find((r) => r.name === "lean") ?? runners.find((r) => r.name !== "ref")!
 
 // ── findings ─────────────────────────────────────────────────
 
@@ -159,15 +168,15 @@ function run(r: Runner, dir: string, files: readonly GenFile[]): Run {
   const ms = Math.round(performance.now() - start)
   if (p.error && !p.hung) throw new Error(`${r.name}: ${p.error.message}`)
   const lines = new Map<string, string[]>()
-  for (const line of (p.stdout ?? "").split("\n")) {
-    if (line === "") continue
+  const printed = (p.stdout ?? "").split("\n").filter((l) => l !== "")
+  for (const line of printed) {
     const k = line.slice(0, 5)
     lines.set(k, [...(lines.get(k) ?? []), line])
   }
   const stderr = (p.stderr ?? "").trim()
   const said = stderr.split("\n").slice(-2).join(" | ").slice(0, 200) || "no message"
   const oom = /out of memory|MemoryError|memory allocation failed|failed to allocate/i.test(stderr) ? "out of memory: " : ""
-  const failure = p.hung ? `over its time limit (${limit} ms)` : p.signal ? `killed by ${p.signal} (${oom}${said})` : p.status !== 0 ? `exit ${p.status} (${oom}${said})` : undefined
+  const failure = p.hung ? `over its time limit (${limit} ms)` : p.signal ? `killed by ${p.signal} (${oom}${said})` : p.status !== 0 ? `exit ${p.status} (${oom}${said})` : strayLine(printed)
   return { lines, ms, ...(failure !== undefined ? { failure } : {}) }
 }
 
@@ -256,7 +265,8 @@ function answer(r: Runner, files: readonly GenFile[], idx: readonly number[], go
     if (lines.has(key(n))) continue
     writeBatch(alone, [files[n]!])
     take([n], run(r, alone, [files[n]!]).lines, lines)
-    if (!lines.has(key(n))) lines.set(key(n), [])
+    if (lines.has(key(n))) report({ runner: r.name, why: `${r.name} left out a file of a batch of ${idx.length} that it answers alone`, files: [files[n]!] })
+    else lines.set(key(n), [])
   }
 }
 
@@ -326,7 +336,7 @@ function shrink(f: GenFile, o: Runner, dir: string, kind: string): GenFile {
   if (f.hostile) return f // a worst-case file is its structure, and shrinking its hundreds of definitions takes long
   const same = (g: GenFile) => disagreement(g, o, dir)?.split(":")[0] === kind
   let best = f
-  for (let progress = true; progress;) {
+  for (let progress = true; progress && mayShrink();) {
     progress = false
     const blocks = best.text.trimEnd().split("\n\n")
     for (let i = 0; i < blocks.length && blocks.length > 1; i++) {
@@ -345,11 +355,53 @@ function shrink(f: GenFile, o: Runner, dir: string, kind: string): GenFile {
   return best
 }
 
+// ── the complete list ────────────────────────────────────────
+
+/** A runner's lines for a file of the list, without its number. */
+const said = (lines: readonly string[] | undefined) => (lines ?? []).map((l) => l.slice(6))
+const lineOf = (lines: readonly string[], at: number) => (lines[at] === undefined ? "no line" : `"${lines[at].slice(0, 200)}"`)
+
+/** What a runner says of a file of the list that isn't so, on as little of the file as still shows it. */
+function wrongOnList(o: Runner, f: GenFile, got: readonly string[]): Found | undefined {
+  const d = differs(f, got)
+  if (d === undefined) return undefined
+  const [file, lines] = (mayShrink() ? smaller(f, d.at) : []).reduce<readonly [GenFile, readonly string[]]>((best, g) => {
+    writeBatch(scratch, [g])
+    const again = said(run(o, scratch, [g]).lines.get(key(0)))
+    return differs(g, again) === undefined ? best : [g, again]
+  }, [f, got])
+  const at = differs(file, lines)!.at
+  const value = at > 0 && file.cases[at - 1] !== undefined ? ` for ${file.cases[at - 1]!.type} ${file.cases[at - 1]!.s.slice(0, 200)}` : ""
+  return { runner: o.name, why: `list: ${o.name} ${lineOf(lines, at)}, it must be ${lineOf(file.expect!, at)}${value} (${d.count} of the file's ${f.expect!.length} lines are wrong)`, files: [file] }
+}
+
+/** The complete list through every runner but the reference, whose scope it isn't. */
+function runList(): void {
+  const list = ruleList()
+  console.log(`the complete list: ${list.files.length} files (${list.refused} that must be refused), ${list.parts.reduce((n, p) => n + p.cases, 0)} cases: ${list.parts.map((p) => `${p.name} ${p.cases}`).join(", ")}`)
+  const start = performance.now()
+  for (let from = 0; from < list.files.length; from += 500) {
+    const files = list.files.slice(from, from + 500)
+    writeBatch(dir, files)
+    for (const o of runners) {
+      if (o.name === "ref") continue
+      const got = runBatch(o, dir, files, "list")
+      files.forEach((f, n) => {
+        if (got.unknown.has(key(n))) return
+        const d = wrongOnList(o, f, said(got.lines.get(key(n))))
+        if (d !== undefined) report(d)
+      })
+    }
+  }
+  console.log(`the complete list took ${Math.round((performance.now() - start) / 1000)} s; ${total} wrong files and failed batches`)
+}
+
 // ── run ──────────────────────────────────────────────────────
 
 const limits = limitBase > 0 ? `a limit of ${limitBase} ms + ${limitPerFile} ms per file (${limitPerHostile} ms per worst-case file)` : "no time limit"
 const what = hostile ? `worst-case files (${categories.join(", ")})` : `generated rules files (${share * 100}% worst-case)`
 console.log(`seed ${seed}: ${count} ${what} through ${runners.map((r) => r.name).join(", ")} (compared with ${primary.name}), batches of ${batch}, ${limits}`)
+claimFolder(out)
 const r = rng(seed)
 const dir = join(out, "batch")
 const scratch = join(out, "shrink")
@@ -363,6 +415,13 @@ const linesOf = (b: BatchLines, k: string) => {
 }
 /** Why the run stopped early: a runner over its budget of timeouts or failed runs (spawn.ts). */
 let stopped: string | undefined
+if (!hostile && !args["no-list"]) {
+  try {
+    runList()
+  } catch (e) {
+    stopped = (e as Error).message
+  }
+}
 for (let done = 0, b = 0; done < count && stopped === undefined; done += batch, b++) {
   const n = Math.min(batch, count - done)
   const category = hostile ? categories[b % categories.length]! : "mixed"
@@ -438,7 +497,6 @@ console.log(`${cases} cases checked by ${primary.name}; the reference judged ${j
 console.log(`${unconfirmed.length} rejections as rule-invalid the reference didn't find at first: ${unconfirmed.length - deeper.length} confirmed with longer texts, ${deeper.length - stillUnconfirmed.length} by the prototype's witness; ${stillUnconfirmed.length} unconfirmed (not counted, written out)`)
 console.log("batch times in ms, the slowest / the median (batches):")
 for (const [name, byCategory] of times) console.log(`  ${name}: ${[...byCategory].map(([c, ms]) => `${c} ${Math.max(...ms)} / ${median(ms)} (${ms.length})`).join(", ")}`)
-mkdirSync(out, { recursive: true })
 stillUnconfirmed.slice(0, 20).forEach((f, n) => writeFileSync(join(out, `unconfirmed-${seed}-${n}.rules`), f.text))
 for (const [name, n] of limitHits) console.log(`known (fuzz/src/known.ts): ${name}, other limits on ${n} files`)
 for (const [name, { files, failed }] of knownHits) {

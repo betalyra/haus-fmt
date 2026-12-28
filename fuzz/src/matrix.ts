@@ -261,6 +261,10 @@ export async function runMatrix(o: MatrixOptions): Promise<boolean> {
       for (let n = from; n <= (o.quick ? quick : full); n = Math.round(n * (c.factor ?? 2))) inputs.push(at(n))
       const t1 = Date.now()
       const result = await measure(target, { inputs, at, outcome: outcome(tool), expected: c.expect ?? ["ok"], strict: c.refusable ? { limits: LIMITS } : {} })
+      const most = c.mostMb?.(o.quick ? quick : full)
+      if (most !== undefined && result.verdict.kind === "pass" && result.peakMb > most) {
+        result.verdict = { kind: "fail", why: `${result.peakMb.toFixed(0)} MB of memory, at most ${most.toFixed(0)} MB for this input` }
+      }
       const row: Row = { ...result, names: [b.name, id, fmtMs(Date.now() - t1)] }
       rows.push(row)
       const entry = KNOWN.find((k) => k.bindings.includes(b.name) && k.cells.includes(id))

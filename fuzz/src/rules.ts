@@ -3,12 +3,12 @@
  * spec/rules.md): generated values and near misses of @haus-fmt/money,
  * @haus-fmt/geo, @haus-fmt/net and std/uuid, decoded as whole values (rules.md Appendix A,
  * `=TYPE HEX`) with their schemas (test-suite/rules/schemas/, byte for byte
- * the live files) by every rule-language runner, compared line by line:
+ * the live files), and of fuzz/rules/costly.schema.haus, by every rule-language runner, compared line by line:
  * verdict, place and message, or the error code. The first runner is the one
  * the others are compared with (Lean's model, when it is given). See
  * ../README.md, "Rules".
  *
- *   node fuzz/src/rules.ts [--count N] [--seed S] [--schemas money,geo,net,std-uuid] [--runners lean,rust,…] [--out DIR]
+ *   node fuzz/src/rules.ts [--count N] [--seed S] [--schemas money,geo,net,std-uuid,costly] [--runners lean,rust,…] [--out DIR]
  *
  * `--count` is the number of cases for each schema. The runners are those of
  * rule-diff.ts (rule-runners.ts), with TypeScript's always.
@@ -16,8 +16,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
+import { claimFolder } from "./folder.ts"
 import { COMMENTS, Rng } from "./generate.ts"
-import { RULE_RUNNERS } from "./rule-runners.ts"
+import { RULE_RUNNERS, strayLine } from "./rule-runners.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 import { saysStepBudget } from "./step-budget.ts"
 
@@ -38,16 +39,20 @@ const root = new URL("../..", import.meta.url).pathname
 // ── the schemas ──────────────────────────────────────────────
 
 interface Suite {
-  /** The schema's name in test-suite/rules/schemas/. */
+  /** The schema's name in `folder`. */
   readonly name: string
+  readonly folder: string
   readonly types: readonly string[]
 }
 
+const OFFICIAL = "test-suite/rules/schemas"
 const SUITES: readonly Suite[] = [
-  { name: "money", types: ["Money", "Currency"] },
-  { name: "geo", types: ["LatLng", "BBox"] },
-  { name: "std-uuid", types: ["Uuid"] },
-  { name: "net", types: ["Url", "Email", "Ipv4", "Ipv6", "Ip"] },
+  { name: "money", folder: OFFICIAL, types: ["Money", "Currency"] },
+  { name: "geo", folder: OFFICIAL, types: ["LatLng", "BBox"] },
+  { name: "std-uuid", folder: OFFICIAL, types: ["Uuid"] },
+  { name: "net", folder: OFFICIAL, types: ["Url", "Email", "Ipv4", "Ipv6", "Ip"] },
+  // Not official: rules that cost as much as they may, on small values.
+  { name: "costly", folder: "fuzz/rules", types: ["Plain", "Plains", "Texts", "Hidden"] },
 ]
 
 interface Case {
@@ -554,6 +559,11 @@ const netValue = (tag: string, text: (r: Rng) => string) => (r: Rng): string => 
   ])
 }
 
+// ── generating: costly ───────────────────────────────────────
+
+const plain = (r: Rng): string => r.pick(["A", "A", "A", "B", "B", "C", "Zz", "Nocapitals", "A1", "Aaaa", "Aaaaaaaaaaaaaaa", "A(1)", "None", "1"])
+const texts = (r: Rng): string => call(r, "T", [quoted(r, r.pick(["", "1", "12a", "é", "a", "a b", "1234", "a1", "999 -", "x".repeat(r.int(60))]))])
+
 // ── generating: cases ────────────────────────────────────────
 
 const valueFor: Record<string, (r: Rng) => string> = {
@@ -567,6 +577,11 @@ const valueFor: Record<string, (r: Rng) => string> = {
   Ipv4: netValue("Ipv4", ipv4Text),
   Ipv6: netValue("Ipv6", ipv6Text),
   Ip: netValue("Ip", (r) => (r.chance(0.5) ? ipv4Text(r) : ipv6Text(r))),
+  Plain: plain,
+  // A decode may take 1,024 steps beside those for its values, so only a long list of the costliest one is near the budget.
+  Plains: (r) => `[${(r.chance(0.2) ? Array(100 + r.int(200)).fill("A") : Array.from({ length: r.int(12) }, () => (r.chance(0.8) ? r.pick(["A", "B"]) : plain(r)))).join(", ")}]`,
+  Texts: texts,
+  Hidden: (r) => `B${chars(r, "ab", r.pick([0, 3, 40, 300, 500]))}${r.pick(["a", "a", "a", "b"])}${chars(r, "ab", 28)}`,
 }
 
 function generate(r: Rng, s: Suite): Case {
@@ -609,12 +624,16 @@ function runAll(s: Suite, schema: string, cases: readonly Case[]): string[][] {
   }
   const byRunner = runners.map((r) => {
     const p = runProgram(r.name, r.command[0]!, [...r.command.slice(1), dir, String(files)], timeoutFor(cases.length))
+    const printed = (p.stdout ?? "").split("\n").filter((l) => l !== "")
+    const stray = p.status === 0 ? strayLine(printed) : undefined
+    if (stray !== undefined) throw new Error(`${r.name} on ${s.name}: ${stray}`)
     const verdicts = new Map<string, string>()
-    for (const line of (p.stdout ?? "").split("\n")) {
+    for (const line of printed) {
       const m = /^(\d{5}) (\d+) (.*)$/.exec(line)
       if (m) verdicts.set(`${Number(m[1]) * PER_FILE + Number(m[2])}`, saysStepBudget(line) ? "crash (step-budget)" : m[3]!)
       else if (/^\d{5} load err /.test(line)) throw new Error(`${r.name}: the schema ${s.name} doesn't load: ${line}`)
     }
+    if (p.status !== 0 && verdicts.size === cases.length) throw new Error(`${r.name} on ${s.name}: every case answered, but ${p.signal ?? `exit ${p.status}`}`)
     return cases.map((_, i) => verdicts.get(String(i)) ?? `crash${p.signal ? ` (${p.signal})` : p.status ? ` (exit ${p.status})` : ""}`)
   })
   return cases.map((_, i) => byRunner.map((vs) => vs[i]!))
@@ -632,13 +651,14 @@ const show = (v: string) => v.replace(/^(no|at \S+) ([0-9a-f]+)$/, (_, head: str
 // ── run ──────────────────────────────────────────────────────
 
 const BATCH = 50_000
+claimFolder(out)
 const KEPT_PER_PATTERN = 3
 const suites = SUITES.filter((s) => !args.schemas || args.schemas.split(",").includes(s.name))
 console.log(`seed ${seed}: ${count} cases per schema (${suites.map((s) => s.name).join(", ")}) through ${runners.map((r) => r.name).join(", ")}`)
 const found: { readonly suite: Suite; readonly case: Case; readonly pattern: string; readonly verdicts: readonly string[] }[] = []
 const keptPerPattern = new Map<string, number>()
 for (const s of suites) {
-  const schema = readFileSync(join(root, `test-suite/rules/schemas/${s.name}.schema.haus`), "utf8")
+  const schema = readFileSync(join(root, s.folder, `${s.name}.schema.haus`), "utf8")
   const rng = new Rng(seed * 31 + s.name.length)
   const stats = new Map(s.types.map((t) => [t, { ok: 0, no: 0, at: 0, err: 0 }]))
   for (let done = 0; done < count; done += BATCH) {
@@ -662,6 +682,5 @@ for (const s of suites) {
 
 const report = found.map((f) => `${f.suite.name} =${f.case.type} ${JSON.stringify(f.case.text)}\n  ${f.pattern}\n${f.verdicts.map((v, i) => `  ${runners[i]!.name.padEnd(8)} ${show(v)}`).join("\n")}\n`)
 console.log(found.length === 0 ? "no disagreements" : `\n${report.join("\n")}`)
-mkdirSync(out, { recursive: true })
 writeFileSync(join(out, "failures.txt"), report.join("\n"))
 process.exitCode = found.length ? 1 : 0

@@ -9,10 +9,11 @@
  *   node fuzz/src/main.ts --schema …   (the same)
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { arr, bytes, canonical, num, parseAll, rec, str, variant, type Value } from "../../typescript/packages/haus/dist/index.js"
+import { arr, bytes, canonical, checkText, num, parseAll, parseSchemaFile, rec, str, variant, type Value } from "../../typescript/packages/haus/dist/index.js"
+import { claimFolder } from "./folder.ts"
 import { Rng } from "./generate.ts"
 import { caseRecord, Generator, onlyNamed, type Env, type Type } from "./schema-gen.ts"
 import { codecStats } from "./codec.ts"
@@ -20,6 +21,7 @@ import { noStepBudget } from "./step-budget.ts"
 import {
   blood, caseLine, codecRunner, effectRunner, go, jvm, lean, ocaml, python, roc, rust, rustCheck, schemaTexts, swift, typescriptRunner, unfuzzed, zig, type Outcome, type SchemaCase, type SchemaRunner,
 } from "./schema-runners.ts"
+import { mayShrink, noteFinding } from "./shrink-time.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 const SCHEMA_DIRS = [join(root, "test-suite/schema"), join(root, "fuzz/schema")]
@@ -40,7 +42,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const count = Number(args.count)
   const seed = Number(args.seed)
   const out = args.out!
-  mkdirSync(out, { recursive: true })
+  claimFolder(out)
 
   // ── the types ──────────────────────────────────────────────
   // Resolved by spec/lean/scripts/schema-types.ts, for Lean and for the generator.
@@ -91,10 +93,20 @@ export async function run(argv: readonly string[]): Promise<number> {
   }
 
   // ── comparing ──────────────────────────────────────────────
+  const files = new Map([...texts].map(([name, text]) => [name, parseSchemaFile(text)]))
+  /**
+   * Whether a case has a mistake with this code at this place. A decoder may report any of several (spec §15), but
+   * one that is there: every error of the case, as TypeScript's check finds them (all-errors.ts compares those).
+   */
+  const isMistake = (c: SchemaCase, code: string, place: string): boolean => {
+    const { issues, stopped } = checkText(files.get(c.suite)!, c.type, c.text)
+    // An error of the text has no path, and the decoders say `$`. A long key is cut in an issue's path.
+    return stopped === true || issues.some((i) => i.severity !== "hint" && i.code === code && ((i.path ?? "$") === place || i.path?.includes("…")))
+  }
   /** Per runner after lean: "=" if it agrees with lean, else its outcome's kind. The first is lean's kind. */
   const pattern = (c: SchemaCase, rs: readonly Outcome[]): string => {
     const ref = rs[0]!
-    return rs.map((o, i) => (i === 0 ? ref.kind : agrees(ref, o) ? "=" : o.kind)).join(" ")
+    return rs.map((o, i) => (i === 0 ? ref.kind : agrees(ref, o, (code, place) => isMistake(c, code, place)) ? "=" : o.kind)).join(" ")
   }
   const disagrees = (p: string) => p.startsWith("crash") || p.split(" ").slice(1).some((x) => x !== "=")
 
@@ -147,6 +159,7 @@ export async function run(argv: readonly string[]): Promise<number> {
       const groupKey = `${c.suite}.${c.type} ${p}`
       const seen = found.get(groupKey)
       if (seen) return void seen.hits++
+      noteFinding(groupKey)
       const small = shrink(c, p)
       found.set(groupKey, { case: small, pattern: p, outcomes: runAll([small])[0]!, hits: 1 })
     })
@@ -188,15 +201,16 @@ export async function run(argv: readonly string[]): Promise<number> {
 
 /**
  * Whether a runner's outcome agrees with lean's: the same kind, for ok the
- * same canonical form, and for errors at the same place the same code (spec
- * §17), where both report one. (Which error comes first is not fixed, §15.)
- * A runner that leaves the schema file out agrees.
+ * same canonical form, and for errors the same code (spec §17) where the
+ * place is the same, else another mistake that the case has: which error
+ * comes first is not fixed (§15). A runner that leaves the schema file out agrees.
  */
-function agrees(ref: Outcome, o: Outcome): boolean {
+function agrees(ref: Outcome, o: Outcome, isMistake: (code: string, place: string) => boolean): boolean {
   if (o.kind === "skip") return true
   if (ref.kind === "crash" || o.kind !== ref.kind) return false
   if (o.kind === "err" && ref.kind === "err") {
-    return o.code === undefined || ref.code === undefined || o.place !== ref.place || o.code === ref.code
+    if (o.code === undefined || ref.code === undefined) return true
+    return o.place === ref.place ? o.code === ref.code : isMistake(o.code, o.place ?? "$")
   }
   return o.kind === "ok" && ref.kind === "ok" && o.text === ref.text
 }
@@ -213,9 +227,11 @@ export function mentionsSecret(env: Env, t: Type, seen: Set<string> = new Set())
     if (!memo) secretTypes.set(env, (memo = new Map()))
     if (memo.has(t.ref)) return memo.get(t.ref)!
     if (seen.has(t.ref)) return false
+    // A "no" inside another type's search may only mean that the search is on its way there: it isn't remembered.
+    const whole = seen.size === 0
     seen.add(t.ref)
     const r = mentionsSecret(env, env.get(t.ref)!, seen)
-    memo.set(t.ref, r)
+    if (r || whole) memo.set(t.ref, r)
     return r
   }
   if ("array" in t) return mentionsSecret(env, t.array, seen)
@@ -336,7 +352,7 @@ export function shrinkCase(c: SchemaCase, p: string, patterns: (cs: readonly Sch
     if (vs.length === 1) value = vs[0]
   } catch {}
   if (value && patterns([withText(canonical(value))])[0] === p) {
-    for (let round = 0; round < 200; round++) {
+    for (let round = 0; round < 200 && mayShrink(); round++) {
       const seen = new Set<string>()
       const candidates = [...smaller(value)].map(canonical).filter((t) => !seen.has(t) && seen.add(t)).sort((x, y) => x.length - y.length).slice(0, 400)
       if (candidates.length === 0) break
@@ -349,7 +365,7 @@ export function shrinkCase(c: SchemaCase, p: string, patterns: (cs: readonly Sch
   }
   let best = [...c.text]
   let size = Math.max(1, best.length >> 1)
-  for (let round = 0; round < 400 && best.length > 1; round++) {
+  for (let round = 0; round < 400 && best.length > 1 && mayShrink(); round++) {
     const candidates: SchemaCase[] = []
     for (let at = 0; at < best.length; at += size) candidates.push(withText([...best.slice(0, at), ...best.slice(at + size)].join("")))
     const i = patterns(candidates).findIndex((q) => q === p)

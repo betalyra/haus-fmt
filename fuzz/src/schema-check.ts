@@ -12,10 +12,13 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
+import { mayShrink, noteFinding } from "./shrink-time.ts"
 import { pathToFileURL } from "node:url"
 import { compileSchemaFile } from "../../typescript/packages/haus/dist/index.js"
+import { claimFolder } from "./folder.ts"
 import { Rng } from "./generate.ts"
-import { runProgram, timeoutFor } from "./spawn.ts"
+import { eachOutcome } from "./batch.ts"
+import { attempted, runProgram, timeoutFor } from "./spawn.ts"
 import { schemaFile, type SchemaFileCase } from "./schema-check-gen.ts"
 import { noStepBudget } from "./step-budget.ts"
 
@@ -44,19 +47,12 @@ function parseOutcome(line: string, positions: boolean): Outcome {
  * until the ones that crash it are found.
  */
 function external(name: string, program: string, args: readonly string[], positions = true): Runner {
-  const run = (file: string, cases: readonly Uint8Array[]): Outcome[] => {
-    const part = `${file}.${name}`
-    writeFileSync(part, cases.map((c) => hex(c) + "\n").join(""))
-    const p = runProgram(name, program, [...args, part], timeoutFor(cases.length))
-    const lines = (p.stdout ?? "").split("\n").filter((l) => l !== "")
-    if (p.status === 0 && lines.length === cases.length) return lines.map((l) => parseOutcome(l, positions))
-    if (cases.length === 1) {
-      const why = p.error ? String(p.error) : p.signal ? `signal ${p.signal}` : `exit ${p.status}, ${lines.length} lines`
-      return [{ kind: "crash", reason: `CRASH (${why}): ${(p.stderr ?? "").trim().split("\n").slice(0, 3).join(" ").slice(0, 300)}` }]
-    }
-    const mid = cases.length >> 1
-    return [...run(file, cases.slice(0, mid)), ...run(file, cases.slice(mid))]
-  }
+  const run = (file: string, cases: readonly Uint8Array[]): Outcome[] =>
+    eachOutcome<Uint8Array, Outcome>(cases, (some) => {
+      const part = `${file}.${name}`
+      writeFileSync(part, some.map((c) => hex(c) + "\n").join(""))
+      return attempted(runProgram(name, program, [...args, part], timeoutFor(some.length)), some.length, (l) => parseOutcome(l, positions))
+    }, (why) => ({ kind: "crash", reason: `CRASH (${why})` }))
   return { name, run }
 }
 
@@ -144,7 +140,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const count = Number(args.count)
   const seed = Number(args.seed)
   const out = args.out!
-  mkdirSync(out, { recursive: true })
+  claimFolder(out)
   const wanted = args.runners!.split(",")
   if (wanted[0] !== "lean") throw new Error("--runners must start with lean, the reference")
   const runners: Runner[] = []
@@ -177,7 +173,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const shrink = (bytes: Uint8Array, want: string): Uint8Array => {
     let best = bytes
     let size = Math.max(1, best.length >> 1)
-    for (let round = 0; round < 300 && best.length > 1; round++) {
+    for (let round = 0; round < 300 && best.length > 1 && mayShrink(); round++) {
       const candidates: Uint8Array[] = []
       for (let at = 0; at < best.length; at += size) candidates.push(Uint8Array.from([...best.subarray(0, at), ...best.subarray(at + size)]))
       // Runners read one case a line: an empty file is a line of its own only as hex, so leave it out.
@@ -220,6 +216,7 @@ export async function run(argv: readonly string[]): Promise<number> {
           f.count++
           return
         }
+        noteFinding(p)
         const small = shrink(cases[i]!.bytes, p)
         found.set(p, { bytes: small, results: runAll([small])[0]!, count: 1 })
         return

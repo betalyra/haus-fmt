@@ -11,6 +11,7 @@
 //                                     `ok <canonical form>`
 //   swift-runner --json MODE FILE     the JSON mappings: write, read, haus-json-write,
 //                                     haus-json-read, import (fuzz/src/json-runners.ts)
+//   swift-runner --limits FILE        each case with limits of its own (Limits.swift)
 //   swift-runner --build FILE         values built in code (Api.swift)
 //   swift-runner --imports FILE       relative imports on file trees (Api.swift)
 //
@@ -37,6 +38,7 @@ func lineMode(_ args: ArraySlice<String>) -> (file: String, one: (String) -> Str
     case "--rule" where flags.count == 2: return (flags[1], ruleLine(ruleTypes()))
     case "--json" where flags.count == 3:
         return (flags[2], jsonLine(flags[1]))
+    case "--limits" where flags.count == 2: return (flags[1], limitsLine())
     case "--build" where flags.count == 2: return (flags[1], buildLine)
     case "--imports" where flags.count == 2: return (flags[1], importsLine)
     default: return nil

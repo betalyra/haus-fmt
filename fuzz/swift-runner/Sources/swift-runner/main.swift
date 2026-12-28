@@ -16,15 +16,15 @@
 //   (`--stream` after the style: the file is a stream, spec §11, so `format`
 //   and `stringifyAll` put a comma after a single item too)
 //
-// and the modes that read a FILE of lines (Lines.swift, Api.swift): --time,
-// --schema, --schema-check, --rule, --json MODE, --build and --imports.
+// and the modes that read a FILE of lines (Lines.swift, Api.swift, Limits.swift):
+// --time, --schema, --schema-check, --rule, --json MODE, --limits, --build and --imports.
 import Foundation
 import Haus
 
 let usage =
     "usage: swift-runner [--stream | --canonical | --format STYLE [--indent N] [--width N] [--stream]"
     + " | --write STYLE [--indent N] [--width N] [--stream]] DIR N"
-    + " | --time FILE | --schema FILE | --schema-check FILE | --rule FILE | --json MODE FILE | --build FILE"
+    + " | --time FILE | --schema FILE | --schema-check FILE | --rule FILE | --json MODE FILE | --limits FILE | --build FILE"
     + " | --imports FILE | --stream-stdin"
 
 func fail(_ message: String) -> Never {

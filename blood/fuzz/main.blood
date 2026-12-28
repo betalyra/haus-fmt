@@ -32,11 +32,16 @@ priv fn chunk_size(case_idx: u64, k: u64) -> u64 {
 
 priv fn parse_stream_case(data: [u8], case_idx: u64) -> Vec<haus.Value> fails { haus.Error } {
     let r = haus.StreamReader.new()
+    stream_values(mut r, data, case_idx)?
+}
+
+/// What the reader gives for `data`, pushed in pieces: those of case `case_idx`, or of 64 KiB for a text over 1 MiB (--limits).
+priv fn stream_values(mut r: haus.StreamReader, data: [u8], case_idx: u64) -> Vec<haus.Value> fails { haus.Error } {
     let out: Vec<haus.Value> = []
     let at: u64 = 0
     let k: u64 = 0
     while at < data.len() {
-        let sz = chunk_size(case_idx, k)
+        let sz = if data.len() > 1048576 { 65536 } else { chunk_size(case_idx, k) }
         let end = if at + sz > data.len() { data.len() } else { at + sz }
         r.push(data[at..end], mut out)?
         at = end
@@ -127,7 +132,7 @@ priv fn case_line(mode: Mode, data: [u8], i: u64, style: haus.Style, opts: haus.
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("usage: blood-runner [--canonical | --rules | --format STYLE | --write STYLE] [--stream] [--indent N] [--width N] DIR N")
-    std.sys.Stdio.eprintln("       blood-runner --stream-stdin | --schema FILE | --schema-check FILE | --all-errors FILE | --build FILE | --json MODE FILE")
+    std.sys.Stdio.eprintln("       blood-runner --stream-stdin | --schema FILE | --schema-check FILE | --all-errors FILE | --build FILE | --json MODE FILE | --limits FILE")
     2
 }
 
@@ -135,6 +140,10 @@ priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--stream-stdin" {
         std.sys.Stdio.write_out("${stream_stdin()?}\n")?
+        return 0
+    }
+    if args.len() == 2 && args[0] == "--limits" {
+        run_limits(args[1])?
         return 0
     }
     if args.len() == 3 && args[0] == "--json" {

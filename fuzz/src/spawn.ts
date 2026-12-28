@@ -15,9 +15,10 @@
  * printed at once, and past a budget the fuzzer stops.
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process"
+import type { Attempt } from "./batch.ts"
 
 /** The most time one runner may spend in timeouts in one fuzzer run, unless the caller gives another (`hangBudget`). */
-const HANG_BUDGET = 10 * 60_000
+const HANG_BUDGET = process.env.HAUS_FUZZ_BROKEN ? 20_000 : 10 * 60_000
 
 /**
  * The most failed runs (exit not 0, a signal, not started) of one runner in
@@ -37,6 +38,30 @@ const failure = (p: SpawnSyncReturns<string>): string => {
   return err ? `${why}: ${err}` : why
 }
 
+/** Counts a failed run of a runner, and stops the fuzzer past the budget. */
+function failed(name: string, why: string): void {
+  const n = (failedRuns.get(name) ?? 0) + 1
+  failedRuns.set(name, n)
+  if (n === 1 || n % 50 === 0) console.error(`${name}: run failed (${n} so far): ${why}`)
+  if (n > FAILURE_BUDGET)
+    throw new Error(
+      `${name}: more than ${FAILURE_BUDGET} failed runs; stopping. Last: ${why}. ` +
+        "A runner that fails on every part is usually broken as a whole (it can't start, its environment), not on one input.",
+    )
+}
+
+export type Ran = SpawnSyncReturns<string> & { readonly hung: boolean; readonly runner: string }
+
+/**
+ * The command to start. With HAUS_FUZZ_BROKEN="FAULT TEXT" (broken-table.ts) a runner whose command line has TEXT in it
+ * is broken on purpose (broken.ts), and gets less time, so that a hang is over soon.
+ */
+function broken(program: string, args: readonly string[], timeout: number): readonly [string, readonly string[], number] {
+  const [fault, victim] = (process.env.HAUS_FUZZ_BROKEN ?? "").split(" ")
+  if (!fault || !victim || ![program, ...args].join(" ").includes(victim)) return [program, args, timeout]
+  return [process.execPath, [new URL("broken.ts", import.meta.url).pathname, fault, program, ...args], Math.min(timeout || Infinity, 5000)]
+}
+
 /** A timeout for `cases` cases: 20 s and 100 ms per case, at most `max`. */
 export const timeoutFor = (cases: number, max = 600_000): number => Math.min(max, 20_000 + cases * 100)
 
@@ -51,28 +76,32 @@ export function runProgram(
   args: readonly string[],
   timeout: number,
   options: { readonly maxBuffer?: number; readonly hangBudget?: number } = {},
-): SpawnSyncReturns<string> & { readonly hung: boolean } {
-  const p = spawnSync(program, args, { encoding: "utf8", maxBuffer: options.maxBuffer ?? 1 << 30, timeout, killSignal: "SIGKILL" })
+): Ran {
+  const [file, all, limit] = broken(program, args, timeout)
+  const p = spawnSync(file, all, { encoding: "utf8", maxBuffer: options.maxBuffer ?? 1 << 30, timeout: limit, killSignal: "SIGKILL" })
   const hung = (p.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
   if (hung) {
-    const spent = (spentInHangs.get(name) ?? 0) + timeout
+    const spent = (spentInHangs.get(name) ?? 0) + limit
     spentInHangs.set(name, spent)
-    console.error(`${name}: no answer within ${timeout / 1000} s (${Math.round(spent / 1000)} s in timeouts so far)`)
-    const budget = options.hangBudget ?? HANG_BUDGET
+    console.error(`${name}: no answer within ${limit / 1000} s (${Math.round(spent / 1000)} s in timeouts so far)`)
+    const budget = Math.min(options.hangBudget ?? HANG_BUDGET, process.env.HAUS_FUZZ_BROKEN ? HANG_BUDGET : Infinity)
     if (spent > budget)
       throw new Error(
-        `${name}: more than ${budget / 60_000} min in timeouts; stopping. ` +
+        `${name}: more than ${budget / 1000} s in timeouts; stopping. ` +
           "A runner that hangs on every part is usually stuck as a whole (its start, its environment), not on one input.",
       )
   } else if (p.status !== 0) {
-    const n = (failedRuns.get(name) ?? 0) + 1
-    failedRuns.set(name, n)
-    if (n === 1 || n % 50 === 0) console.error(`${name}: run failed (${n} so far): ${failure(p)}`)
-    if (n > FAILURE_BUDGET)
-      throw new Error(
-        `${name}: more than ${FAILURE_BUDGET} failed runs; stopping. Last: ${failure(p)}. ` +
-          "A runner that fails on every part is usually broken as a whole (it can't start, its environment), not on one input.",
-      )
+    failed(name, failure(p))
   }
-  return Object.assign(p, { hung })
+  return Object.assign(p, { hung, runner: name })
+}
+
+/** What a runner that prints a line for each case gave: `read` of each line, or why it failed. Too few or too many lines count as a failed run. */
+export const attempted = <O>(p: Ran, cases: number, read: (line: string) => O): Attempt<O> => {
+  if (p.status !== 0) return { failed: failure(p) }
+  const lines = p.stdout.split("\n").filter((l) => l !== "")
+  if (lines.length === cases) return { outcomes: lines.map(read) }
+  const why = `${lines.length} lines for ${cases} cases`
+  failed(p.runner, why)
+  return { failed: why }
 }

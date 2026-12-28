@@ -23,6 +23,9 @@
 ## canonical form (`Encode.canonical`, as hex), the hash (`Encode.hash`) and
 ## the compact writer's text (`Encode.to_str`, as hex); `na` for text that isn't UTF-8 (a lone surrogate), which a `Str`
 ## can't hold.
+##
+## `runner --limits FILE` (the limits fuzzer, fuzz/src/limits.ts) reads a case a
+## line, each with limits of its own: see `limits_line`.
 app [main!] {
 	haus: "../package/main.roc",
 	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst",
@@ -34,6 +37,7 @@ import pf.Stdin
 import pf.Stdout
 import haus.Encode
 import haus.ErrorCode
+import haus.JsonValue
 import haus.Streaming
 import haus.Value
 
@@ -41,7 +45,8 @@ main! : List(OsStr) => Try({}, _)
 main! = |args| {
 	match args.map(|a| OsStr.to_str_try(a) ?? "") {
 		["--stream-stdin"] => return stream_stdin!()
-		["--build", file] => return build_file!(file)
+		["--build", file] => return lines_of!(file, |l, _| build_line(l))
+		["--limits", file] => return lines_of!(file, limits_line)
 		_ => {}
 	}
 	(mode, dir, n) = match args.map(|a| OsStr.to_str_try(a) ?? "") {
@@ -147,7 +152,8 @@ write_line = |result, write, stream| match result {
 ## sizes[(i + k) % 7], so cuts fall inside escapes, comments and UTF-8 sequences.
 chunks : List(U8), U64 -> List(List(U8))
 chunks = |bytes, i| {
-	sizes = [1, 2, 3, 5, 8, 13, 64]
+	# The pieces of a text over 1 MiB (`--limits`) are of 64 KiB.
+	sizes = if (bytes.len() > 1048576) [65536, 65536, 65536, 65536, 65536, 65536, 65536] else [1, 2, 3, 5, 8, 13, 64]
 	var $out = []
 	var $at = 0
 	var $k = 0
@@ -164,8 +170,11 @@ chunks = |bytes, i| {
 }
 
 streamed : List(U8), U64 -> Try(List(Value), Value.ParseError)
-streamed = |bytes, i| {
-	var $reader = Streaming.reader(Streaming.defaults)
+streamed = |bytes, i| streamed_with(bytes, i, Streaming.defaults)
+
+streamed_with : List(U8), U64, Streaming.Options -> Try(List(Value), Value.ParseError)
+streamed_with = |bytes, i, options| {
+	var $reader = Streaming.reader(options)
 	var $values = []
 	for chunk in chunks(bytes, i) {
 		(next, completed) = Streaming.push($reader, chunk)?
@@ -175,23 +184,91 @@ streamed = |bytes, i| {
 	Ok($values.concat(Streaming.finish($reader)?))
 }
 
-## `--build FILE`: a line printed for each line of the file.
-build_file! : Str => Try({}, _)
-build_file! = |file| {
+## `--build FILE` and `--limits FILE`: what `one` gives for each line of the file and its index, on a line.
+lines_of! : Str, (List(U8), U64 -> Str) => Try({}, _)
+lines_of! = |file, one| {
 	bytes = Path.unix(file).read_bytes!()?
 	var $line = []
+	var $i = 0
 	for b in bytes {
 		if b == '\n' {
 			if $line.len() > 0 {
-				Stdout.line!(build_line($line))?
+				Stdout.line!(one($line, $i))?
 			}
 			$line = []
+			$i = $i + 1
 		} else {
 			$line = $line.append(b)
 		}
 	}
 	Ok({})
 }
+
+## Case `i` of `--limits`, `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`,
+## with these limits (spec §7). KIND says what is done with the bytes: `parse`
+## (one value), `stream` (in pieces), `json-read` and `json-lines`
+## (self-describing JSON), `json-import`, or `write`: parsed with the default
+## limits, then encoded as an `Any` with the case's. `ok` and the canonical
+## forms, a comma between two; or `err PLACE CODE REASON`, PLACE being
+## LINE:COLUMN for haus text, else the path, and after it `:LINE:COLUMN` where
+## the error has one.
+limits_line : List(U8), U64 -> Str
+limits_line = |line_bytes, i| match line_bytes.split_on(' ') {
+	[depth, number, exponent, length, kind_bytes, hex] => {
+		limits = { max_depth: count(depth), max_number_length: count(number), max_exponent: count(exponent), max_text_length: count(length) }
+		kind = Str.from_utf8(kind_bytes) ?? ""
+		bytes = unhex(hex)
+		if kind == "stream" {
+			return match streamed_with(bytes, i, { ..Streaming.defaults, limits }) {
+				Ok(vs) => forms(vs)
+				Err(e) => at_text("", e)
+			}
+		}
+		match Str.from_utf8(bytes) {
+			# Only the function that takes bytes can say which error comes first.
+			Err(_) if kind == "parse" => match Value.parse_bytes_with(bytes, limits) {
+				Ok(vs) => forms(vs)
+				Err(e) => at_text("", e)
+			}
+			Err(_) => "skip the function takes text"
+			Ok(s) => match kind {
+				"parse" => match Value.parse_with(s, limits) {
+					Ok(v) => forms([v])
+					Err(e) => at_text("", e)
+				}
+				"json-read" => json_line(JsonValue.from_haus_json_with(s, limits).map_ok(|v| [v]))
+				"json-import" => json_line(JsonValue.import_json_with(s, limits).map_ok(|v| [v]))
+				"json-lines" => json_line(JsonValue.from_haus_json_lines_with(s, limits))
+				"write" => match Value.parse(s) {
+					Err(e) => at_text("", e)
+					Ok(v) => match Encode.value_with(v, Encode.any, limits) {
+						Ok(built) => forms([built])
+						Err(e) => "err ${ErrorCode.place(e.path)} ${e.code} ${one_line(e.reason)}"
+					}
+				}
+				_ => "crash unknown kind ${kind}"
+			}
+		}
+	}
+	_ => "crash bad line"
+}
+
+forms : List(Value) -> Str
+forms = |values| "ok ${Str.join_with(values.map(Encode.canonical), ",")}"
+
+## An error with a place in the text, `before` its line and column.
+at_text : Str, Value.ParseError -> Str
+at_text = |before, e| "err ${before}${e.line.to_str()}:${e.column.to_str()} ${e.code} ${one_line(e.reason)}"
+
+json_line : Try(List(Value), [Syntax(Value.ParseError), Decode({ code : Str, reason : Str, path : Str, .. })]) -> Str
+json_line = |result| match result {
+	Ok(vs) => forms(vs)
+	Err(Syntax(e)) => at_text("$:", e)
+	Err(Decode(e)) => "err ${ErrorCode.place(e.path)} ${e.code} ${one_line(e.reason)}"
+}
+
+one_line : Str -> Str
+one_line = |s| s.replace_each("\r", " ").replace_each("\n", " ")
 
 ## One case: build instructions in prefix order, separated by spaces. `n:HEX`
 ## a number from the text of a literal, `s:HEX` a string, `b:HEX` a byte
