@@ -497,15 +497,22 @@ func (l *loader) resolveImport(u int, imp importDecl) error {
 		return l.lift(failIn(u, imp.pos, code, format, args...))
 	}
 	relative := strings.HasPrefix(imp.module, "./") || strings.HasPrefix(imp.module, "../")
+	module, std := strings.CutPrefix(imp.module, "std/")
+	// What names no module is an error before any file of a later import is read.
+	switch named := strings.HasPrefix(imp.module, "@") && strings.Contains(imp.module, "/"); {
+	case std && module == "money":
+		return at(haus.CodeUnknownModule, "std/money is no longer a standard module; it is the package "+
+			"@haus-fmt/money: import @haus-fmt/money (%s)", someNames(len(imp.names), func(i int) string { return imp.names[i].name }))
+	case std && module != "time" && !stdModules[module]:
+		return at(haus.CodeUnknownModule, "unknown standard module %s (there are %s)", quote(imp.module), stdModuleList)
+	case !std && !relative && !named:
+		return at(haus.CodeUnknownModule, "unknown module %s: import std/…, a package @org/name or a file ./name", quote(imp.module))
+	}
 	if l.reading && !relative {
 		return nil // only the files of relative imports are read
 	}
-	if module, ok := strings.CutPrefix(imp.module, "std/"); ok {
-		switch {
-		case module == "money":
-			return at(haus.CodeUnknownModule, "std/money is no longer a standard module; it is the package "+
-				"@haus-fmt/money: import @haus-fmt/money (%s)", someNames(len(imp.names), func(i int) string { return imp.names[i].name }))
-		case module == "time":
+	if std {
+		if module == "time" {
 			for _, n := range imp.names {
 				if !stdTime[n.name] {
 					return l.lift(failIn(u, n.pos, haus.CodeUnknownImport,
@@ -516,17 +523,12 @@ func (l *loader) resolveImport(u int, imp importDecl) error {
 				}
 			}
 			return nil
-		case !stdModules[module]:
-			return at(haus.CodeUnknownModule, "unknown standard module %s (there are %s)", quote(imp.module), stdModuleList)
 		}
 		dep, err := l.stdModule(module, u, imp.pos)
 		if err != nil {
 			return err
 		}
 		return l.bringFrom(u, dep, imp)
-	}
-	if named := strings.HasPrefix(imp.module, "@") && strings.Contains(imp.module, "/"); !relative && !named {
-		return at(haus.CodeUnknownModule, "unknown module %s: import std/…, a package @org/name or a file ./name", quote(imp.module))
 	}
 	// The import as written, quoted (spec §9.2, cut at 256); a relative import's message then
 	// gives the path it resolves to from the root (§13.3, packages.root.import-in-messages).
