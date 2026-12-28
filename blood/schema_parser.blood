@@ -59,7 +59,7 @@ priv fn sp_type_name(mut c: Cursor, data: [u8]) -> NamedPos fails { Error } {
 // ── package names, versions, and relative paths ──
 
 priv fn valid_pkg_segment(s: str) -> bool {
-    if s.is_empty() || s == "node_modules" {
+    if s.is_empty() {
         return false
     }
     let b0 = s.byte(0)
