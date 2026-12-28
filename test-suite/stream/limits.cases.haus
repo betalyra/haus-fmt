@@ -69,6 +69,7 @@
 { text: "1, [2 3], 4,", maxValueLength: 64, result: Err("missing-comma"), before: [1], line: 1, column: 7 },
 { text: x"312c205b3220335d2c20ff", maxValueLength: 64, result: Err("missing-comma"), before: [1], line: 1, column: 7, whole: Err("invalid-utf8") }, // `1, [2 3], <FF>`: the invalid byte is in a later item
 { text: x"5b3120325d2c20ff", maxValueLength: 64, result: Err("missing-comma"), before: [], line: 1, column: 4, whole: Err("invalid-utf8") }, // `[1 2], <FF>`
+{ text: x"220aff", maxValueLength: 64, result: Err("string-line-break"), before: [], line: 1, column: 2, whole: Err("invalid-utf8") }, // `"`, a line break and `<FF>`: the line break has ended the item
 { text: x"5b31203220ff", maxValueLength: 64, result: Err("invalid-utf8"), before: [], whole: Err("invalid-utf8") }, // `[1 2 <FF>`: in the same item: before its syntax error
 { text: x"312c20322c20ff", maxValueLength: 64, result: Err("invalid-utf8"), before: [1, 2] }, // `1, 2, <FF>`
 { text: x"312c2032ff2c2033", maxValueLength: 64, result: Err("invalid-utf8"), before: [1] }, // `1, 2<FF>, 3`

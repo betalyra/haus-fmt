@@ -324,7 +324,8 @@ class StreamReader:
                             self._mode = _Mode.BYTES
                             i += 1
                             continue
-                        if not has(2):
+                        # Two more characters, or one that isn't a quote, say which string it opens.
+                        if not has(2) and buf[i + 1 : i + 2] in ("", '"'):
                             break
                         block = buf.startswith('"""', i)
                         self._mode = _Mode.OPENING if block else _Mode.STRING
