@@ -7,12 +7,15 @@ import { complaintText, Complaint } from "../src/core/report.ts"
 import { Failure } from "../src/core/answer.ts"
 import { NotGreen } from "../src/run/errors.ts"
 import { Findings } from "../src/run/findings.ts"
-import { fuzz, type Mode, type Settings } from "../src/run/fuzz.ts"
+import { fuzz, type Judge, type Mode, type Settings } from "../src/run/fuzz.ts"
 import { run } from "../src/run/process.ts"
+import { Processes } from "../src/run/processes.ts"
 import type { Limits, Runner } from "../src/run/runner.ts"
 import { command, type Fault, FAULTS, lean, numbers, runner, settings } from "./fakes.ts"
 
-type Others = Array.NonEmptyReadonlyArray<Runner>
+const services = Layer.merge(NodeServices.layer, Processes.layerNode)
+
+type Others = Array.NonEmptyReadonlyArray<Runner<number>>
 
 const temporary = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirectoryScoped({ prefix: "haus-fuzz-" }))
 const read = (file: string) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(file))
@@ -23,21 +26,20 @@ const holding = (dir: string) => <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.scoped(Effect.flatMap(Layer.build(Findings.layer(dir)), (context) => Effect.provide(effect, context)))
 
 /** A run with these runners beside Lean: how it ended, why it isn't green, and what it wrote to failures.txt. */
-const attempt = Effect.fn("attempt")(function* (others: Others, more: { readonly judge?: Runner; readonly settings?: Partial<Settings>; readonly mode?: Mode<number> } = {}) {
+const attempt = Effect.fn("attempt")(function* (others: Others, more: { readonly judge?: Judge<number>; readonly settings?: Partial<Settings>; readonly mode?: Mode<number> } = {}) {
   const dir = yield* temporary
-  const end = yield* fuzz(more.mode ?? numbers, { judge: more.judge ?? lean, others }, { ...settings, ...more.settings }).pipe(holding(dir), Effect.result)
+  const end = yield* fuzz(more.mode ?? numbers, { judge: more.judge ?? lean(), others }, { ...settings, ...more.settings }).pipe(holding(dir), Effect.result)
   const failures = yield* read(`${dir}/failures.txt`)
   const complaints = Result.match(end, { onSuccess: () => [], onFailure: (e) => (Predicate.isTagged(e, "NotGreen") ? NotGreen.make(e).complaints : []) })
   return { dir, end, green: Result.isSuccess(end), complaints, failures }
 })
 
-const isAlive = (pid: number) => Effect.isSuccess(Effect.try({ try: () => process.kill(pid, 0), catch: () => "gone" }))
 /** The pids that a fake runner with a child wrote beside its cases. */
 const pidsBeside = (file: string) => Effect.map(read(`${file}.pids`), (s) => Array.getSomes(Array.map(String.split(String.trim(s), " "), Number.parse)))
 const waitForPids = (file: string) =>
   pidsBeside(file).pipe(Effect.filterOrFail((pids) => pids.length === 2, () => "not yet"), Effect.retry(Schedule.spaced("20 millis")), Effect.timeout("20 seconds"))
 const bothAre = (alive: boolean, pids: ReadonlyArray<number>) =>
-  Effect.map(Effect.forEach(pids, isAlive, { concurrency: 1 }), (are) => assert.deepStrictEqual(are, [alive, alive]))
+  Effect.map(Effect.flatMap(Processes, (p) => Effect.forEach(pids, p.isAlive, { concurrency: 1 })), (are) => assert.deepStrictEqual(are, [alive, alive]))
 const isThere = (file: string) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(file))
 
 /** Every way a runner can be broken: what the findings say, and other limits for it. */
@@ -64,7 +66,7 @@ const CAUGHT: ReadonlyArray<readonly [Fault, ReadonlyArray<string>, Partial<Limi
   ["leaves a child that holds its output", ["no answer within 0.5 s"], { time: () => Duration.millis(500), hanging: Duration.seconds(1) }],
 ]
 
-layer(NodeServices.layer, { excludeTestServices: true })("a run", (it) => {
+layer(services, { excludeTestServices: true })("a run", (it) => {
   it.effect("is green when all agree", () =>
     Effect.gen(function* () {
       const got = yield* attempt([runner("go", "none"), runner("rust", "none")])
@@ -86,20 +88,36 @@ layer(NodeServices.layer, { excludeTestServices: true })("a run", (it) => {
 
   it.effect("catches a Lean that is broken", () =>
     Effect.gen(function* () {
-      const got = yield* attempt([runner("go", "none")], { judge: runner("lean", "two lines swapped") })
+      const got = yield* attempt([runner("go", "none")], { judge: lean("two lines swapped") })
       assert.isNotEmpty(got.complaints)
     }))
 
   it.effect("doesn't take the same crash everywhere for agreement", () =>
     Effect.gen(function* () {
-      const got = yield* attempt([runner("go", "exits 1 on 7")], { judge: runner("lean", "exits 1 on 7") })
+      const got = yield* attempt([runner("go", "exits 1 on 7")], { judge: lean("exits 1 on 7") })
       assert.include(got.complaints, complaintText(Complaint.PartlyCompared({ runner: "go", compared: 39, planned: 40 })))
     }))
 
   it.effect("doesn't take the same bad line everywhere for agreement", () =>
     Effect.gen(function* () {
-      const got = yield* attempt([runner("go", "error text on 7")], { judge: runner("lean", "error text on 7") })
+      const got = yield* attempt([runner("go", "error text on 7")], { judge: lean("error text on 7") })
       assert.isNotEmpty(got.complaints)
+    }))
+
+  it.effect("asks the listed cases first, and counts them", () =>
+    Effect.gen(function* () {
+      const got = yield* attempt([runner("go", "wrong on 7")], { mode: { ...numbers, listed: [7, 7], random: () => Array.range(8, 1000) }, settings: { count: 3, batch: 2 } })
+      assert.include(got.complaints, "2 cases with a wrong answer")
+      const green = yield* attempt([runner("go", "none")], { mode: { ...numbers, listed: [7, 7] } })
+      assert.isTrue(green.green)
+    }))
+
+  it.effect("sees a mistake again that depends on the place in the batch", () =>
+    Effect.gen(function* () {
+      const everyway: Mode<number> = { ...numbers, again: (n) => [0, n], smaller: () => [] }
+      const got = yield* attempt([runner("go", "wrong on 7")], { mode: everyway })
+      assert.include(got.failures, "WRONG (go accepts): number 7")
+      assert.notInclude(got.failures, "not alone")
     }))
 
   it.effect("makes a wrong case smaller, which fails in the same way", () =>
@@ -117,7 +135,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("a run", (it) => {
       const got = yield* attempt([{ ...runner("go", "none"), files: ["/nowhere/go", "/bin/sh", "/nowhere/lib"] }])
       assert.isTrue(Result.isFailure(got.end) && Predicate.isTagged(got.end.failure, "MissingFiles"))
       assert.include(`${got.end}`, "/nowhere/go, /nowhere/lib")
-      const ran = yield* isThere(`${got.dir}/lean.cases`)
+      const ran = yield* isThere(`${got.dir}/cases-0`)
       assert.isFalse(ran)
     }))
 
@@ -126,7 +144,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("a run", (it) => {
       // It is there, but it can't be executed.
       const file = `${yield* temporary}/program`
       yield* write(file, "text")
-      const got = yield* attempt([{ ...runner("go", "none"), files: [file], command: () => ({ program: file, args: [] }) }])
+      const got = yield* attempt([{ ...runner("go", "none"), files: [file], program: { program: file, args: [] } }])
       assert.isTrue(Result.isFailure(got.end) && Predicate.isTagged(got.end.failure, "CannotStart"))
       assert.strictEqual(got.failures, "")
     }))
@@ -135,7 +153,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("a run", (it) => {
     Effect.gen(function* () {
       const file = `${yield* temporary}/program`
       yield* write(file, "old")
-      const rebuilds: Runner = { ...runner("go", "none"), files: [file], command: (cases) => ({ program: "/bin/sh", args: ["-c", `echo another > "${file}"; awk '{ print ($1 % 2 == 0) ? "ok" : "no" }' "$1"`, "fake", cases] }) }
+      const rebuilds: Runner<number> = { ...runner("go", "none"), files: [file], program: { program: "/bin/sh", args: ["-c", `echo another > "${file}"; awk '{ print ($1 % 2 == 0) ? "ok" : "no" }' "$1"`, "fake"] } }
       const got = yield* attempt([rebuilds])
       assert.include(got.failures, "CHANGED: go")
       assert.deepStrictEqual(got.complaints, ["1 findings"])
@@ -150,12 +168,12 @@ layer(NodeServices.layer, { excludeTestServices: true })("a run", (it) => {
           ...fs,
           writeFileString: (path, text, options) => (String.endsWith(name)(path) && text !== "" ? Effect.fail(full) : fs.writeFileString(path, text, options)),
         })
-      const ends = yield* Effect.forEach(["go.cases", "failures.txt"], (name) => attempt([runner("go", "wrong on 7")]).pipe(Effect.provideService(FileSystem.FileSystem, on(name))), { concurrency: 1 })
+      const ends = yield* Effect.forEach(["cases-0", "failures.txt"], (name) => attempt([runner("go", "wrong on 7")]).pipe(Effect.provideService(FileSystem.FileSystem, on(name))), { concurrency: 1 })
       Array.forEach(ends, ({ end }) => assert.isTrue(Result.isFailure(end) && Predicate.isTagged(end.failure, "PlatformError")))
     }))
 })
 
-layer(NodeServices.layer, { excludeTestServices: true })("no process stays behind", (it) => {
+layer(services, { excludeTestServices: true })("no process stays behind", (it) => {
   const cases = Effect.gen(function* () {
     const dir = yield* temporary
     yield* write(`${dir}/cases`, "1\n2\n")
@@ -185,8 +203,8 @@ layer(NodeServices.layer, { excludeTestServices: true })("no process stays behin
   it.effect("after an interruption, which also gives the folder back", () =>
     Effect.gen(function* () {
       const dir = yield* temporary
-      const fiber = yield* Effect.forkChild(holding(dir)(fuzz(numbers, { judge: lean, others: [runner("go", "ignores SIGTERM and hangs")] }, settings)))
-      const pids = yield* waitForPids(`${dir}/go.cases`)
+      const fiber = yield* Effect.forkChild(holding(dir)(fuzz(numbers, { judge: lean(), others: [runner("go", "ignores SIGTERM and hangs")] }, settings)))
+      const pids = yield* waitForPids(`${dir}/cases-0`)
       yield* bothAre(true, pids)
       const held = yield* isThere(`${dir}/.running`)
       yield* Fiber.interrupt(fiber)
@@ -200,7 +218,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("no process stays behin
       Effect.gen(function* () {
         const dir = yield* temporary
         const main = yield* ChildProcess.make(process.execPath, [`${import.meta.dirname}/hanging-main.ts`, dir], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
-        const pids = yield* waitForPids(`${dir}/go.cases`)
+        const pids = yield* waitForPids(`${dir}/cases-0`)
         yield* bothAre(true, pids)
         // To the program alone, not to its group.
         yield* Effect.sync(() => process.kill(main.pid, signal))
@@ -210,7 +228,7 @@ layer(NodeServices.layer, { excludeTestServices: true })("no process stays behin
       })))
 })
 
-layer(NodeServices.layer, { excludeTestServices: true })("the folder", (it) => {
+layer(services, { excludeTestServices: true })("the folder", (it) => {
   it.effect("is for one run at a time", () =>
     Effect.gen(function* () {
       const dir = yield* temporary
@@ -219,15 +237,34 @@ layer(NodeServices.layer, { excludeTestServices: true })("the folder", (it) => {
       yield* holding(dir)(Effect.void)
     }))
 
-  it.effect("is taken over from a run that was killed, but not without a pid", () =>
+  /** Other processes as the test wants them: 1234 is alive, or no process but this one is. */
+  const with1234 = (alive: boolean) => Layer.succeed(Processes, { self: 4321, isAlive: (pid) => Effect.succeed(alive && pid === 1234) })
+  const marks: ReadonlyArray<readonly [string, string, boolean, boolean]> = [
+    ["a run that is alive", "1234", true, false],
+    ["a run that was killed", "1234", false, true],
+    ["nobody we can name, as another run may be writing it now", "", false, false],
+    ["nobody we can name: no pid", "-1", false, false],
+  ]
+  Array.forEach(marks, ([whose, mark, alive, free]) =>
+    it.effect(`is ${free ? "taken over" : "left alone"} when it is marked by ${whose}`, () =>
+      Effect.gen(function* () {
+        const dir = yield* temporary
+        yield* write(`${dir}/.running`, mark)
+        const processes = yield* Layer.build(with1234(alive))
+        const inside = yield* holding(dir)(read(`${dir}/.running`)).pipe(Effect.provide(processes), Effect.result)
+        assert.deepStrictEqual(Result.isSuccess(inside), free)
+        // While it is held, the mark is ours.
+        if (Result.isSuccess(inside)) assert.strictEqual(inside.success, "4321")
+      })))
+
+  it.effect("knows real processes", () =>
     Effect.gen(function* () {
-      const dir = yield* temporary
-      const pid = yield* run({ program: "/bin/sh", args: ["-c", "echo $$"] }, { time: Duration.seconds(20), outputBytes: 1000 })
-      yield* write(`${dir}/.running`, String.trim(pid))
-      yield* holding(dir)(Effect.void)
-      yield* write(`${dir}/.running`, "")
-      const refused = yield* Effect.result(holding(dir)(Effect.void))
-      assert.isTrue(Result.isFailure(refused))
+      const processes = yield* Processes
+      const ended = yield* run({ program: "/bin/sh", args: ["-c", "echo $$"] }, { time: Duration.seconds(20), outputBytes: 1000 })
+      const pids = Array.appendAll([processes.self, 1], Array.getSomes([Number.parse(String.trim(ended))]))
+      const alive = yield* Effect.forEach(pids, processes.isAlive, { concurrency: 1 })
+      // Process 1 is another user's: the system says so, and that is an answer.
+      assert.deepStrictEqual(alive, [true, true, false])
     }))
 })
 

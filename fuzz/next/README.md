@@ -2,13 +2,22 @@
 
 The differential fuzzer rebuilt with [Effect](https://effect.website), beside the old one ([`../src`](../src),
 [`../README.md`](../README.md)), which decides until the two have agreed for a while. It is a development tool of this
-repository and never shipped. One mode so far: std/time.
+repository and never shipped.
+
+| Mode | The question | Beside the old |
+|---|---|---|
+| `time` | does a text fit a std/time type? | `../src/time.ts` |
+| `parser` | the values of a text, or its error's code and place | `../src/main.ts` |
+| `streams` | the same for the stream readers, which get the text in pieces | `../src/main.ts` |
+| `canonical` | the canonical form of each value (spec §12) | `../src/main.ts --canonical` |
+
+`parser` and `streams` begin with the complete list of short texts (`--no-list` leaves it out).
 
 ```sh
 sh fuzz/build.sh                                       # build the runners
-node fuzz/next/src/main.ts --count 200000              # a new seed, printed in the first line
-node fuzz/next/src/main.ts --seed 7 --runners rust,go  # Lean always judges
-node fuzz/next/src/main.ts --root ../other-checkout    # the runners of another checkout (or HAUS_FUZZ_ROOT)
+node fuzz/next/src/main.ts time --count 200000             # a new seed, printed in the first line
+node fuzz/next/src/main.ts parser --seed 7 --runners rust,go   # Lean always judges
+node fuzz/next/src/main.ts streams --root ../other-checkout    # the runners of another checkout (or HAUS_FUZZ_ROOT)
 pnpm --dir typescript --filter haus-fuzz-next test     # also: typecheck, lint
 ```
 
@@ -19,7 +28,7 @@ Run its scripts through the workspace as above: `pnpm install` inside `fuzz/next
 | Step | Type | Where |
 |---|---|---|
 | Cases | the mode's own | [`src/modes`](src/modes) |
-| Answers | `Answer`: accepted, rejected, bad output, no answer (and why), not asked | [`src/core/answer.ts`](src/core/answer.ts), [`lines.ts`](src/core/lines.ts); asked for in [`src/run/runner.ts`](src/run/runner.ts) |
+| Answers | `Answer`: accepted (with the parts of a result), rejected (with code and place), bad output, contradiction, no answer (and why), not asked | [`src/core/answer.ts`](src/core/answer.ts), [`lines.ts`](src/core/lines.ts); asked for in [`src/run/runner.ts`](src/run/runner.ts) |
 | Verdicts | `Verdict`: agreed (on what, and who), wrong (who, and how), not compared | [`src/core/judge.ts`](src/core/judge.ts) |
 | Report | `Report`, and the `Complaint`s that keep it from being green | [`src/core/report.ts`](src/core/report.ts) |
 
@@ -39,6 +48,16 @@ What it holds to:
 - **Findings are written when found**, to `failures.txt` in the run's folder, which is locked for one run.
 - A runner with 40 failed runs, or 10 minutes in hangs, is stopped. The others go on.
 
+## What is right
+
+Lean's answer, always. What a runner accepts, its result, and an error's code and place must be the same. One place is
+not compared, that of invalid UTF-8, which is informative (spec §8): [`src/core/place.ts`](src/core/place.ts) knows this,
+and nothing else does.
+
+For a stream Lean is asked twice: for the whole text, and as a stream reader. Its two answers must fit each other. They
+may differ only when a byte isn't UTF-8: a stream reader comes to the errors of earlier items first (spec §6, "In
+order"). There its answer as a stream reader is the right one, where the old fuzzer only asks that the text is rejected.
+
 What it can't see: two neighbouring cases exchanged that have the same answer (the runners print no case number), and a
 mistake that Lean makes too.
 
@@ -50,7 +69,8 @@ data modules (`Array`, `Option`, `Match`, …).
 
 **Effect** (`src/run`): all that touches the world, once for each batch. Scopes kill processes and give the folder back,
 also on Ctrl-C; a semaphore says how many runners run at once; errors are in the types. `process.ts` is the only file
-with Effect's process module, which is marked unstable.
+with Effect's process module, which is marked unstable, and `processes.ts` the only one that asks Node about a process
+that isn't ours.
 
 Every tagged type is taken apart with an exhaustive match, so a new kind of answer, failure or finding doesn't compile
 until each place handles it. The linter (`effect-tsgo`) has nearly all its rules as errors in
@@ -59,15 +79,17 @@ libraries, and three rules for native methods and one for conditions in the old 
 
 ## A new mode
 
-1. Write a `Mode` in `src/modes`: `cases`, `write` (a case as one line), `read` (a line as an answer), `show`, `kind`
-   (what the report counts it under) and `smaller` (what to try when shrinking; `cuts` does it for texts).
-2. List its runners as in [`src/runners.ts`](src/runners.ts), with all files each needs.
-3. Test that a seed gives the old mode's cases, by a hash.
-4. Add it to [`../src/broken-table.ts`](../src/broken-table.ts): every fault the old mode catches must be caught, and
+1. Write a `Mode` in `src/modes`: `random` and `listed` cases, `show`, `kind` (what the report counts a case under),
+   `again` (how to see it again by itself) and `smaller` (what to try when shrinking; `cuts` does it for lists).
+2. Write its runners beside it, as in [`src/modes/time-runners.ts`](src/modes/time-runners.ts): a `Question` says how the
+   cases are written, with which arguments the program is called, and how a line is read. List all files each needs.
+3. Add a subcommand to [`src/main.ts`](src/main.ts).
+4. Test that a seed gives the old mode's cases, by a hash ([`test/cases.test.ts`](test/cases.test.ts)).
+5. Add it to [`../src/broken-table.ts`](../src/broken-table.ts): every fault the old mode catches must be caught, and
    the unbroken run must be clean.
 
 ## Does it work?
 
-`node fuzz/src/broken-table.ts --modes time,next-time` spoils a runner in some twenty ways and shows what the old and the
+`node fuzz/src/broken-table.ts --modes time,next-time` (and `next-parser`, `next-parser-lean`, …) spoils a runner in some twenty ways and shows what the old and the
 new mode catch. [`test/run.test.ts`](test/run.test.ts) does the same without any built runner, with the shell scripts of
 [`test/fakes.ts`](test/fakes.ts).

@@ -13,7 +13,7 @@ const stamp = Effect.fn("stamp")(function* (file: string) {
 })
 
 /** Fails, naming all of them, when files aren't there. `lookAgain` notes each that has changed since. */
-export const watch = Effect.fn("watch")(function* (runners: ReadonlyArray<Runner>) {
+export const watch = Effect.fn("watch")(function* <Case>(runners: ReadonlyArray<Runner<Case>>) {
   const findings = yield* Findings
   const files = Array.flatMap(runners, (r) => Array.map(r.files, (file) => ({ runner: r.name, file })))
   const [before, missing] = yield* Effect.partition(files, (f) => stamp(f.file).pipe(Effect.mapBoth({ onFailure: () => f.file, onSuccess: (was) => ({ ...f, was }) })), { concurrency: 1 })

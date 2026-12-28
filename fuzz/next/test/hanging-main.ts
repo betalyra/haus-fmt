@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Array, Effect, Layer, Option, Stdio } from "effect"
 import { Findings } from "../src/run/findings.ts"
 import { fuzz } from "../src/run/fuzz.ts"
+import { Processes } from "../src/run/processes.ts"
 import { lean, numbers, runner, settings } from "./fakes.ts"
 
 const folder = Layer.unwrap(Effect.gen(function* () {
@@ -13,7 +14,7 @@ const folder = Layer.unwrap(Effect.gen(function* () {
   return Findings.layer(Option.getOrElse(Array.head(args), () => "."))
 }))
 
-fuzz(numbers, { judge: lean, others: [runner("go", "ignores SIGTERM and hangs")] }, settings).pipe(
-  Effect.provide(folder.pipe(Layer.provideMerge(NodeServices.layer))),
+fuzz(numbers, { judge: lean(), others: [runner("go", "ignores SIGTERM and hangs")] }, settings).pipe(
+  Effect.provide(folder.pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, Processes.layerNode)))),
   NodeRuntime.runMain,
 )

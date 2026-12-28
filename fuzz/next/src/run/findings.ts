@@ -1,23 +1,21 @@
 /** The run's folder: held by this run alone, with every finding written to `failures.txt` as soon as it is found. */
-import { Console, Context, Effect, FileSystem, Layer, Number, Option, Path, type PlatformError, Predicate, Ref } from "effect"
+import { Console, Context, Effect, FileSystem, Layer, Number, Option, Path, type PlatformError, Ref } from "effect"
 import { type Finding, findingText } from "../core/finding.ts"
 import { FolderInUse } from "./errors.ts"
-
-/** Signal 0 only asks whether the process is there. EPERM: it is, and someone else's. */
-const isAlive = (pid: number): Effect.Effect<boolean> =>
-  Effect.try({ try: () => process.kill(pid, 0), catch: (e) => Predicate.hasProperty(e, "code") && e.code === "EPERM" }).pipe(Effect.match({ onFailure: (isOthers) => isOthers, onSuccess: () => true }))
+import { Processes } from "./processes.ts"
 
 /** Holds `dir` until the scope closes, with the same mark as the old fuzzer (../../../src/folder.ts), so neither gets in the other's way. */
 const hold = Effect.fn("hold")(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
+  const processes = yield* Processes
   const mark = path.join(dir, ".running")
-  const write = fs.writeFileString(mark, `${process.pid}`, { flag: "wx" })
+  const write = fs.writeFileString(mark, `${processes.self}`, { flag: "wx" })
   const takeOver = Effect.gen(function* () {
     const written = yield* fs.readFileString(mark)
     const other = Option.filter(Number.parse(written), (pid) => pid > 0)
     // No number: the other run may be writing it just now.
-    const inUse = yield* Option.match(other, { onNone: () => Effect.succeed(true), onSome: isAlive })
+    const inUse = yield* Option.match(other, { onNone: () => Effect.succeed(true), onSome: processes.isAlive })
     if (inUse) return yield* FolderInUse.make({ message: `${dir} is in use by another run; give this one its own with --out, or delete ${mark}` })
     // Left behind by a run that was killed.
     yield* fs.remove(mark)
