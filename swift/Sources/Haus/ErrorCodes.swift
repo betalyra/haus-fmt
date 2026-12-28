@@ -140,7 +140,7 @@ extension HausError {
         case straySlash = "stray-slash"
         /// `nesting-too-deep`: Records, arrays and payloads are nested deeper than the depth limit (default 256). In JSON, deeper than its JSON limit (§16).
         ///
-        /// Reported at: The opening bracket of the first level too deep: the `(` of `Tag(`, the `{` of `Tag {`. Building a value in code: the constructor of the container too deep, informative (§11). Encoding with a schema: the place of the value (§15).
+        /// Reported at: The opening bracket of the first level too deep: the `(` of `Tag(`, the `{` of `Tag {`. Building a value in code: the constructor of the container too deep, informative (§11). Encoding with a schema: the place of the value (§15). Reading JSON: the value that opens the level, informative (§16.3).
         case nestingTooDeep = "nesting-too-deep"
         /// `number-too-long`: A number literal has more characters than the limit (default 1000), or a hex literal more hex digits than the number limit allows (default 829), so that every integer fits the limit in decimal (§7). A number built in code is measured on its normalized literal when it is built (§11); one over both the number and the exponent limit may fail with either code. Also a number of the rule language in a schema file over 1000 characters (rules.md §3.2).
         ///
@@ -424,7 +424,7 @@ extension HausError {
         case unpairedSurrogate = "unpaired-surrogate"
         /// `haus-json-form`: JSON that isn't self-describing JSON (§16.2): a text without the envelope `{"_haus": 1, "_value": …}`, an envelope with other members, a bare number, `true`, `null`, an object with other members, a `_rec` that isn't an object, an `_args` that isn't a non-empty array.
         ///
-        /// Reported at: The object that isn't a form (§16.3, "Places"): `$` for a text without the envelope.
+        /// Reported at: The JSON value that isn't a form (§16.3, "Places"): `$` for a text without the envelope; the member for a `_rec` or an `_args` of the wrong kind.
         case hausJsonForm = "haus-json-form"
         /// `haus-json-version`: A self-describing JSON envelope whose `_haus` isn't 1, the only version of the form (§16.2): it was written for a later version of haus, or isn't haus.
         ///
