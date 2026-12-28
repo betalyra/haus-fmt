@@ -230,8 +230,12 @@ struct SchemaWalker {
     /// The plan for `v` with `t`, after counting its steps.
     @inline(never)
     mutating func plan(_ v: HausValue, _ t: SchemaNode) throws(HausError) -> Plan {
-        try count(1 + characters(v))
         let rt = t.resolved
+        if case .secret(let item) = rt.kind {
+            try count(1)
+            return .secret(item)
+        }
+        try count(1 + characters(v))
         return reading ? try planJSON(v, rt, t) : try planDecode(v, rt, t)
     }
 
@@ -287,7 +291,12 @@ struct SchemaWalker {
             // Nothing of what was given: it may be the secret itself.
             throw fail(.cannotEncode, secretRefused)
         }
-        open.append(OpenParts(Parts(.items([v]), .all(item), steps: .none), ruled: nil, levels: 0, secret: item))
+        var inner = item
+        while case .secret(let next) = inner.resolved.kind {
+            try count(1)
+            inner = next
+        }
+        open.append(OpenParts(Parts(.items([v]), .all(inner), steps: .none), ruled: nil, levels: 0, secret: item))
     }
 
     @inline(never)

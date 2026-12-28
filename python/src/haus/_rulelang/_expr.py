@@ -806,6 +806,8 @@ class Compiler:
                 stack.extend(reversed(waiting))
             elif x.code == "compare" and all(isinstance(a.extra, str) for a in x.args):
                 self.places[x] = self.texts(x, code)
+            elif x.code == "set" and x.args[0].code == "??" and isinstance(x.args[0].extra, str):
+                self.places[x] = self.text_in_set(x, code)
             else:
                 self.places[x] = self.operation(x, [self.places[a] for a in x.args], code)
         return self.places[root]
@@ -835,6 +837,15 @@ class Compiler:
             found = self.put(code, test, self.places[a.args[0]], self.places[b])
             place = self.put(code, None, self.took_part[a], found, place)
         return place
+
+    def text_in_set(self, x: Op, code: list[Instruction]) -> int:
+        """Adds membership of a `??` with a text default in a set of text literals: whether the default is in the set
+        is worked out once, here, so a check never hashes or compares a long default literal (§7.2)."""
+        a = x.args[0]
+        members = x.extra[1]
+        default_in = self.constant(a.extra in members)
+        found = self.put(code, operator.contains, self.constant(members), self.places[a.args[0]])
+        return self.put(code, None, self.took_part[a], found, default_in)
 
     def operation(self, x: Op, args: Sequence[int], code: list[Instruction]) -> int:
         """Adds the instructions of an operation on the values at `args`; the place of its result."""

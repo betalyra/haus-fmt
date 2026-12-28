@@ -489,12 +489,13 @@ Encode := [].{
 		}
 		left = if (around > e.limits.max_depth) 0 else e.limits.max_depth - around
 		Value.nests_within(v, left).map_err(|err| { ..err, reason: "nesting deeper than ${e.limits.max_depth.to_str()} levels" })?
-		# A value was built within limits already, mostly the default ones: only stricter ones are checked again.
-		stricter = e.limits.max_number_length < Value.default_limits.max_number_length or e.limits.max_exponent < Value.default_limits.max_exponent
-		if stricter {
+		out = made(v, e)?
+		# Check numbers after the text limit bounds how many nodes `v` expands to,
+		# skipping only when both number limits are unbounded (e.g. `Value.unlimited`).
+		if e.limits.max_number_length < U64.highest or e.limits.max_exponent < U64.highest {
 			Value.numbers_within(v, e.limits).map_err(|{ code, reason }| { code, reason, path: "" })?
 		}
-		made(v, e)
+		Ok(out)
 	}
 
 	## `Secret a`: refused (`cannot-encode`), unless the encoder reveals
@@ -1096,6 +1097,21 @@ at_most = |n| { ..Value.default_limits, max_text_length: n }
 
 # It stops when as much is written as the limit allows, at the value given.
 expect Encode.value_with(dag(40), encode_dag, at_most(10_000)).map_ok(|_| {}) == Err({ code: "text-too-long", reason: "a value written with more than 10000 characters", path: "" })
+
+# A DAG Value built with `Value.unlimited` fails `text-too-long` in `Encode.any`
+# before `numbers_within` walks it, and an unlimited number still checks default limits.
+expect {
+	var $v = Value.arr_with([], Value.unlimited) ?? Value.bool(Bool.False)
+	var $i = 0
+	while $i < 60 {
+		$v = Value.arr_with([$v, $v], Value.unlimited) ?? $v
+		$i = $i + 1
+	}
+	stricter = { ..Value.default_limits, max_number_length: 10 }
+	big_num = Value.num_with("1".repeat(1001), Value.unlimited) ?? Value.bool(Bool.False)
+	Encode.value_with($v, Encode.any, stricter).map_ok(|_| {}).map_err(|e| e.code) == Err("text-too-long")
+		and Encode.value(big_num, Encode.any).map_ok(|_| {}).map_err(|e| e.code) == Err("number-too-long")
+}
 
 # The length counted while encoding is that of the value (spec §7.2), exactly.
 expect {

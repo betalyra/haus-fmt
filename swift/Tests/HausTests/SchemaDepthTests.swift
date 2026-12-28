@@ -94,4 +94,23 @@ struct SchemaDepthTests {
         }
         #expect(outside?.code == .noJsonForm && outside?.path == "$.o")
     }
+
+    /// Four nested `Secret`s around a ruled variant with a long tag count the
+    /// tag's characters once, not once per `Secret` wrapper.
+    @Test func nestedSecretsDoNotOverchargeCharacters() throws {
+        let longTag = "T" + String(repeating: "a", count: 300)
+        let schema = """
+            type T = < A >
+              by "test"
+              where tag is upper lower*
+              ok A
+              bad A1
+            type R = Secret (Secret (Secret (Secret T)))
+            """
+        let type = try HausSchema(parsing: schema).type("R")
+        let v = try parse(longTag)
+        #expect(try type.decode(v).reveal() == v)
+        let json = try type.toJSON(v, revealSecrets: true)
+        #expect(try type.fromJSON(json).reveal() == v)
+    }
 }

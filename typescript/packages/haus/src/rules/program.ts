@@ -408,7 +408,7 @@ export const codePoints = (s: string): number => {
  */
 export const digitsValue = (s: string, from: number, to: number): number => {
   let v = 0
-  for (let i = from; i < to; i++) v = v * 10 + s.charCodeAt(i) - 48
+  for (let i = from; i < to; i++) v = v * 10 + (s.charCodeAt(i) - 48)
   return v
 }
 
@@ -445,7 +445,8 @@ const sumOf = (terms: readonly Term[]): Eval => (env) => {
 
 const NUMBERS: Record<string, (a: number, b: number) => number> = {
   "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b,
-  div: (a, b) => { const r = a % b; return (a - r) / b - (r < 0 ? 1 : 0) }, mod: (a, b) => ((a % b) + b) % b,
+  div: (a, b) => { const r = a % b; return (a - r) / b - (r < 0 ? 1 : 0) },
+  mod: (a, b) => { const r = a % b; return r < 0 ? r + b : r + 0 },
 }
 const BIGINTS: Record<string, (a: bigint, b: bigint) => bigint> = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, div: floorDiv, mod: floorMod }
 

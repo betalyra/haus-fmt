@@ -83,4 +83,27 @@ class LimitsTest {
       assertNull(rule.check(v), holds);
     }
   }
+
+  /** An empty named record payload at {@code maxDepth} fails with {@code nesting-too-deep} before running its codec. */
+  @Test
+  void emptyNamedPayloadAtMaxDepthDoesNotRunCodec() {
+    int[] calls = {0};
+    Schema base = Schema.parse("type R = { a?: Int }\ntype S = < Named R >\ntype Root = { s: S }\n");
+    Schema schema = base.withCodec(Codec.of(base.type("R").id(), Value.class, v -> {
+      calls[0]++;
+      return v;
+    }, v -> v));
+    SchemaType root = schema.type("Root");
+    DecodeOptions one = new DecodeOptions(Limits.DEFAULT.withMaxDepth(1));
+    Value v = Haus.parse("{ s: Named {} }");
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> root.decode(v, one)));
+    assertEquals(0, calls[0]);
+    byte[] json = "{\"s\":{\"_tag\":\"Named\"}}".getBytes(StandardCharsets.UTF_8);
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> root.fromJson(json, one)));
+    assertEquals(0, calls[0]);
+    // At maxDepth = 2 the same value is valid and the codec runs.
+    DecodeOptions two = new DecodeOptions(Limits.DEFAULT.withMaxDepth(2));
+    assertDoesNotThrow(() -> root.decode(v, two));
+    assertEquals(1, calls[0]);
+  }
 }

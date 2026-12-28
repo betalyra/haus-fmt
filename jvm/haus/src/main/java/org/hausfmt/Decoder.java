@@ -233,6 +233,9 @@ final class Decoder {
     Value out = rt.kind == Kind.RECORD
         ? reading ? readRecord(o.record, rt.rec, false) : record(o.record, rt.rec)
         : reading ? readMap(o.record, rt.elem) : mapEntries(o.record, rt.elem);
+    if (depth >= lim.maxDepth() && out.depth() > 0) {
+      throw tooDeep();
+    }
     finish(o.type, t, secret, out); // no rule: one stands only on a variant
     return out;
   }

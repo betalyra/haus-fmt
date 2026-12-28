@@ -11,7 +11,7 @@ import operator
 import random
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -896,3 +896,25 @@ def test_integers_have_any_size_for_a_longer_text() -> None:
     rule = parse_schema_file(rule_text(where)).rules["T"]
     lengths = {16_777_217: None, 16_777_216: "wide", 16_777_218: "odd"}
     assert {n: rule.check(Tagged("T", ("a" * n,))) for n in lengths} == lengths
+
+
+def test_default_text_in_set_is_checked_when_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """rules.md §7.2: membership of a long `??` text default in a literal set is precomputed at compile time."""
+    checked: list[object] = []
+    real_contains = operator.contains
+
+    def noting(container: Container[object], item: object) -> bool:
+        checked.append(item)
+        return real_contains(container, item)
+
+    monkeypatch.setattr(operator, "contains", noting)
+    one, two, three = "x" * 1000 + "a", "x" * 1000 + "b", "x" * 1000 + "c"
+    for default, want_absent in ((one, True), (three, False)):
+        where = f's is {{c: lower*3}}? "-", (c ?? "{default}") in {{"{one}", "{two}", "abc"}}'
+        rule = parse_schema_file(rule_text(where)).rules["T"]
+        rule.check(Tagged("T", ("-",)))
+        checked.clear()
+        assert (rule.check(Tagged("T", ("-",))) is None) == want_absent
+        assert rule.check(Tagged("T", ("abc-",))) is None
+        assert rule.check(Tagged("T", ("abd-",))) is not None
+        assert default not in checked
