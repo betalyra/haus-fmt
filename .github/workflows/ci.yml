@@ -304,6 +304,14 @@ jobs:
       - name: Extensions lint (@effect/tsgo)
         working-directory: typescript
         run: pnpm --filter @haus-fmt/money --filter @haus-fmt/geo lint
+      # It bundles the language server from its sources, with an install of its own.
+      - name: VS Code extension
+        working-directory: editors/vscode
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm build
+          SERVER="$PWD/dist/server.js" pnpm --dir ../../typescript/packages/language-server exec vitest run test/session.test.ts
       - name: Lean schema types are up to date
         run: |
           node spec/lean/scripts/schema-types.ts --haus > spec/lean/schema-suite.haus

@@ -99,7 +99,7 @@ export {
 export { Uuid, UUID_ID, type Uuid$ } from "./uuid.js"
 export { checkData, checkText, describeType, MAX_ERRORS, MAX_HINTS, type CheckIssue, type CheckOptions, type CheckReport, type CheckSchema } from "./check.js"
 export { codeBlock, codeSpan, contextOf, describeValue, hoverAt, hoverContext, hoverMarkdown, hoverText, TAG_NOTES, type HoverContext, type HoverInfo } from "./hover.js"
-export { completeAt, type Completion } from "./complete.js"
+export { completeAt, Nesting, placeAt, snippetText, suggestAt, tokens, type Completion, type Frame, type Place, type Role, type Token } from "./complete.js"
 export { HausValidationError, parseWith, parseWithAsync, type StandardSchemaV1 } from "./standard.js"
 export { parsePlain, plainDeclarations, toPlain } from "./plain.js"
 export {

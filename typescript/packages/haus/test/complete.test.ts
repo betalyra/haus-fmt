@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { completeAt, parseSchemaFile } from "../src/index.js"
+import { completeAt, Nesting, parseSchemaFile, placeAt, tokens } from "../src/index.js"
 
 const schema = parseSchemaFile(`
   import std/time (Date)
@@ -47,5 +47,50 @@ describe("completeAt", () => {
     const text = `{ status: `
     const shipped = completeAt(schema, "Root", text, text.length).find((c) => c.label === "Shipped {…}")
     expect(shipped?.insertText).toBe("Shipped { tracking: $1 }")
+  })
+
+  it("after a finished value nothing, on a new line the next field, without those after the cursor", () => {
+    expect(at(`{ status: Pending |`)).toEqual([])
+    expect(at(`{ id: 1\n  |`)).toEqual(["lines", "status", "note?", "tags", "day?"])
+    expect(at(`{ | id: 1, status: Pending }`)).toEqual(["lines", "note?", "tags", "day?"])
+    expect(at(`{ "id": 1, | }`)).not.toContain("id")
+  })
+
+  it("the fields in the schema's order, the required ones first", () => {
+    const sorted = completeAt(schema, "Root", "{ ", 2).sort((a, b) => (a.sortText < b.sortText ? -1 : 1))
+    expect(sorted.map((c) => c.label)).toEqual(["id", "lines", "status", "tags", "note?", "day?"])
+  })
+
+  it("a date is today's, and text of the schema is no snippet", () => {
+    const [date] = completeAt(schema, "Root", "{ day: ", 7, { now: new Date(2026, 11, 27) })
+    expect(date?.insertText).toBe('Date("${1:2026-12-27}")')
+    const odd = parseSchemaFile('type Root = { "$type": Int, "a}\\u{7}": Int }')
+    expect(completeAt(odd, "Root", "{ ", 2).map((c) => c.insertText)).toEqual(['"\\$type": ', '"a\\}\\\\u{7\\}": '])
+  })
+})
+
+describe("the forgiving scan", () => {
+  const kinds = (text: string) => [...tokens(text)].map((t) => `${t.kind} ${text.slice(t.start, t.end)}${t.closed ? "" : " …"}`)
+
+  it("cuts any text into tokens", () => {
+    expect(kinds(`{ a: "x", b: x"0f", 'c d': -1.5e+3 } // end`)).toEqual([
+      "punct {", "word a", "punct :", 'string "x"', "punct ,", "word b", "punct :", 'bytes x"0f"', "punct ,", "single 'c d'", "punct :", "number -1.5e+3", "punct }", "comment // end …",
+    ])
+    // A string ends with its line, an escape at the end of it too; a block with its quotes.
+    expect(kinds('"a\nb "c\\\n"""\n"\\"""\n""" /* /* */')).toEqual(['string "a …', "word b", 'string "c\\ …', 'block """\n"\\"""\n"""', "comment /* /* */ …"])
+    expect(kinds("it's")).toEqual(["word it", "punct '", "word s"])
+  })
+
+  it("follows the brackets past mistakes", () => {
+    const frames = (text: string) => placeAt(text, text.length)?.frames.slice(1).map((f) => `${f.tag ?? ""}${f.kind}`)
+    expect(frames("[{ a: Money(1, ")).toEqual(["array", "record", "Moneyargs"])
+    // A bracket left open is closed with the one around it; a stray one closes nothing.
+    expect(frames("{ a: [{ b: (1 ], c: ")).toEqual(["record"])
+    expect(frames("[ } ) 1, ")).toEqual(["array"])
+    // A field without a value: the next one is a field again.
+    expect(placeAt("{ a:\n b: 1, c: ", 15)?.frames[1]?.keys).toEqual(new Set(["a", "b", "c"]))
+    const nesting = new Nesting("{ a: 1 }")
+    for (const t of tokens(nesting.text)) nesting.step(t)
+    expect(nesting.top).toMatchObject({ kind: "file", state: "done", clean: true })
   })
 })

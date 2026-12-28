@@ -11,8 +11,11 @@
     "paths": {
       "@haus-fmt/haus": ["../../typescript/packages/haus/src/haus.ts"],
       "@haus-fmt/haus/internal": ["../../typescript/packages/haus/src/index.ts"],
-      "@haus-fmt/haus/node": ["../../typescript/packages/haus/src/node.ts"]
+      "@haus-fmt/haus/node": ["../../typescript/packages/haus/src/node.ts"],
+      "@haus-fmt/language-server/protocol": ["../../typescript/packages/language-server/src/protocol.ts"],
+      "vscode-languageserver/node": ["./node_modules/vscode-languageserver/lib/node/main.d.ts"],
+      "vscode-languageserver-textdocument": ["./node_modules/vscode-languageserver-textdocument/lib/umd/main.d.ts"]
     }
   },
-  "include": ["src"]
+  "include": ["src", "../../typescript/packages/language-server/src"]
 }
