@@ -223,7 +223,9 @@ pub const StreamReader = struct {
                 .ends => return r.itemEnds(arena, at + len),
             }
             r.chars += 1;
-            if (r.chars > r.options.limits.max_text_length) {
+            // A carriage return after the quotes that open a block string counts
+            // once its line feed is there: without one, the item ends before it.
+            if (r.chars > r.options.limits.max_text_length and r.state != .block_start_cr) {
                 // At the start of the value's text: after the previous
                 // top-level comma, or the start of the stream after a byte
                 // order mark (spec §8).

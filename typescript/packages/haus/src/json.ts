@@ -92,6 +92,8 @@ export const equalsJson = (a: Json, b: Json): boolean => {
 
 /** A JSON number literal (RFC 8259). */
 const JSON_NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
+/** The start of a number's fraction or exponent. */
+const NUMBER_PART = /\.|[eE][+-]?/y
 const WHOLE_JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
 
 /** Whether `text` is one JSON number literal. */
@@ -194,9 +196,9 @@ class Reader {
     throw new HausSyntaxError(`JSON: ${reason}`, p.offset, p.line, p.column, code, details)
   }
 
-  private found(): string {
-    if (this.pos >= this.src.length) return "end of input"
-    const c = this.src.codePointAt(this.pos)!
+  private found(at = this.pos): string {
+    if (at >= this.src.length) return "end of input"
+    const c = this.src.codePointAt(at)!
     return c < 0x20 ? `U+${hex4(c)}` : `'${quoteText(String.fromCodePoint(c))}'`
   }
 
@@ -239,6 +241,15 @@ class Reader {
     if (text === undefined) this.fail("json-syntax", `unexpected ${this.found()}`, this.pos, { expected: "a JSON value", found: this.found() })
     const issue = jsonNumberIssue(text, this.limits)
     if (issue !== undefined) this.fail(issue.code, issue.reason)
+    const after = this.src[this.pos + text.length]
+    // A fraction or an exponent begins but has no digit: the number breaks off, an error at its first character (spec §8).
+    // After an exponent there is neither, and after a fraction no other: what follows is another token.
+    if ((after === "." && !/[.eE]/.test(text)) || ((after === "e" || after === "E") && !/[eE]/.test(text))) {
+      NUMBER_PART.lastIndex = this.pos + text.length
+      NUMBER_PART.test(this.src)
+      const found = this.found(NUMBER_PART.lastIndex)
+      this.fail("json-syntax", `invalid number: expected a digit, found ${found}`, this.pos, { expected: "a digit", found })
+    }
     this.pos += text.length
     return new JsonNumber(text)
   }
@@ -327,8 +338,9 @@ class Reader {
     return out
   }
 
+  /** The four hex digits of the `\u` escape at `at`. */
   private hex(at: number): number {
-    const digits = this.src.slice(at, at + 4)
+    const digits = this.src.slice(at + 2, at + 6)
     if (!/^[0-9A-Fa-f]{4}$/.test(digits)) this.fail("invalid-unicode-escape", "expected four hex digits after \\u", at)
     return parseInt(digits, 16)
   }
@@ -347,12 +359,12 @@ class Reader {
       case "r": return "\r"
       case "t": return "\t"
       case "u": {
-        const hi = this.hex(at + 2)
+        const hi = this.hex(at)
         this.pos = at + 6
         if (hi < 0xd800 || hi > 0xdfff) return String.fromCharCode(hi)
         // I-JSON: a surrogate escape must be half of a pair, high then low.
         if (hi <= 0xdbff && this.src.startsWith("\\u", this.pos)) {
-          const lo = this.hex(this.pos + 2)
+          const lo = this.hex(this.pos)
           if (lo >= 0xdc00 && lo <= 0xdfff) {
             this.pos += 6
             return String.fromCharCode(hi, lo)
@@ -842,7 +854,7 @@ export async function* readLines<T>(
     // empty line, it is no JSON text (spec §16, "Streams"): errors that name the line.
     if (text === "") throw new HausSyntaxError(`JSON Lines: line ${origin.line} is empty (every line holds one JSON text)`, at.offset, at.line, at.column, "json-syntax")
     if (text.charCodeAt(0) === 0xfeff) {
-      throw new HausSyntaxError(`JSON Lines: a byte order mark at the start of line ${origin.line} (only the stream may start with one)`, origin.offset, origin.line, origin.column, "json-syntax")
+      throw new HausSyntaxError(`JSON Lines: a byte order mark at the start of line ${origin.line} (only the stream may start with one)`, at.offset, at.line, at.column, "json-syntax")
     }
     const value = read(text, at, index++)
     origin = { offset: origin.offset + whole.length + 1, line: origin.line + 1, column: 1 }

@@ -388,7 +388,7 @@ extension HausError {
         case stepBudget = "step-budget"
         /// `json-syntax`: Text that isn't JSON (RFC 8259): a missing comma or colon, an unquoted name, a trailing comma, a comment, text after the value. Also an empty line in JSON Lines, or a byte order mark at the start of a line after the first. A string that isn't closed, and a bad escape, have the codes of haus text: `unterminated-string`, `invalid-escape`, `invalid-unicode-escape`.
         ///
-        /// Reported at: `$`, with the line and column of the token found or of the end of the text. In JSON Lines, the line: `$[3]`.
+        /// Reported at: `$`, with the line and column of the token found or of the end of the text; a number that breaks off (`1.`) at its first character (§8). In JSON Lines, the line is the stream's.
         case jsonSyntax = "json-syntax"
         /// `unpaired-surrogate`: A JSON string with half of a UTF-16 surrogate pair, raw or as `\uD800`. I-JSON forbids them, and they are no Unicode characters (§16).
         ///

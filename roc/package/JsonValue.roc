@@ -555,10 +555,10 @@ read_escape = |src, start| {
 	} else if e == 't' {
 		Ok((['\t'], start + 2))
 	} else if e == 'u' {
-		bad_hex = |at_digits| { code: ErrorCode.invalid_unicode_escape, reason: "\\u takes four hex digits", pos: at_digits }
-		unit = hex4(src, start + 2).map_err(|_| bad_hex(start + 2))?
+		bad_hex = |at_backslash| { code: ErrorCode.invalid_unicode_escape, reason: "\\u takes four hex digits", pos: at_backslash }
+		unit = hex4(src, start + 2).map_err(|_| bad_hex(start))?
 		if unit >= 0xD800 and unit <= 0xDBFF {
-			low = if (starts_at(src, start + 6, "\\u")) hex4(src, start + 8).map_err(|_| bad_hex(start + 8))? else 0
+			low = if (starts_at(src, start + 6, "\\u")) hex4(src, start + 8).map_err(|_| bad_hex(start + 6))? else 0
 			if low >= 0xDC00 and low <= 0xDFFF {
 				Ok((utf8_encode(0x10000 + (unit - 0xD800) * 1024 + (low - 0xDC00)), start + 12))
 			} else {
@@ -1292,8 +1292,8 @@ expect ["0x${"f".repeat(1_000_000)}", "0b${"1".repeat(100_000)}", "0xff", "1E5",
 # JSON built in code: a text that is no JSON number, however long.
 expect JsonValue.import_value(Number("0x${"f".repeat(1_000_000)}")).map_ok(|_| {}).map_err(|e| e.code) == Err("number-too-long")
 expect json_code(JsonValue.import_json("[1,]")) == "json-syntax at 1:4" and json_code(JsonValue.import_json("NaN")) == "json-syntax at 1:1" and json_code(JsonValue.import_json("1 2")) == "json-syntax at 1:3"
-expect json_code(JsonValue.import_json("\"\\ud83d\"")) == "unpaired-surrogate at 1:2" and json_code(JsonValue.import_json("\"\\u12\"")) == "invalid-unicode-escape at 1:4"
-expect json_code(JsonValue.import_json("\"\\ud83d\\u12\"")) == "invalid-unicode-escape at 1:10" and json_code(JsonValue.import_json("\"\\ud83d\\u0041\"")) == "unpaired-surrogate at 1:2" and json_code(JsonValue.import_json("\"\\x\"")) == "invalid-escape at 1:2"
+expect json_code(JsonValue.import_json("\"\\ud83d\"")) == "unpaired-surrogate at 1:2" and json_code(JsonValue.import_json("\"\\u12\"")) == "invalid-unicode-escape at 1:2"
+expect json_code(JsonValue.import_json("\"\\ud83d\\u12\"")) == "invalid-unicode-escape at 1:8" and json_code(JsonValue.import_json("\"\\ud83d\\u0041\"")) == "unpaired-surrogate at 1:2" and json_code(JsonValue.import_json("\"\\x\"")) == "invalid-escape at 1:2"
 expect json_code(JsonValue.import_json("\"a\u(1)\"")) == "control-character at 1:3" and json_code(JsonValue.import_json("\"a")) == "unterminated-string at 1:1" and json_code(JsonValue.import_json("{\"a\": 1, \"a\": 2}")) == "duplicate-key at 1:10"
 expect json_code(JsonValue.import_json("1.")) == "json-syntax at 1:1" and json_code(JsonValue.import_json(Str.repeat("1", 1001))) == "number-too-long at 1:1" and json_code(JsonValue.import_json("1e6145")) == "exponent-too-large at 1:1"
 # Places in the JSON from its root (spec §16.3): the envelope's `_value` included.

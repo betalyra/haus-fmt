@@ -31,7 +31,9 @@ struct SuiteCase: CustomTestStringConvertible, Sendable {
     func check(_ error: HausError?) {
         #expect(error?.code.rawValue == string("code"), "\(testDescription): \(String(describing: error))")
         if let path = string("path") {
-            #expect(error?.path == path, "\(testDescription): \(String(describing: error))")
+            // An error in the text has a line and column, and no path: it is at `$` (spec §8).
+            let place = error?.path ?? (error?.position == nil ? nil : "$")
+            #expect(place == path, "\(testDescription): \(String(describing: error))")
         }
         for hidden in strings("hides") {
             #expect(error?.description.contains(hidden) == false, "\(testDescription)")

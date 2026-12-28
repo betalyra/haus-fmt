@@ -102,6 +102,14 @@ func (r *jsonReader) syntax(expected, reason string) error {
 		Line: r.line(), Column: r.column(), Expected: expected, Found: found}
 }
 
+// brokenNumber is a number that breaks off: no digit at i, where its grammar
+// needs one. The error is at the number's first character (spec §8).
+func (r *jsonReader) brokenNumber(start, i int, reason string) error {
+	found := describeChar(r.src, i)
+	line, col := position(r.src, start)
+	return &Error{Code: CodeJSONSyntax, Message: reason + ", found " + found, Line: line, Column: col, Expected: "a digit", Found: found}
+}
+
 func (r *jsonReader) line() int   { l, _ := position(r.src, r.pos); return l }
 func (r *jsonReader) column() int { _, c := position(r.src, r.pos); return c }
 
@@ -257,14 +265,12 @@ func (r *jsonReader) number() (Value, error) {
 	case i < len(s) && s[i] == '0':
 		i++
 	case !digits():
-		r.pos = i
-		return nil, r.syntax("a digit", "invalid number")
+		return nil, r.brokenNumber(start, i, "invalid number")
 	}
 	if i < len(s) && s[i] == '.' {
 		i++
 		if !digits() {
-			r.pos = i
-			return nil, r.syntax("a digit", "invalid number: expected a digit after '.'")
+			return nil, r.brokenNumber(start, i, "invalid number: expected a digit after '.'")
 		}
 	}
 	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
@@ -273,8 +279,7 @@ func (r *jsonReader) number() (Value, error) {
 			i++
 		}
 		if !digits() {
-			r.pos = i
-			return nil, r.syntax("a digit", "invalid number: expected a digit in the exponent")
+			return nil, r.brokenNumber(start, i, "invalid number: expected a digit in the exponent")
 		}
 	}
 	r.pos = i
@@ -389,7 +394,7 @@ func (r *jsonReader) escape(b []byte, i int) (out []byte, next int, err error) {
 	}
 	unit, ok := hex4(s, i+2)
 	if !ok {
-		return nil, 0, r.fail(i+2, CodeInvalidUnicodeEscape, "expected four hex digits after \\u")
+		return nil, 0, r.fail(i, CodeInvalidUnicodeEscape, "expected four hex digits after \\u")
 	}
 	switch {
 	case unit >= 0xDC00 && unit <= 0xDFFF:
@@ -399,7 +404,7 @@ func (r *jsonReader) escape(b []byte, i int) (out []byte, next int, err error) {
 		if strings.HasPrefix(s[i+6:], `\u`) {
 			// A \u after a high surrogate is an escape like any other: four hex digits first.
 			if low, ok = hex4(s, i+8); !ok {
-				return nil, 0, r.fail(i+8, CodeInvalidUnicodeEscape, "expected four hex digits after \\u")
+				return nil, 0, r.fail(i+6, CodeInvalidUnicodeEscape, "expected four hex digits after \\u")
 			}
 		}
 		if !ok || low < 0xDC00 || low > 0xDFFF {

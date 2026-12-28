@@ -102,9 +102,20 @@ const Reader = struct {
     }
 
     fn syntax(r: *Reader, comptime what: []const u8) Error {
-        if (r.pos >= r.text.len) return r.fail(.@"json-syntax", r.pos, "expected " ++ what ++ ", found the end of the text", .{});
+        return r.missing(r.pos, r.pos, what);
+    }
+
+    /// A number that breaks off: no digit at `i`, where its grammar needs
+    /// one. The error is at the number's first character (spec §8).
+    fn brokenNumber(r: *Reader, start: usize, i: usize, comptime what: []const u8) Error {
+        return r.missing(start, i, what);
+    }
+
+    /// `what` isn't at `i`: an error at `at`.
+    fn missing(r: *Reader, at: usize, i: usize, comptime what: []const u8) Error {
+        if (i >= r.text.len) return r.fail(.@"json-syntax", at, "expected " ++ what ++ ", found the end of the text", .{});
         var buf: [16]u8 = undefined;
-        return r.fail(.@"json-syntax", r.pos, "expected " ++ what ++ ", found {s}", .{errors.quoteChar(&buf, v.decode(r.text, r.pos).cp)});
+        return r.fail(.@"json-syntax", at, "expected " ++ what ++ ", found {s}", .{errors.quoteChar(&buf, v.decode(r.text, i).cp)});
     }
 
     fn ws(r: *Reader) void {
@@ -316,7 +327,7 @@ const Reader = struct {
         var i = start;
         const t = r.text;
         if (t[i] == '-') i += 1;
-        if (i >= t.len or !std.ascii.isDigit(t[i])) return r.syntax("a digit");
+        if (i >= t.len or !std.ascii.isDigit(t[i])) return r.brokenNumber(start, i, "a digit");
         if (t[i] == '0') {
             i += 1;
         } else while (i < t.len and std.ascii.isDigit(t[i])) i += 1;
@@ -325,8 +336,7 @@ const Reader = struct {
             const f = i;
             while (i < t.len and std.ascii.isDigit(t[i])) i += 1;
             if (i == f) {
-                r.pos = i;
-                return r.syntax("a digit after '.'");
+                return r.brokenNumber(start, i, "a digit after '.'");
             }
         }
         if (i < t.len and (t[i] == 'e' or t[i] == 'E')) {
@@ -335,8 +345,7 @@ const Reader = struct {
             const f = i;
             while (i < t.len and std.ascii.isDigit(t[i])) i += 1;
             if (i == f) {
-                r.pos = i;
-                return r.syntax("a digit in the exponent");
+                return r.brokenNumber(start, i, "a digit in the exponent");
             }
         }
         const token = t[start..i];
@@ -584,7 +593,9 @@ pub fn fromHausJson(arena: Allocator, gpa: Allocator, text: []const u8, options:
 }
 
 /// Reads JSON Lines of self-describing JSON (§16 "Streams"): one envelope
-/// per line. An error's place starts with the line's index (`$[3]`).
+/// per line. An error in a line's text is at `$`, with its line and column in
+/// the stream; the path of one in what the line's JSON says starts with the
+/// line's index (`$[3]`).
 pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, options: ReadOptions) Error![]const Value {
     try checkLimits(options.limits, options.diagnostic);
     var out: std.ArrayList(Value) = .empty;
@@ -606,8 +617,8 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
             if (options.diagnostic) |d| {
                 d.set(.@"json-syntax", "line {d} is empty: no JSON text", .{line_no});
                 d.line = line_no;
-                // After a byte order mark, which is a character of the line.
-                d.column = if (json.len < line.len) 2 else 1;
+                // The end of the line; a byte order mark is a character of it.
+                d.column = 1 + v.countCodePoints(line);
                 d.setPath("$");
             }
             return error.Haus;
@@ -616,7 +627,7 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
             if (options.diagnostic) |d| {
                 d.set(.@"json-syntax", "a byte order mark at the start of line {d}", .{line_no});
                 d.line = line_no;
-                d.column = 1;
+                d.column = if (json.len < line.len) 2 else 1;
                 d.setPath("$");
             }
             return error.Haus;
@@ -624,13 +635,7 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
         var r: Reader = .{ .arena = arena, .gpa = gpa, .text = line, .flavor = hausFlavor(options.limits), .limits = options.limits, .diag = options.diagnostic, .base_line = line_no };
         defer r.chars.deinit(gpa);
         defer r.trie.deinit(gpa);
-        const j = r.document() catch |e| {
-            if (options.diagnostic) |d| {
-                var buf: [32]u8 = undefined;
-                d.setPath(std.fmt.bufPrint(&buf, "$[{d}]", .{index}) catch "$");
-            }
-            return e;
-        };
+        const j = try r.document();
         try out.append(arena, try envelope(arena, j, &p, options));
         line_no += 1;
     }

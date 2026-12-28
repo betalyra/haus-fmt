@@ -74,11 +74,12 @@ fn rejected(result: Result<Value, haus::Error>, fields: &Value) -> Option<String
     }
 }
 
-/// The place of an error in a value (spec §17 `path`); None for an error in text.
+/// The place of an error in a value (spec §17 `path`); an error in the text, which has a line and column, is at `$` (§8).
 fn place(e: &haus::Error) -> Option<String> {
     match e {
         haus::Error::Decode(e) => Some(e.whole_place()),
         haus::Error::Encode(e) => Some(e.whole_place()),
+        haus::Error::Syntax(_) => Some("$".to_owned()),
         _ => None,
     }
 }

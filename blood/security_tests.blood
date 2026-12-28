@@ -137,7 +137,7 @@ test "JSON: characters are counted before invalid bytes, from the byte order mar
     let within: [u8; 6] = b"12345\xFF"
     assert (try parse_json_bytes(within, lim)) is .Err(Error { code: "invalid-utf8", .. })
     let lines: [u8; 4] = b"x\n\xFF\n"
-    assert (try from_haus_json_lines(lines, Limits.default())) is .Err(DecodeError { code: "json-syntax", path: "$[0]", .. })
+    assert (try from_haus_json_lines(lines, Limits.default())) is .Err(DecodeError { code: "json-syntax", path: "$", .. })
 }
 
 test "a build counts its texts and its directories together" {

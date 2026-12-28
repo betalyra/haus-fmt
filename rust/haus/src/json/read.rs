@@ -334,8 +334,9 @@ impl Reader<'_> {
                         let low = self.b[self.pos..]
                             .starts_with(b"\\u")
                             .then(|| {
+                                let second = self.pos;
                                 self.pos += 2;
-                                self.hex4(at)
+                                self.hex4(second)
                             })
                             .transpose()?
                             .filter(|low| (0xDC00..=0xDFFF).contains(low))

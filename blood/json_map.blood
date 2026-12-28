@@ -846,7 +846,9 @@ pub fn from_haus_json_bytes(data: [u8], lim: Limits) -> Value fails { DecodeErro
 }
 
 /// Read JSON Lines, one envelope each. The first error in the order of the lines
-/// is reported, at its line's index: each line is checked when it is read.
+/// is reported: each line is checked when it is read. An error in a line's text
+/// is at `$`, with its place in the stream; the path of one in what the JSON says
+/// starts with the line's index.
 pub fn from_haus_json_lines(data: [u8], lim: Limits) -> Vec<Value> fails { DecodeError } {
     match try lim.validate() {
         .Ok(_) => ()
@@ -864,10 +866,18 @@ pub fn from_haus_json_lines(data: [u8], lim: Limits) -> Vec<Value> fails { Decod
         }
         let end = if nl > pos && data[nl - 1] == '\r' { nl - 1 } else { nl }
         if end == pos {
-            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "empty line in JSON Lines", detail: .None, position: .Some(start) }
+            fail DecodeError { code: "json-syntax", path: "$", message: "empty line in JSON Lines", detail: .None, position: .Some(start) }
         }
         if utf8_has_bom(data, pos, end) {
-            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "a byte order mark that isn't at the start of the stream", detail: .None, position: .Some(start) }
+            // The characters are counted first, as for any line. This mark is one of them.
+            let upto = match utf8_first_invalid(data[pos..end]) {
+                .Some(i) => pos + i
+                .None => end
+            }
+            if utf8_count(data, pos, upto) > lim.max_text_length {
+                fail DecodeError { code: "text-too-long", path: "$", message: "a line of more than ${lim.max_text_length} characters, the text limit", detail: .None, position: .Some(start) }
+            }
+            fail DecodeError { code: "json-syntax", path: "$", message: "a byte order mark that isn't at the start of the stream", detail: .None, position: .Some(start) }
         }
         let j = match try parse_json_inner(data[pos..end], lim, haus_json_depth(lim), true, false) {
             .Ok(v) => move v
@@ -876,7 +886,7 @@ pub fn from_haus_json_lines(data: [u8], lim: Limits) -> Vec<Value> fails { Decod
                     .At { column, .. } => .Some(Position { line: start.line, column: start.column + column - 1 })
                     .Path(_) | .Nowhere => .None
                 }
-                fail DecodeError { path: "$[${idx}]", position, ..syn_to_dec(e) }
+                fail DecodeError { position, ..syn_to_dec(e) }
             }
         }
         let path: Vec<PathStep> = [.Idx(idx)]
