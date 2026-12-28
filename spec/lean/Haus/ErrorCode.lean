@@ -41,8 +41,8 @@ inductive Code
   | invalidBase64 | missingMember | unexpectedMember | noJsonForm
   -- schema files and imports (§13.3, §14), as package resolution reports them
   | schemaSyntax | unknownModule | unknownImport | duplicateImport | duplicateType
-  | importNotFound | importVersion | importCycle | duplicatePackage | undeclaredPackage
-  | packageManifest | packageVersion | packagePath | fileTooLarge | tooManyFiles
+  | importNotFound | importVersion | importCycle | duplicatePackage
+  | packageManifest | packagePath | fileTooLarge | tooManyFiles
   | importOutsideRoot
   -- rules in a package's schema.haus (packages.md §6, rules.md §10), as a compile loads them
   | ruleInvalid | ruleTooLarge
@@ -134,9 +134,7 @@ def Code.name : Code → String
   | .importVersion => "import-version"
   | .importCycle => "import-cycle"
   | .duplicatePackage => "duplicate-package"
-  | .undeclaredPackage => "undeclared-package"
   | .packageManifest => "package-manifest"
-  | .packageVersion => "package-version"
   | .packagePath => "package-path"
   | .fileTooLarge => "file-too-large"
   | .tooManyFiles => "too-many-files"
@@ -186,8 +184,8 @@ def Code.all : List Code := [
   .unpairedSurrogate, .hausJsonForm, .hausJsonVersion, .hausJsonNumber, .hausJsonBytes,
   .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm, .schemaSyntax,
   .unknownModule, .unknownImport, .duplicateImport, .duplicateType, .importNotFound,
-  .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest,
-  .packageVersion, .packagePath, .fileTooLarge, .tooManyFiles, .importOutsideRoot, .ruleInvalid, .ruleTooLarge, .schemaTooLarge, .spreadDropsRule, .uninhabitedType, .unknownAttribute, .deprecated, .wrongArity, .redefinePrelude,
+  .importVersion, .importCycle, .duplicatePackage, .packageManifest,
+  .packagePath, .fileTooLarge, .tooManyFiles, .importOutsideRoot, .ruleInvalid, .ruleTooLarge, .schemaTooLarge, .spreadDropsRule, .uninhabitedType, .unknownAttribute, .deprecated, .wrongArity, .redefinePrelude,
   .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag,
   .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream,
   .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace,

@@ -127,27 +127,6 @@ theorem Keeps.manifestOf {dir : Path} {shown : String} : Keeps (Closed L) (manif
   unfold Haus.Packages.manifestOf
   repeat (first | with_reducible exact Keeps.openPackageFile | kstep)
 
-theorem Keeps.packageJsonOf {dir : Path} {owner : String} : Keeps (Closed L) (packageJsonOf dir owner) := by
-  unfold Haus.Packages.packageJsonOf
-  repeat (first | with_reducible exact Keeps.openPackageFile | kstep)
-
-theorem Keeps.lenientNpm {dir : Path} {owner : String} : Keeps (Closed L) (lenientNpm dir owner) := by
-  unfold Haus.Packages.lenientNpm
-  repeat (first | with_reducible exact Keeps.packageJsonOf | with_reducible exact Keeps.endIfRefused | kstep)
-
-theorem Keeps.copyNpm {config : Config} {dir : Path} {owner : String} : Keeps (Closed L) (copyNpm config dir owner) := by
-  unfold Haus.Packages.copyNpm
-  repeat (first | with_reducible exact Keeps.lenientNpm | kstep)
-
-theorem Keeps.checkVersion {config : Config} {m : Manifest} {npm : Option NpmInfo} {owner : String} :
-    Keeps (Closed L) (checkVersion config m npm owner) := by
-  unfold Haus.Packages.checkVersion; keeps
-
-theorem Keeps.givenVersion {config : Config} {m : Manifest} {sub : Path} {shown : String} :
-    Keeps (Closed L) (givenVersion config m sub shown) := by
-  unfold Haus.Packages.givenVersion
-  repeat (first | with_reducible exact Keeps.lenientNpm | with_reducible exact Keeps.checkVersion | kstep)
-
 theorem Keeps.checkNoFiles {m : Manifest} {sc : Scanned} : Keeps (Closed L) (checkNoFiles m sc) := by
   unfold Haus.Packages.checkNoFiles; keeps
 
@@ -284,9 +263,6 @@ macro "cstep" : tactic => `(tactic| first
   | with_reducible refine Triple.bind (Keeps.checkNames _) fun _ => ?_
   | with_reducible refine Triple.bind (Keeps.manifestOf _) fun _ => ?_
   | with_reducible refine Triple.bind (Keeps.candidates _) fun _ => ?_
-  | with_reducible refine Triple.bind (Keeps.packageJsonOf _) fun _ => ?_
-  | with_reducible refine Triple.bind (Keeps.copyNpm _) fun _ => ?_
-  | with_reducible refine Triple.bind (Keeps.checkVersion _) fun _ => ?_
   | with_reducible refine Triple.bind (Keeps.checkNoFiles _) fun _ => ?_
   | with_reducible refine Triple.bind (Keeps.openPackageFile _) fun _ => ?_
   | with_reducible refine Triple.bind (Keeps.openFile _) fun _ => ?_

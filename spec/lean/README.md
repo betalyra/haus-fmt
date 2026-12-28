@@ -768,8 +768,8 @@ root). The limits come before the work they guard: a schema file is counted
 (256; no standard module is one) before it is opened, a text (16 MiB
 together) when its size is known and before it is read, a directory's entries
 (1,048,576 together) when it is listed; what is built in counts nothing
-(`count`, `openFile`, `listDir`), and no lenient step goes on after one
-(`endIfRefused`). The tree has no permissions (`Tree.listable` holds of every
+(`count`, `openFile`, `listDir`), and a folder's subdirectory isn't skipped
+after one (`endIfRefused`). The tree has no permissions (`Tree.listable` holds of every
 directory), so the suite's cases with a `Mode` entry are not run.
 
 The entry file (§13.3, "Identity"): after the root option, the names on its
@@ -795,25 +795,19 @@ time, with Hoare-style triples for the resolver's monad (`Run.lean`) and
 
 | Theorem | Says |
 |---|---|
-| `reads_allowed` | Every file a run opens is a package's own `package.haus`, `schema.haus` or `package.json` (a regular file directly in a directory with a `package.haus`, never through a link), a regular file whose real path ends in `.schema.haus` (or the root), or the real path of a `package.json` in a directory above a schema file (R7, P1) |
+| `reads_allowed` | Every file a run opens is a package's own `package.haus` or `schema.haus` (a regular file directly in a directory with a `package.haus`, never through a link), or a regular file whose real path ends in `.schema.haus` (or the root): a build reads no other file (R7, P1) |
 | `resolveIn_same`, `resolveIn_other_files` | Two trees that differ only in the bytes of files the run doesn't open give the same result, message and reads; so changing a file outside the read set changes nothing (R7, P2) |
 | `reads_nodup`, `reads_length_le` | Each file is opened at most once, so at most as many as the tree has (R4) |
 | `count_le`, `openFile_spec` | At most `Limits.files` schema files, the root included; the bytes of a file opened are within its limit, or the run fails before using them (R4) |
 | `texts_le`, `entries_le`, `runIn_sums` | Whatever the outcome, the texts read have at most `Limits.texts` bytes together (16 MiB), and the directories listed at most `Limits.dirEntries` entries (1,048,576), each counted once, with its own size (R4; `Together.lean`) |
 | `lookups_le`, `lookups_le_files` | The searches for a package are at most the imports of the files loaded: files × the most imports in one file (R4) |
-| `candidates_from` | A package found for `@org/name` is one given explicitly with that name, or what the npm walk finds (R5) |
-| `npmLookup_eq`, `npmLookup_isolated`, `walk_mem`, `walk_skips_scope` | The walk reads no file and depends only on the real paths of `D/node_modules/@org/name`, for the directories `D` from the importer's up that §13.3 keeps: never `node_modules/@scope/node_modules` (R5, F1). Node's walk does try it (`nodeWalk_scope`) and finds a planted package (`#guard`) |
+| `candidates_from`, `candidates_tree_indep` | A package found for `@org/name` is one given explicitly with that name, in a folder only when none is given by its directory; finding it looks at no file or directory (R5) |
 | `runIn_closed`, `classes_topo` | In every state of every run, a package imports only packages made before it, and every copy loaded names a package made: the packages reached and their imports form a graph without cycles, made imports first (a step of R3, `Closed.lean`) |
 | `resolveIn_walk`, `resolveIn_walk_error` | The result doesn't depend on the order the imports of each file are walked in (`Walk`): a run that succeeds succeeds in every order with the same packages, one that fails fails in every order (R3, F4; the error code may differ; `Walk.lean`) |
 | `load_good`, `load_sim` | A successful run's finished targets pass their checks as properties of the tree and import only targets finished before them (`Done.lean`); a run in another order stays below such a state and never fails (R3, `Walk.lean`) |
 | `load_cnt`, `CntE.not_refused` | What a run counts is what the targets it starts say (`foot`, a property of the tree), all of it for those it finishes; so a run that starts only what a successful run finished is within the limits of all files together too, in any order (R3, `Together.lean`) |
 | `resolveIn_addFolders`, `resolveIn_folders` | Adding folders of packages never turns a successful result into a different one: the same packages, or an error; for any settings with more folders and everything else the same (`MoreFolders`), in any walk orders (R6, F2; `Folders.lean`) |
 | `givenPackages_ok`, `load_reach`, `load_wider` | The packages given are exactly those of the directories and folders given; every target a run finishes is reached from the root; two successful loads, the second with more packages in folders (`Wider`: the same packages given by directory), make the same packages (R6) |
-
-The npm lookup of packages 0.1 (`Mode.npm`, the walk and a project's
-`package.json`) stays in the model because the theorems above cover it; no
-case of the suite and no command-line option turns it on, as packages 0.2
-and later have no lookup ([`packages.md`](../packages.md) §2).
 
 **The package layer's compile** ([`packages.md`](../packages.md) §3, §4,
 §6), in [`Packages/Compile.lean`](Haus/Packages/Compile.lean), runs on top

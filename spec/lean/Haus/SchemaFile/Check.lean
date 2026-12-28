@@ -97,7 +97,7 @@ bindings' text loaders, it is `import-unavailable`.
 def checkModule (m : String) : C Unit := do
   if let some e := importVersion? m then err .importVersion e
   if m.startsWith "@" && !Packages.isPackageName (packageOf m) then
-    err .unknownModule s!"unknown module {msgText m}: a package is @org/name, in lowercase letters, digits, -, . and _ (not node_modules)"
+    err .unknownModule s!"unknown module {msgText m}: a package is @org/name, in lowercase letters, digits, -, . and _"
   if !((m.startsWith "@" && m.contains '/') || m.startsWith "./" || m.startsWith "../") then
     err .unknownModule s!"unknown module {msgText m}: import std/…, a package @org/name or a file ./name"
   if !m.startsWith "@" && !Packages.isRelPath m then

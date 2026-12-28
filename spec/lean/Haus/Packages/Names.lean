@@ -3,10 +3,10 @@ import Haus.Lexical
 /-!
 # Package names, versions and quoted text (spec §13.3, §9.2)
 
-- `isPackageName`: `@organisation/name`, npm's rules for scoped names in
-  lowercase: each part starts with a letter or digit and has only `a`–`z`,
-  `0`–`9`, `-`, `.` and `_`, is not `node_modules`, and the whole name has at
-  most 214 characters. ASCII only, so no `\d` or `$` subtleties.
+- `isPackageName`: `@organisation/name` in lowercase: each part starts with a
+  letter or digit and has only `a`–`z`, `0`–`9`, `-`, `.` and `_`, and the
+  whole name has at most 214 characters. ASCII only, so no `\d` or `$`
+  subtleties.
 - `isSemver`: a semantic version (SemVer 2.0.0): `MAJOR.MINOR.PATCH`, numbers
   without leading zeros, an optional pre-release and build. ASCII only.
 - `isMajor`: the major version of an import, `0` or `[1-9][0-9]*`.
@@ -21,10 +21,10 @@ def isLowerAlnum (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && 
 /-- A character of a package name's part after the first: `[a-z0-9._-]`. -/
 def isSegmentChar (c : Char) : Bool := isLowerAlnum c || c == '.' || c == '_' || c == '-'
 
-/-- A part of a package name: `[a-z0-9][a-z0-9._-]*`, not `node_modules`. -/
+/-- A part of a package name: `[a-z0-9][a-z0-9._-]*`. -/
 def isSegment (s : List Char) : Bool :=
   match s with
-  | c :: cs => isLowerAlnum c && cs.all isSegmentChar && s != "node_modules".toList
+  | c :: cs => isLowerAlnum c && cs.all isSegmentChar
   | [] => false
 
 /-- A package name (§13.3): `@`, a part, `/`, a part; at most 214 characters. -/
@@ -104,7 +104,7 @@ def isRelPath (m : String) : Bool :=
 #guard isPackageName "@acme/l00a"
 #guard !isPackageName "@Acme/Common"
 #guard !isPackageName "@acme/.."
-#guard !isPackageName "@acme/node_modules"
+#guard isPackageName "@acme/node_modules"
 #guard !isPackageName "@acme/common\n"
 #guard !isPackageName "acme/common"
 #guard !isPackageName "@acme/a/b"

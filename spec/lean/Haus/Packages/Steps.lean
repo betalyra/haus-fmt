@@ -11,8 +11,8 @@ and fails only when `v = none` or a limit of all the build's files together
 ends the run (`St.refused`; `Haus.Packages.Together` says when), keeping the
 caches truthful and leaving the files, copies, classes, count and the
 targets finished (`Core`) alone.
-The caches (`St.manifests`, `St.npm`) hold what reading the file again
-would give, so a hit and a miss return the same.
+The cache (`St.manifests`) holds what reading the file again would give, so
+a hit and a miss return the same.
 
 So two runs that walk the imports in different orders see the same at each
 step, which is what the proofs of R3 (`Haus.Packages.Walk`) build on.
@@ -24,19 +24,17 @@ namespace Haus.Packages
 structure View where
   tree : Tree
   limits : Limits
-  checkVersions : Bool
   given : List Given
   broken : List String
   base : Path
 
 def Env.view (e : Env) : View :=
-  ⟨e.tree, e.config.limits, e.config.checkVersions, e.given, e.broken, e.base⟩
+  ⟨e.tree, e.config.limits, e.given, e.broken, e.base⟩
 
 section
 variable (e : Env)
 theorem Env.view_tree : e.view.tree = e.tree := rfl
 theorem Env.view_limits : e.view.limits = e.config.limits := rfl
-theorem Env.view_checkVersions : e.view.checkVersions = e.config.checkVersions := rfl
 theorem Env.view_given : e.view.given = e.given := rfl
 theorem Env.view_broken : e.view.broken = e.broken := rfl
 theorem Env.view_base : e.view.base = e.base := rfl
@@ -44,7 +42,7 @@ end
 
 /-- Rewrites the parts of `env.view` to those of `env`. -/
 macro "view" : tactic => `(tactic| simp only [Env.view_tree, Env.view_limits,
-  Env.view_checkVersions, Env.view_given, Env.view_broken, Env.view_base])
+  Env.view_given, Env.view_broken, Env.view_base])
 
 /-! ## The values -/
 
@@ -72,15 +70,6 @@ def manifestV (V : View) (dir : Path) : Option (Option Manifest) :=
     | none => some none
     | some bytes => (parseManifest? bytes).map some
 
-/-- What `packageJsonOf dir` gives. -/
-def packageJsonV (V : View) (dir : Path) : Option (Option NpmInfo) :=
-  (pkgFile V.tree dir "package.json" V.limits.packageJson).map fun
-    | none => none
-    | some bytes => parseNpm bytes
-
-/-- What `lenientNpm dir` gives: a `package.json` that can't be read gives no version. -/
-def lenientNpmV (V : View) (dir : Path) : Option NpmInfo := (packageJsonV V dir).getD none
-
 /-- What `candidates importer name` gives. -/
 def candV (V : View) (name : String) : Option (List (Path × String)) :=
   let byDir := V.given.filter fun g => g.byDir && g.name == name
@@ -103,10 +92,9 @@ instance (imp : Import) (types : List String) : Decidable (namesOk imp types) :=
 
 /-! ## Truthful caches, and the core of a state -/
 
-/-- The caches hold what reading the file again would give. -/
+/-- The cache holds what reading the file again would give. -/
 structure Tr (V : View) (s : St) : Prop where
   manifests : ∀ d m, (d, m) ∈ s.manifests → manifestV V d = some (some m)
-  npm : ∀ p r, (p, r) ∈ s.npm → ∃ bs, fileBytes V.tree p V.limits.packageJson = some bs ∧ parseNpm bs = r
 
 /-- What the steps other than `load`, `classify` and `countFile` leave alone. -/
 structure Core where
@@ -118,7 +106,7 @@ structure Core where
 
 def St.core (s : St) : Core := ⟨s.files, s.copies, s.classes, s.count, s.finished⟩
 
-theorem Tr.empty {V : View} : Tr V ({} : St) := ⟨by simp, by simp⟩
+theorem Tr.empty {V : View} : Tr V ({} : St) := ⟨by simp⟩
 
 /-- A state with truthful caches and the core `κ`. -/
 abbrev At (env : Env) (κ : Core) (s : St) : Prop := Tr env.view s ∧ s.core = κ
@@ -257,7 +245,7 @@ theorem Pure.openSized {p : Path} {limit : Nat} {tl : Nat → Err} :
         exact Triple.pure fun _ h => ⟨h, by simp⟩
     dsimp only
     split
-    · exact Triple.bind_modify _ (fun s h => ⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩) last
+    · exact Triple.bind_modify _ (fun s h => ⟨⟨h.1.manifests⟩, h.2⟩) last
     · exact last
   · rename_i hne
     exact Triple.fail fun _ hs => ⟨hs, by
@@ -276,9 +264,9 @@ theorem Pure.count {i : Counted} {n : Nat} : Pure env (count i n) (some ()) := b
   · apply Triple.bind_cfg
     dsimp only
     split
-    · exact Triple.bind_modify (fun s => At env κ s ∧ s.refused.isSome) (fun _ h => ⟨⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩, rfl⟩)
+    · exact Triple.bind_modify (fun s => At env κ s ∧ s.refused.isSome) (fun _ h => ⟨⟨⟨h.1.manifests⟩, h.2⟩, rfl⟩)
         (Triple.fail fun _ h => ⟨h.1, Or.inr h.2⟩)
-    · exact Triple.modify fun _ h => ⟨⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩, rfl⟩
+    · exact Triple.modify fun _ h => ⟨⟨⟨h.1.manifests⟩, h.2⟩, rfl⟩
 
 theorem Pure.listDir {d : Path} : Pure env (listDir d) (some ()) := by
   unfold Haus.Packages.listDir
@@ -347,7 +335,7 @@ theorem Pure.manifestOf {dir : Path} {shown : String} : Pure env (manifestOf dir
       cases hpm : parseManifest bytes shown with
       | error e => exact Pure.bind_throw' 
       | ok m =>
-        refine Pure.bind_pure (Pure.bind_modify (fun s h => ⟨⟨fun d m' hd => ?_, h.npm⟩, rfl⟩) Pure.ret)
+        refine Pure.bind_pure (Pure.bind_modify (fun s h => ⟨⟨fun d m' hd => ?_⟩, rfl⟩) Pure.ret)
         rcases List.mem_cons.mp hd with e | hd
         · cases e
           simp [manifestV, hr, parseManifest?_eq bytes shown, hpm]
@@ -367,51 +355,6 @@ theorem pkgFile_of_fileBytes {t : Tree} {d : Path} {n : String} {limit : Nat} {b
     simp only at h ⊢
     rw [h]; rfl
   · simp at h
-
-theorem Pure.packageJsonOf {dir : Path} {owner : String} :
-    Pure env (packageJsonOf dir owner) (packageJsonV env.view dir) := by
-  unfold Haus.Packages.packageJsonOf
-  apply Pure.bind_get
-  intro s htr
-  split
-  · rename_i r hr
-    obtain ⟨bs, hb, hp⟩ := htr.npm _ r (lookup_mem hr)
-    refine Pure.congr Pure.ret ?_
-    unfold packageJsonV
-    rw [pkgFile_of_fileBytes hb]
-    simp [hp]
-  · apply Pure.bind_cfg
-    unfold packageJsonV
-    rw [Option.map_eq_bind]
-    refine Pure.bind Pure.openPackageFile fun r hr => ?_
-    cases r with
-    | none => exact Pure.ret
-    | some bytes =>
-      dsimp only
-      refine Pure.bind_modify (fun s h => ⟨⟨h.manifests, fun p r hp => ?_⟩, rfl⟩) Pure.ret
-      rcases List.mem_cons.mp hp with e | hp
-      · cases e
-        refine ⟨bytes, ?_, rfl⟩
-        unfold pkgFile at hr
-        unfold fileBytes Tree.childKind? at *
-        rw [Tree.at?_append]
-        split at hr
-        · simp at hr
-        · rename_i hk
-          simp only [Option.map_eq_some_iff] at hk
-          obtain ⟨e, he, _⟩ := hk
-          rw [he]
-          rw [Tree.at?_append, he] at hr
-          revert hr
-          cases e <;> simp_all
-          intro h1 h2; subst h2; exact h1
-        · simp at hr
-      · exact h.npm p r hp
-
-theorem Pure.lenientNpm {dir : Path} {owner : String} :
-    Pure env (lenientNpm dir owner) (some (lenientNpmV env.view dir)) := by
-  unfold Haus.Packages.lenientNpm lenientNpmV
-  exact Pure.tryCatch_pure Pure.packageJsonOf
 
 theorem Pure.decodeScan {bytes : List UInt8} {what : String} : Pure env (decodeScan bytes what) (decodeV bytes) := by
   unfold Haus.Packages.decodeScan decodeV
@@ -445,7 +388,7 @@ theorem Pure.checkNames {imp : Import} {types : List String} {what : String} :
     exact Pure.ret
 
 theorem Pure.noteImports {k : Nat} : Pure env (noteImports k) (some ()) :=
-  fun _ => Triple.modify fun _ h => ⟨⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩, rfl⟩
+  fun _ => Triple.modify fun _ h => ⟨⟨⟨h.1.manifests⟩, h.2⟩, rfl⟩
 
 theorem if_pos' {c : Prop} {inst : Decidable c} (h : c) {α : Sort _} {a b : α} : @ite α c inst a b = a := by
   cases inst
@@ -459,7 +402,7 @@ theorem if_neg' {c : Prop} {inst : Decidable c} (h : ¬c) {α : Sort _} {a b : �
 theorem Pure.candidates {imp : Importer} {name : String} :
     Pure env (candidates imp name) (candV env.view name) := by
   unfold Haus.Packages.candidates candV
-  refine Pure.bind_modify (fun s h => ⟨⟨h.manifests, h.npm⟩, rfl⟩) ?_
+  refine Pure.bind_modify (fun s h => ⟨⟨h.manifests⟩, rfl⟩) ?_
   apply Pure.bind_ask
   dsimp only
   view

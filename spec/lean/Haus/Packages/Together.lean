@@ -97,7 +97,6 @@ theorem together_le {t : Tree} {c : Config} {l l' : List (Counted × Nat)} {i : 
 /-- What was read of a package is counted. -/
 structure Cached (s : St) : Prop where
   manifests : ∀ d m, (d, m) ∈ s.manifests → .dir d ∈ s.items ∧ .text (d ++ ["package.haus"]) ∈ s.items
-  npm : ∀ p r, (p, r) ∈ s.npm → .dir p.dropLast ∈ s.items ∧ .text p ∈ s.items
 
 /-- A state of a build that goes on. -/
 structure Going (env : Env) (s : St) : Prop where
@@ -140,11 +139,10 @@ theorem congr {x : M α} (h : Counts env x F s) (e : ∀ i, F i ↔ G i) : Count
 
 /-- A step that leaves alone what is counted and what was read. -/
 theorem quiet {x : M α} (h : (go x env s).2.counted = s.counted ∧ (go x env s).2.refused = s.refused ∧
-    (go x env s).2.manifests = s.manifests ∧ (go x env s).2.npm = s.npm) : Counts env x (fun _ => False) s := by
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  refine fun hs => ⟨⟨?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_, ?_, fun _ => ⟨h2 ▸ hs.refused, fun _ h => h.elim⟩⟩
+    (go x env s).2.manifests = s.manifests) : Counts env x (fun _ => False) s := by
+  obtain ⟨h1, h2, h3⟩ := h
+  refine fun hs => ⟨⟨?_⟩, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_, ?_, fun _ => ⟨h2 ▸ hs.refused, fun _ h => h.elim⟩⟩
   · unfold St.items; rw [h3, h1]; exact hs.cached.manifests
-  · unfold St.items; rw [h4, h1]; exact hs.cached.npm
   · unfold St.items; rw [h1]; exact hs.sums.nodup
   · rw [h1]; exact hs.sums.weight
   · rw [h1]; exact hs.sums.within
@@ -153,7 +151,7 @@ theorem quiet {x : M α} (h : (go x env s).2.counted = s.counted ∧ (go x env s
   · unfold St.items; rw [h1]; exact fun _ h => Or.inl h
   · rw [h2, hs.refused]; exact fun _ _ h => nomatch h
 
-theorem pure {a : α} : Counts env (Pure.pure a : M α) (fun _ => False) s := quiet ⟨rfl, rfl, rfl, rfl⟩
+theorem pure {a : α} : Counts env (Pure.pure a : M α) (fun _ => False) s := quiet ⟨rfl, rfl, rfl⟩
 theorem fail {c : Code} {m : String} : Counts env (Haus.Packages.fail c m : M α) F s :=
   fun hs => ⟨hs.cached, hs.sums, fun _ h => h, fun _ h => Or.inl h, fun i n hr => (by rw [show (go _ env s).2 = s from rfl, hs.refused] at hr; cases hr),
     fun ⟨_, h⟩ => nomatch h⟩
@@ -223,13 +221,13 @@ theorem Counts.count {i : Counted} {n : Nat} (hn : n = i.weight env.tree env.con
   dsimp only
   by_cases hlt : together s.counted i + n > i.limit env.config.limits
   · rw [ite_eq_left_of_eq_true _ _ (eq_true hlt), go_bind, go_modify]
-    refine ⟨⟨hs.cached.manifests, hs.cached.npm⟩, ⟨hs.sums.nodup, hs.sums.weight, hs.sums.within, fun j m hr => ?_⟩, fun _ h => h, fun _ h => Or.inl h,
+    refine ⟨⟨hs.cached.manifests⟩, ⟨hs.sums.nodup, hs.sums.weight, hs.sums.within, fun j m hr => ?_⟩, fun _ h => h, fun _ h => Or.inl h,
       fun j m hr => ?_, fun ⟨_, h⟩ => nomatch h⟩
     · cases hr; exact ⟨hi, hn, hlt⟩
     · cases hr; rfl
   · rw [ite_eq_right_of_eq_false _ _ (eq_false hlt), go_modify]
     have sub : ∀ j ∈ s.items, j ∈ St.items { s with counted := (i, n) :: s.counted } := fun j h => List.mem_cons_of_mem _ h
-    refine ⟨⟨fun d m h => (hs.cached.manifests d m h).imp (sub _) (sub _), fun p r h => (hs.cached.npm p r h).imp (sub _) (sub _)⟩,
+    refine ⟨⟨fun d m h => (hs.cached.manifests d m h).imp (sub _) (sub _)⟩,
       ⟨List.nodup_cons.mpr ⟨hi, hs.sums.nodup⟩, fun x hx => ?_, fun j => ?_, fun j m hr => ?_⟩, sub, fun j hj => ?_, fun j m hr => ?_,
       fun _ => ⟨hs.refused, fun j hj => hj ▸ List.mem_cons_self⟩⟩
     · rcases List.mem_cons.mp hx with rfl | hx
@@ -287,7 +285,7 @@ theorem Counts.openFile {p : Path} {limit : Nat} {tl : Nat → Err} :
     Counts env (openFile p limit tl) (fun i => i = .text p ∧ (fileBytes env.tree p limit).isSome) s := by
   unfold Haus.Packages.openFile
   obtain ⟨rs, h1, h2⟩ := go_openSized (env := env) (s := s) (p := p) (limit := limit) (tl := tl)
-  refine (Counts.bind (F := fun _ => False) (Counts.quiet (by rw [h1]; exact ⟨rfl, rfl, rfl, rfl⟩)) fun bs hbs => ?_).congr fun _ => ⟨fun h => h.resolve_left id, Or.inr⟩
+  refine (Counts.bind (F := fun _ => False) (Counts.quiet (by rw [h1]; exact ⟨rfl, rfl, rfl⟩)) fun bs hbs => ?_).congr fun _ => ⟨fun h => h.resolve_left id, Or.inr⟩
   obtain ⟨e1, e2⟩ := h2 bs hbs
   apply Counts.bind_cfg
   refine (Counts.bind (Counts.count (by simp only [Counted.weight, e1])) fun _ _ => Counts.pure).congr fun i => ?_
@@ -352,7 +350,7 @@ theorem Counts.manifestOf {dir : Path} {shown : String} (htr : Tr env.view s) :
     · rename_i bytes
       have hin := (hfoot.done ⟨_, hr⟩).2
       split
-      · refine Counts.bind_pure (Counts.keep (fun _ => ⟨rfl, rfl⟩) (fun hs' => ⟨fun d m' hd => ?_, hs'.cached.npm⟩) Counts.pure)
+      · refine Counts.bind_pure (Counts.keep (fun _ => ⟨rfl, rfl⟩) (fun hs' => ⟨fun d m' hd => ?_⟩) Counts.pure)
         rcases List.mem_cons.mp hd with e | hd
         · cases e
           exact ⟨hin _ (Or.inl rfl), hin _ (Or.inr ⟨rfl, bytes, hv⟩)⟩
@@ -413,98 +411,11 @@ theorem openPackageFile_all {dir : Path} {name : String} {limit : Nat} {code : C
         exact (rest hg).grows _ hin
     · rw [hv] at h; cases h
 
-theorem Counts.packageJsonOf {dir : Path} {owner : String} (htr : Tr env.view s) :
-    Counts env (Haus.Packages.packageJsonOf dir owner) (pkgFoot env.tree dir "package.json" env.config.limits.packageJson) s ∧
-    (Going env s → (go (Haus.Packages.packageJsonOf dir owner) env s).2.refused = none →
-      ∀ i, pkgFoot env.tree dir "package.json" env.config.limits.packageJson i → i ∈ (go (Haus.Packages.packageJsonOf dir owner) env s).2.items) := by
-  have main : Counts env (Haus.Packages.packageJsonOf dir owner) (pkgFoot env.tree dir "package.json" env.config.limits.packageJson) s := by
-    unfold Haus.Packages.packageJsonOf
-    apply Counts.bind_get
-    split
-    · rename_i r hr
-      intro hs
-      refine (After.refl hs).congr (fun _ h => h.elim) fun _ i hi => Or.inr ?_
-      obtain ⟨h1, h2⟩ := hs.cached.npm _ r (lookup_mem hr)
-      rw [List.dropLast_concat] at h1
-      rcases hi with rfl | ⟨rfl, _⟩ <;> assumption
-    · apply Counts.bind_cfg
-      intro hs
-      have hfoot := Counts.openPackageFile (env := env) (s := s) (dir := dir) (name := "package.json") (limit := env.config.limits.packageJson)
-        (code := .fileTooLarge) (owner := owner) hs
-      refine ((Counts.bind (G := fun _ => False) Counts.openPackageFile fun r hr => ?_).congr fun i => ⟨fun h => h.resolve_right id, Or.inl⟩) hs
-      obtain ⟨hv, -⟩ := Counts.value Pure.openPackageFile htr hr
-      split
-      · exact Counts.pure
-      · rename_i bytes
-        have hin := (hfoot.done ⟨_, hr⟩).2
-        refine Counts.keep (fun _ => ⟨rfl, rfl⟩) (fun hs' => ⟨hs'.cached.manifests, fun p r hp => ?_⟩) Counts.pure
-        rcases List.mem_cons.mp hp with e | hp
-        · cases e
-          exact ⟨by rw [List.dropLast_concat]; exact hin _ (Or.inl rfl), hin _ (Or.inr ⟨rfl, bytes, hv⟩)⟩
-        · exact hs'.cached.npm p r hp
-  refine ⟨main, fun hs => ?_⟩
-  have hd := (main hs).done
-  revert hd
-  -- It fails only where opening the file does.
-  have key : ∀ e, (go (Haus.Packages.packageJsonOf dir owner) env s).1 = .error e → (go (Haus.Packages.packageJsonOf dir owner) env s).2 =
-      (go (Haus.Packages.openPackageFile dir "package.json" env.config.limits.packageJson .fileTooLarge owner) env s).2 := by
-    intro e
-    unfold Haus.Packages.packageJsonOf
-    rw [go_bind, go_get]
-    dsimp only
-    split
-    · intro h; cases h
-    · rw [go_bind, go_cfg]
-      dsimp only
-      rw [go_bind]
-      rcases go (Haus.Packages.openPackageFile dir "package.json" env.config.limits.packageJson .fileTooLarge owner) env s with ⟨r, s'⟩
-      cases r with
-      | error e => intro _; rfl
-      | ok a => cases a <;> (intro h; cases h)
-  cases hr : (go (Haus.Packages.packageJsonOf dir owner) env s).1 with
-  | ok a => exact fun hd _ => (hd ⟨a, rfl⟩).2
-  | error e =>
-    rw [key e hr]
-    exact fun _ => openPackageFile_all htr hs
-
-theorem Counts.lenientNpm {dir : Path} {owner : String} (htr : Tr env.view s) :
-    Counts env (lenientNpm dir owner) (pkgFoot env.tree dir "package.json" env.config.limits.packageJson) s := by
-  intro hs
-  obtain ⟨h1, h2⟩ := Counts.packageJsonOf (env := env) (s := s) (dir := dir) (owner := owner) htr
-  replace h1 := h1 hs
-  replace h2 := h2 hs
-  unfold Haus.Packages.lenientNpm
-  rw [go_tryCatch]
-  revert h1 h2
-  rcases go (Haus.Packages.packageJsonOf dir owner) env s with ⟨r, s'⟩
-  cases r with
-  | ok a => exact fun h1 _ => h1
-  | error e =>
-    intro h1 h2
-    dsimp only
-    unfold Haus.Packages.endIfRefused
-    rw [go_bind, go_bind, go_get]
-    dsimp only
-    cases hr : s'.refused with
-    | some x =>
-      simp only [Option.isSome_some, ↓reduceIte, go_throw]
-      exact ⟨h1.cached, h1.sums, h1.grows, h1.only, h1.refused, fun ⟨_, h⟩ => nomatch h⟩
-    | none =>
-      simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte, go_pure]
-      exact ⟨h1.cached, h1.sums, h1.grows, h1.only, h1.refused, fun _ => ⟨hr, h2 hr⟩⟩
-
-theorem Counts.copyNpm {dir : Path} {owner : String} (htr : Tr env.view s) :
-    Counts env (copyNpm env.config dir owner) (fun i => env.config.checkVersions = true ∧ pkgFoot env.tree dir "package.json" env.config.limits.packageJson i) s := by
-  unfold Haus.Packages.copyNpm
-  split
-  · rename_i h; exact (Counts.lenientNpm htr).congr fun i => by simp [h]
-  · rename_i h; exact Counts.pure.congr fun i => by simp [h]
-
 /-- The parts of the state that counting is about. -/
-abbrev Same4 (s s' : St) : Prop := s'.counted = s.counted ∧ s'.refused = s.refused ∧ s'.manifests = s.manifests ∧ s'.npm = s.npm
+abbrev Same3 (s s' : St) : Prop := s'.counted = s.counted ∧ s'.refused = s.refused ∧ s'.manifests = s.manifests
 
-theorem Counts.of_same {α : Type} {x : M α} (h : Triple env (Same4 s) x (fun _ => Same4 s) (Same4 s)) : Counts env x (fun _ => False) s :=
-  Counts.quiet (h.final ⟨rfl, rfl, rfl, rfl⟩)
+theorem Counts.of_same {α : Type} {x : M α} (h : Triple env (Same3 s) x (fun _ => Same3 s) (Same3 s)) : Counts env x (fun _ => False) s :=
+  Counts.quiet (h.final ⟨rfl, rfl, rfl⟩)
 
 theorem Counts.candidates {imp : Importer} {name : String} : Counts env (candidates imp name) (fun _ => False) s := by
   refine Counts.of_same ?_
@@ -520,9 +431,6 @@ theorem Counts.decodeScan {bytes : List UInt8} {what : String} : Counts env (dec
 
 theorem Counts.noteImports {k : Nat} : Counts env (noteImports k) (fun _ => False) s :=
   Counts.of_same (Triple.modify fun _ h => h)
-
-theorem Counts.checkVersion {config : Config} {m : Manifest} {npm : Option NpmInfo} {owner : String} :
-    Counts env (checkVersion config m npm owner) (fun _ => False) s := Counts.of_same checkVersion_spec
 
 theorem Counts.checkNoFiles {m : Manifest} {sc : Scanned} : Counts env (checkNoFiles m sc) (fun _ => False) s :=
   Counts.of_same checkNoFiles_spec
@@ -567,8 +475,7 @@ def impFoot (V : View) (importer : Importer) (imp : Import) (i : Counted) : Prop
 /-- The files and directories of `T` itself. -/
 def ownFoot (V : View) : Target → Counted → Prop
   | .file p, i => i = .text p
-  | .copy d, i => pkgFoot V.tree d "package.haus" V.limits.manifest i ∨ pkgFoot V.tree d "schema.haus" V.limits.schemaFile i ∨
-      (V.checkVersions = true ∧ pkgFoot V.tree d "package.json" V.limits.packageJson i)
+  | .copy d, i => pkgFoot V.tree d "package.haus" V.limits.manifest i ∨ pkgFoot V.tree d "schema.haus" V.limits.schemaFile i
 
 /-- What loading `T` counts, but for the targets it loads: a property of the tree. -/
 def foot (V : View) (T : Target) (i : Counted) : Prop :=
@@ -651,12 +558,12 @@ theorem Cnt.mono {L L' : Target → Prop} {K K' : Counted → Prop} {s : St} (h 
   ⟨h.tr, h.going, h.only, h.finished, fun T hT => h.started T (hL T hT), fun i hi => h.counted i (hK i hi)⟩
 
 /-- A change of the state that counts nothing, starts no fewer targets and finishes none, or one whose own is counted. -/
-theorem Cnt.change {g : St → St} {L L' : Target → Prop} {K : Counted → Prop} {s : St} (h : Cnt env B L K s) (h4 : Same4 s (g s))
+theorem Cnt.change {g : St → St} {L L' : Target → Prop} {K : Counted → Prop} {s : St} (h : Cnt env B L K s) (h3 : Same3 s (g s))
     (hst : ∀ T, T ∈ startedOf s.core ∨ L' T → T ∈ startedOf (g s).core)
     (hf : ∀ T ∈ (g s).finished, T ∈ s.finished ∨ ∀ i, foot env.view T i → K i) : Cnt env B L' K (g s) := by
-  obtain ⟨h1, h2, h3, h4⟩ := h4
+  obtain ⟨h1, h2, h3⟩ := h3
   have e : (g s).items = s.items := by unfold St.items; rw [h1]
-  refine ⟨⟨by rw [h3]; exact h.tr.manifests, by rw [h4]; exact h.tr.npm⟩, ⟨⟨by rw [h3, e]; exact h.going.cached.manifests, by rw [h4, e]; exact h.going.cached.npm⟩,
+  refine ⟨⟨by rw [h3]; exact h.tr.manifests⟩, ⟨⟨by rw [h3, e]; exact h.going.cached.manifests⟩,
     ⟨by rw [e]; exact h.going.sums.nodup, by rw [h1]; exact h.going.sums.weight, by rw [h1]; exact h.going.sums.within, by rw [h1, h2, e]; exact h.going.sums.over⟩,
     by rw [h2]; exact h.going.refused⟩, ?_, ?_, fun T hT => hst T (Or.inr hT), by rw [e]; exact h.counted⟩
   · rw [e]; exact fun i hi => (h.only i hi).imp id fun ⟨T, h1, h2⟩ => ⟨T, hst T (Or.inl h1), h2⟩
@@ -733,7 +640,7 @@ theorem countFile_cnt {what : String} {L : Target → Prop} {K : Counted → Pro
   dsimp only
   split
   · exact Triple.bind_fail fun _ h => h.ended
-  · exact Triple.modify fun s h => h.change (g := fun s => { s with count := s.count + 1 }) ⟨rfl, rfl, rfl, rfl⟩ (fun T hT => hT.elim id (h.started T)) fun _ h => Or.inl h
+  · exact Triple.modify fun s h => h.change (g := fun s => { s with count := s.count + 1 }) ⟨rfl, rfl, rfl⟩ (fun T hT => hT.elim id (h.started T)) fun _ h => Or.inl h
 
 theorem classify_cnt {c : Class} {L : Target → Prop} {K : Counted → Prop} :
     Triple env (Cnt env B L K) (classify c) (fun _ => Cnt env B L K) (CntE env B) := by
@@ -741,7 +648,7 @@ theorem classify_cnt {c : Class} {L : Target → Prop} {K : Counted → Prop} :
   apply Triple.bind_get'; intro _ _
   split
   · rename_i i cs _
-    exact Triple.bind_modify (Cnt env B L K) (fun s h => h.change (g := fun st => { st with classes := cs }) ⟨rfl, rfl, rfl, rfl⟩
+    exact Triple.bind_modify (Cnt env B L K) (fun s h => h.change (g := fun st => { st with classes := cs }) ⟨rfl, rfl, rfl⟩
       (fun T hT => hT.elim id (h.started T)) fun _ h => Or.inl h) (Triple.pure fun _ h => h)
   · exact Triple.throw fun _ h => h.ended
 
@@ -783,7 +690,7 @@ theorem load_cnt {w : Walk} : ∀ n, LoadCnt env B (load w n)
       · exact Triple.pure fun _ h => h
       · exact Triple.fail fun _ h => h.ended
       refine Triple.bind_modify (Cnt env B (fun T => L T ∨ T = .file p) K) (fun s h => h.change (g := fun s => { s with files := (p, none) :: s.files })
-        ⟨rfl, rfl, rfl, rfl⟩ (fun T hT => ?_) fun _ h => Or.inl h) ?_
+        ⟨rfl, rfl, rfl⟩ (fun T hT => ?_) fun _ h => Or.inl h) ?_
       · show T ∈ startedOf (s.core.markFile p)
         rw [startedOf_markFile, List.mem_cons]
         exact hT.elim Or.inr fun hT => hT.elim (fun hT => Or.inr (h.started T hT)) Or.inl
@@ -795,7 +702,7 @@ theorem load_cnt {w : Walk} : ∀ n, LoadCnt env B (load w n)
       refine Triple.bind (imports_cnt (importer := .app p) (load_cnt n) (fun imp b => ⟨_, rfl, fun _ => ⟨_, rfl⟩⟩) fun imp hi i hF =>
         ⟨.file p, Or.inr rfl, Or.inr ⟨_, _, ⟨bytes, sc, hb, hsc, rfl, rfl⟩, imp, (w.perm _).mem_iff.mp hi, hF⟩⟩) fun _ => ?_
       refine Triple.bind_modify (Cnt env B L K) (fun s h => (h.change (L' := L) (g := fun st => { st with files := (p, some sc.types) :: st.files, finished := addNew st.finished (.file p) })
-        ⟨rfl, rfl, rfl, rfl⟩ (fun T hT => ?_) fun T hT => ?_).mono (fun _ h => h) fun _ h => Or.inl (Or.inl h)) (Triple.pure fun _ h => h)
+        ⟨rfl, rfl, rfl⟩ (fun T hT => ?_) fun T hT => ?_).mono (fun _ h => h) fun _ h => Or.inl (Or.inl h)) (Triple.pure fun _ h => h)
       · show T ∈ startedOf (s.core.finishFile p sc.types)
         rw [startedOf_finishFile]; exact hT.elim id fun hT => h.started T (Or.inl hT)
       · refine (mem_addNew_iff.mp hT).imp id ?_
@@ -812,7 +719,7 @@ theorem load_cnt {w : Walk} : ∀ n, LoadCnt env B (load w n)
       · exact Triple.bind_get' fun _ _ => Triple.pure fun _ h => h
       · exact Triple.fail fun _ h => h.ended
       refine Triple.bind_modify (Cnt env B (fun T => L T ∨ T = .copy dir) K) (fun s h => h.change (g := fun s => { s with copies := (dir, .loading) :: s.copies })
-        ⟨rfl, rfl, rfl, rfl⟩ (fun T hT => ?_) fun _ h => Or.inl h) ?_
+        ⟨rfl, rfl, rfl⟩ (fun T hT => ?_) fun _ h => Or.inl h) ?_
       · show T ∈ startedOf (s.core.markCopy dir)
         rw [mem_startedOf_markCopy]
         exact hT.elim Or.inr fun hT => hT.elim (fun hT => Or.inr (h.started T hT)) Or.inl
@@ -823,10 +730,8 @@ theorem load_cnt {w : Walk} : ∀ n, LoadCnt env B (load w n)
       | none => exact Triple.fail fun _ h => h.ended
       | some m =>
       dsimp only
-      refine Triple.bind (Triple.mono (Cnt.step Pure.copyNpm (fun _ h => Counts.copyNpm h) fun i hi => own i (Or.inr (Or.inr hi))) (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h)) fun npm => ?_
-      refine Triple.bind (Triple.mono (checkVersion_spec (P := Cnt env B _ _)) (fun _ h => h) (fun _ _ h => h) (fun _ h => h.ended)) fun _ => ?_
       refine Triple.bind countFile_cnt fun _ => ?_
-      refine Triple.bind (Cnt.step Pure.openPackageFile (fun _ _ => Counts.openPackageFile) fun i hi => own i (Or.inr (Or.inl hi))) fun bo => Triple.pre_and fun hbo => ?_
+      refine Triple.bind (Cnt.step Pure.openPackageFile (fun _ _ => Counts.openPackageFile) fun i hi => own i (Or.inr hi)) fun bo => Triple.pre_and fun hbo => ?_
       cases bo with
       | none => exact Triple.fail fun _ h => h.ended
       | some bytes =>
@@ -839,14 +744,13 @@ theorem load_cnt {w : Walk} : ∀ n, LoadCnt env B (load w n)
         ⟨.copy dir, Or.inr rfl, Or.inr ⟨_, _, ⟨m, bytes, sc, hm, hbo, hsc, rfl, rfl⟩, imp, (w.perm _).mem_iff.mp hi, hF⟩⟩) fun targets => ?_
       refine Triple.bind classify_cnt fun c => ?_
       refine Triple.bind_modify (Cnt env B L K) (fun s h => (h.change (L' := L) (g := fun st => { st with copies := (dir, .done c) :: st.copies, finished := addNew st.finished (.copy dir) })
-        ⟨rfl, rfl, rfl, rfl⟩ (fun T hT => ?_) fun T hT => ?_).mono (fun _ h => h) fun _ h => Or.inl (Or.inl (Or.inl (Or.inl h)))) (Triple.pure fun _ h => h)
+        ⟨rfl, rfl, rfl⟩ (fun T hT => ?_) fun T hT => ?_).mono (fun _ h => h) fun _ h => Or.inl (Or.inl (Or.inl h))) (Triple.pure fun _ h => h)
       · show T ∈ startedOf (s.core.finishCopy dir s.classes c)
         rw [startedOf_finishCopy]; exact hT.elim id fun hT => h.started T (Or.inl hT)
       · refine (mem_addNew_iff.mp hT).imp id ?_
-        rintro rfl i ((hi | hi | hi) | ⟨importer, imps, ⟨m', bs, sc', h0, h1, h2, rfl, rfl⟩, imp, h3, h4⟩)
-        · exact Or.inl (Or.inl (Or.inl (Or.inr hi)))
-        · exact Or.inl (Or.inr hi)
+        rintro rfl i ((hi | hi) | ⟨importer, imps, ⟨m', bs, sc', h0, h1, h2, rfl, rfl⟩, imp, h3, h4⟩)
         · exact Or.inl (Or.inl (Or.inr hi))
+        · exact Or.inl (Or.inr hi)
         · rw [show manifestV env.view dir = some (some m) from hm] at h0; cases h0
           rw [show pkgFile env.view.tree dir "schema.haus" env.view.limits.schemaFile = some (some bytes) from hbo] at h1; cases h1
           rw [hsc] at h2; cases h2
@@ -896,14 +800,6 @@ theorem openPackageFile_pre {dir : Path} {name : String} {limit : Nat} {code : C
 
 theorem Pre.failed {s : St} (h : Pre env s) : CntF env (fun _ => True) (fun _ => False) (fun _ => False) s := ⟨h.ended, fun _ => h⟩
 
-theorem givenVersion_pre {m : Manifest} {sub : Path} {shown : String} :
-    Triple env (Pre env) (givenVersion env.config m sub shown) (fun _ => Pre env) (CntF env (fun _ => True) (fun _ => False) (fun _ => False)) := by
-  unfold givenVersion
-  split
-  · exact Triple.bind (Pre.step Pure.lenientNpm fun _ h => Counts.lenientNpm h) fun _ =>
-      Triple.mono checkVersion_spec (fun _ h => h) (fun _ _ h => h) (fun _ h => h.failed)
-  · exact Triple.pure fun _ h => h
-
 theorem endIfRefused_pre {e : Err} :
     Triple env (CntF env (fun _ => True) (fun _ => False) (fun _ => False)) (endIfRefused e) (fun _ => Pre env) (PreE env) :=
   Triple.mono Triple.endIfRefused (fun _ h => h) (fun _ s h => h.1.2 (by simpa using h.2)) (fun _ h => h.1.1)
@@ -915,7 +811,6 @@ theorem givenPackages_pre : Triple env (Pre env) givenPackages (fun _ => Pre env
   · intro d rest b _
     repeat (first
       | with_reducible refine (Triple.bind manifestOf_pre fun _ => ?_)
-      | refine (Triple.bind (Triple.mono givenVersion_pre (fun _ h => h) (fun _ _ h => h) (fun _ h => h.1)) fun _ => ?_)
       | exact Triple.bind_fail fun _ => Pre.ended
       | exact Triple.fail fun _ => Pre.ended
       | tstep)
@@ -929,7 +824,6 @@ theorem givenPackages_pre : Triple env (Pre env) givenPackages (fun _ => Pre env
         | with_reducible refine (Triple.bind endIfRefused_pre fun _ => ?_)
         | refine (Triple.bind (R := fun _ => Pre env) (Triple.tryCatch (R := CntF env (fun _ => True) (fun _ => False) (fun _ => False)) ?_ fun _ => ?_) fun _ => ?_)
         | refine (Triple.bind (Pre.step Pure.manifestOf fun _ h => Counts.manifestOf h) fun _ => ?_)
-        | with_reducible refine (Triple.bind givenVersion_pre fun _ => ?_)
         | exact Triple.bind_fail fun _ => Pre.ended
         | exact Triple.fail fun _ => Pre.ended
         | tstep)
@@ -963,12 +857,12 @@ theorem entryTarget_pre {real base : Path} {gs : List Given} : Triple env (Pre e
 
 /-- The state a run starts from. -/
 theorem Pre.empty : Pre env {} :=
-  ⟨Tr.empty, ⟨⟨by simp, by simp⟩, ⟨List.nodup_nil, by simp, fun _ => Nat.zero_le _, by simp⟩, rfl⟩, by simp [St.items], by simp, fun _ h => h.elim, fun _ h => h.elim⟩
+  ⟨Tr.empty, ⟨⟨by simp⟩, ⟨List.nodup_nil, by simp, fun _ => Nat.zero_le _, by simp⟩, rfl⟩, by simp [St.items], by simp, fun _ h => h.elim, fun _ h => h.elim⟩
 
 /-- `load` starts from what was counted before it, with the packages and the root it is given. -/
 theorem Pre.load {given : List Given} {broken : List String} {base : Path} {s : St} (h : Pre env s) (hc : s.finished = []) :
     Cnt { env with given, broken, base } (· ∈ s.items) (fun _ => False) (· ∈ s.items) s where
-  tr := ⟨h.tr.manifests, h.tr.npm⟩
+  tr := ⟨h.tr.manifests⟩
   going := ⟨h.going.cached, ⟨h.going.sums.nodup, h.going.sums.weight, h.going.sums.within, h.going.sums.over⟩, h.going.refused⟩
   only := fun _ hi => Or.inl hi
   finished := by rw [hc]; exact fun _ h => nomatch h
@@ -1002,7 +896,7 @@ theorem main_sums {root : Path} {w : Walk} : Triple env (fun s => Pre env s ∧ 
       have hfin : ∀ s : St, s.core = Core.empty → s.finished = [] := fun _ h => congrArg Core.finished h
       refine Triple.bind (R := fun entry s => Pre { env with given := r.1, broken := r.2 } s ∧ s.core = Core.empty)
         (Triple.mono (Triple.and entryTarget_pre (entryTarget_at (κ := Core.empty))) (fun s h => ?_) (fun _ _ h => ⟨h.1, h.2.1.2⟩) (fun _ h => ?_)) fun entry => ?_
-      · exact ⟨Pre.given_env h.1 (hfin s h.2.2), ⟨h.2.1.manifests, h.2.1.npm⟩, h.2.2⟩
+      · exact ⟨Pre.given_env h.1 (hfin s h.2.2), ⟨h.2.1.manifests⟩, h.2.2⟩
       · exact ⟨h.sums.nodup, h.sums.weight, h.sums.within, h.sums.over⟩
       · apply Triple.bind_cfg
         refine Triple.bind (R := fun _ => Sums env) (Triple.withReader ?_) fun _ => Triple.pure fun _ h => h

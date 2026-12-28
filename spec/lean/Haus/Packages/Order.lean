@@ -58,15 +58,15 @@ private def diamondReads : Outcome :=
 #guard code diamondReads == "ok []"
 #guard diamondReads.reads.count ["app", "x.schema.haus"] == 1
 
-/-- A package's `schema.haus` as the entry file, also present in a folder: each of its files is opened once. -/
+/-- A package's `schema.haus` as the entry file, also present in a folder: each of its files is opened once, and no other file beside them. -/
 private def entryPackageReads : Outcome :=
   run [pkg "vendor/c" "@acme/c" "1.0.0" "type C = Int",
-    .variant "Npm" [.str "vendor/c", .record [("version", .str "1.0.0")]]]
+    file "vendor/c/package.json" "{ \"version\": \"2.0.0\" }"]
     "vendor/c/schema.haus" { folders := [["vendor"]] }
 
 #guard code entryPackageReads == "ok [@acme/c@1.0.0]"
 #guard entryPackageReads.reads.count ["vendor", "c", "package.haus"] == 1
-#guard entryPackageReads.reads.count ["vendor", "c", "package.json"] == 1
 #guard entryPackageReads.reads.count ["vendor", "c", "schema.haus"] == 1
+#guard entryPackageReads.reads.length == 2
 
 end Haus.Packages.Order

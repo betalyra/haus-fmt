@@ -5,9 +5,9 @@ import Haus.Packages.Reads
 
 Resolving `@org/name` from an importer looks only at the packages given
 explicitly with that name (`candidates_from`): by their directory, or in a
-folder when none is given by its directory. No `node_modules` directory or
-ambient filesystem path is searched (`candidates_tree_indep`: `candidates`
-does not inspect the tree or open any file).
+folder when none is given by its directory. Nothing else is searched
+(`candidates_tree_indep`: `candidates` does not inspect the tree or open any
+file).
 -/
 
 namespace Haus.Packages

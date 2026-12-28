@@ -959,10 +959,8 @@ def schemaCheckLine (line : String) : String :=
 with its message and the files read, compiled with the built-in official
 packages, each reached package's manifest and rules checked
 (`Packages.compile`).
-Cases marked `should` are run: the reference makes the version check. Every
-case is run (all give packages explicitly: no case turns on the resolver's
-npm lookup, which stays in the model for its proofs); a case marked `unmodelled` (permissions, which the model's file tree doesn't
-have) is skipped and named.
+Every case is run, but for one marked `unmodelled` (permissions, which the
+model's file tree doesn't have), which is skipped and named.
 -/
 def runPackages (file : System.FilePath) (only : Option String) : IO UInt32 := do
   let vs ← match parseBytes (← IO.FS.readBinFile file) with
@@ -980,10 +978,9 @@ def runPackages (file : System.FilePath) (only : Option String) : IO UInt32 := d
         continue
       count := count + 1
       let (verdict, o) := Packages.Suite.check c
-      let should := if c.should then " (should)" else ""
       match verdict with
-      | none => IO.println s!"ok   {c.name}{should}"
-      | some why => failed := failed + 1; IO.println s!"FAIL {c.name}{should}: {why}"
+      | none => IO.println s!"ok   {c.name}"
+      | some why => failed := failed + 1; IO.println s!"FAIL {c.name}: {why}"
       if only.isSome then
         IO.println s!"     {Packages.Suite.showResult o.result}"
         IO.println s!"     read: {o.reads.map Packages.showPath}"
