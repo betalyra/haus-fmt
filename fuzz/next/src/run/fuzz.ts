@@ -159,7 +159,8 @@ export const fuzz = Effect.fn("fuzz")(function* <Case, E = never, R = never>(mod
 
   const count = made?.count ?? settings.count
   yield* Console.log(`seed ${settings.seed}: ${count} ${mode.name} cases${mode.listed.length > 0 ? `, after ${mode.leftOut === undefined ? "a complete list" : "a PART of the complete list"} of ${mode.listed.length},` : ""} through ${Array.join([JUDGE, ...names], ", ")}`)
-  const random = (made?.cases ?? Stream.fromIterable(mode.random(settings.seed, settings.batch))).pipe(Stream.take(count), Stream.grouped(settings.batch))
+  // Drawn a batch at a time: by itself a stream draws 4096 at once, and a case may have 16 MB.
+  const random = (made?.cases ?? Stream.fromIterable(mode.random(settings.seed, settings.batch), { chunkSize: settings.batch })).pipe(Stream.take(count), Stream.grouped(settings.batch))
   const total = yield* Stream.fromIterable(mode.listed).pipe(
     Stream.grouped(settings.batch),
     Stream.concat(random),
