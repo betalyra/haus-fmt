@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- **haus: Search Schemas in Workspace** lists every type in the folder's schemas and in your packages, those that fit the data first, with how many errors the others have. The file is then checked and helped as with a schema next to it. haus looks through the workspace only when you ask it to. A choice is kept until you close or reload the window and is never written anywhere; a schema next to the file (`order.schema.haus` for `order.haus`) is the lasting way, always comes first, and is the one `haus check` knows.
+- A click on `No schema` in the status bar opens a small menu: search the workspace for a schema, or draft one from the data. On a chosen type: open its schema, stop using it, or search again.
+- **haus: New File from a Schema**: pick a type and get a file with every required field.
+- Suggestions from the schema's own examples: where a type has a rule, its `ok` examples are offered as values. Never for a `Secret`.
+- **haus: Paste JSON as haus**, also in the menu that VS Code (1.97 or newer) shows after a paste. With a schema, dates, decimals and tags are read as the type of the place says, if the JSON has the form haus gives them; otherwise it is pasted as plain data, and a message says what doesn't fit first and where. Without a schema it is plain data; if you then search for the type, the JSON is read again as that. Fields the type doesn't list are kept.
+- In a workspace you haven't trusted, the folder is not searched for schemas.
+
 ## 0.4.0
 
 - Suggestions without a schema, learned from the file: the keys of similar records, tags with their payloads, short values already used there, and the next item of a list or stream as a skeleton with the fields all the others have. Where nothing is known, `True`, `False`, `None`, dates and times (today's and now), a duration, money and a text block. Space and `"` open the list too; `{`, `[` and `,` don't any more, so that Enter after them is a new line and not a suggestion.

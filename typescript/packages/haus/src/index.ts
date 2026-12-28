@@ -18,7 +18,7 @@ export {
   JsonPlaces, parseJson, parseJsonLines, placeInJson, stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, type Json, type JsonLinesOptions, type JsonObject,
 } from "./json.js"
 export {
-  fromBase64, fromSchemaBasedJson, toBase64, toSchemaBasedJson, type JsonCase, type JsonRecordType, type JsonType, type JsonVariantType,
+  canBeNull, fromBase64, fromSchemaBasedJson, toBase64, toSchemaBasedJson, type JsonCase, type JsonRecordType, type JsonType, type JsonVariantType,
 } from "./json-schema-based.js"
 export { DEFAULT_LIMITS, limitsIssue, MAX_DEPTH, MAX_SUPPORTED_DEPTH, STACK_NEEDED_MB, type Limits } from "./parser.js"
 export { placeInText } from "./places.js"
@@ -99,7 +99,7 @@ export {
 export { Uuid, UUID_ID, type Uuid$ } from "./uuid.js"
 export { checkData, checkText, describeType, MAX_ERRORS, MAX_HINTS, type CheckIssue, type CheckOptions, type CheckReport, type CheckSchema } from "./check.js"
 export { codeBlock, codeSpan, contextOf, describeValue, hoverAt, hoverContext, hoverMarkdown, hoverText, TAG_NOTES, type HoverContext, type HoverInfo } from "./hover.js"
-export { completeAt, Nesting, placeAt, snippetText, suggestAt, tokens, type Completion, type Frame, type Place, type Role, type Token } from "./complete.js"
+export { completeAt, Nesting, placeAt, snippetText, suggestAt, timeText, tokens, typeAt, type Completion, type Frame, type Place, type Role, type Token } from "./complete.js"
 export { HausValidationError, parseWith, parseWithAsync, type StandardSchemaV1 } from "./standard.js"
 export { parsePlain, plainDeclarations, toPlain } from "./plain.js"
 export {

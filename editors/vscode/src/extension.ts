@@ -8,7 +8,10 @@ import {
   INFER_SCHEMA, NOT_IN_SCHEMA, PRINT, SCHEMA_IN_USE, SETTINGS,
   type InferSchemaResult, type InitializationOptions, type SchemaInUse, type Settings,
 } from "@haus-fmt/language-server/protocol"
+import { chooser } from "./choose"
 import { extendMarkdownIt } from "./highlight"
+import { newFile } from "./new-file"
+import { pasteJson } from "./paste"
 import { schemaStatus } from "./status"
 import { typing } from "./typing"
 
@@ -56,7 +59,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   })
   client.onNotification(SCHEMA_IN_USE, (inUse: SchemaInUse) => status.show(inUse))
   await client.start()
-  context.subscriptions.push(typing(client))
+  const pasting = pasteJson(client, status.of)
+  context.subscriptions.push(typing(client), pasting, chooser(client, status.of, pasting.readAgain), newFile(client))
 
   // `haus.packages` and the build's root (`haus.root`) of each workspace folder, as real absolute paths, for the server.
   let warned = ""
@@ -67,7 +71,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
         const { paths, problems } = packagePaths(folder)
         const root = rootOf(folder)
         ignored.push(...problems, ...root.problems)
-        return root.path === undefined ? [] : [[folder.uri.fsPath, { packages: paths, root: root.path }]]
+        return root.path === undefined ? [] : [[folder.uri.fsPath, { packages: paths, root: root.path, search: vscode.workspace.isTrusted }]]
       }),
     )
     void client?.sendNotification(SETTINGS, settings)

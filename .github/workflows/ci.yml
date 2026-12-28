@@ -314,6 +314,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm build
+          pnpm test:choose
           SERVER="$PWD/dist/server.js" pnpm --dir ../../typescript/packages/language-server exec vitest run test/session.test.ts
       - name: Lean schema types are up to date
         run: |

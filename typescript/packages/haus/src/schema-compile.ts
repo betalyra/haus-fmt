@@ -58,6 +58,8 @@ export interface CompiledSchemaFile {
   readonly warnings: readonly CodecWarning[]
   /** The schema of any instance of the file's types (an imported package's type too), with its rules and codecs. */
   readonly schemaOf: (inst: Instance) => h.AnySchema
+  /** @internal The schema of any type written in the file (`Array Line`): for tools that read data at a place inside a value. */
+  readonly schemaOfType: (type: Type) => h.AnySchema
   /**
    * @internal The rule of a type, if it has one, as a check of the haus
    * value at the type's place: the value decoded by the type's schema
@@ -137,7 +139,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
   }
   // Generated together when one of them is first used (codegen.ts).
   groupSchemas(schemas)
-  return { file, schemas, streams, warnings: unusedCodecs(file, byId.keys()), schemaOf: engine.ref, ruleOf }
+  return { file, schemas, streams, warnings: unusedCodecs(file, byId.keys()), schemaOf: engine.ref, schemaOfType: engine.build, ruleOf }
 }
 
 // ── TypeScript declarations ──────────────────────────────────

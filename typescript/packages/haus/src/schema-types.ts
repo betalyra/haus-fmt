@@ -181,6 +181,8 @@ export interface Definition {
    * it rejects it, or undefined. Absent for a type without a rule.
    */
   readonly rule?: RuleCheck
+  /** The `ok` examples of its rule, each as the schema writes it: values to suggest. Absent for a type without a rule. */
+  readonly examples?: readonly string[]
 }
 
 /** The types in a case's payload. */

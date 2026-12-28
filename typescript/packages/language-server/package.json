@@ -1,6 +1,6 @@
 {
   "name": "@haus-fmt/language-server",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "The haus language server: errors, suggestions, quick fixes, hover, outline, folding and formatting for .haus and .schema.haus files, in any editor",
   "license": "MIT",

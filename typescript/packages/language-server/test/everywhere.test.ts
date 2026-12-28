@@ -6,9 +6,9 @@
  */
 import { readdirSync, readFileSync } from "node:fs"
 import { join, relative } from "node:path"
-import { canonical, contextOf, format, hoverAt, hoverMarkdown, parseAll, parseDocument, suggestAt } from "@haus-fmt/haus/internal"
+import { canonical, checkText, contextOf, format, hoverAt, hoverMarkdown, parseAll, parseDocument, suggestAt, type Value } from "@haus-fmt/haus/internal"
 import { describe, expect, it } from "vitest"
-import { afterEnter, afterQuote, applyEdits, checkDataFile, checkSchemaFile, fixAll, foldsOf, habits, outlineOf, outlineOfSchema, schemaHoverAt, spelling, type Edit } from "../src/index.js"
+import { afterEnter, afterQuote, applyEdits, checkDataFile, checkSchemaFile, fitOf, fixAll, foldsOf, fromJson, habits, newFile, outlineOf, outlineOfSchema, sampleOf, schemaHoverAt, spelling, type Edit } from "../src/index.js"
 import { compileAlone, type Compiled } from "../src/schemas.js"
 
 const root = join(import.meta.dirname, "../../../..")
@@ -83,6 +83,10 @@ function* positions(text: string): Generator<number> {
   for (let at = 0; at <= text.length; at += step) yield Math.floor(at)
 }
 
+/** JSON with what haus writes in another way. */
+const JSON_TEXT = '{"ok": true, "Name": [null, "two\\nlines\\n\\n  of text"], "n": 1.50}'
+const linkOf = (schema: Compiled) => ({ ...schema, path: "x.schema.haus", name: "x.schema.haus", type: "Root" })
+
 /** The features that take a cursor, at `offset` of a text of any kind. */
 function atCursor(text: string, offset: number, language: File["language"], schema?: Compiled): void {
   for (const typed of [afterEnter(text, offset, language), afterQuote(text, offset)]) {
@@ -93,6 +97,7 @@ function atCursor(text: string, offset: number, language: File["language"], sche
   for (const c of suggestAt(text, offset, { schema: schema && { file: schema.file, type: "Root" } })) {
     if (c.start > offset || text.slice(c.start, offset).includes("\n")) throw new Error(`a bad range: ${JSON.stringify(c)}`)
   }
+  fromJson(text, { start: offset, end: offset }, JSON_TEXT, schema && linkOf(schema))
 }
 
 /** The features on a whole text of any kind. */
@@ -104,13 +109,14 @@ function whole(text: string, language: File["language"], schema?: Compiled): voi
     if (file) outlineOfSchema(file)
     return
   }
-  const link = schema && { ...schema, path: "x.schema.haus", type: "Root" }
+  const link = schema && linkOf(schema)
   const { parsed, report } = checkDataFile(text, link)
   const fixes = habits(text)
   for (const f of fixes) applied(text, f.edits)
   if (parsed) {
     expect(fixes).toEqual([])
     outlineOf(parsed.values)
+    if (schema) for (const d of schema.file.definitions) if (d.params.length === 0) fitOf(sampleOf(parsed.values, 1000), { schema, name: d.name })
     const context = contextOf(parsed.values, link && { file: link.file, type: link.type })
     for (let i = 0; i < 20; i++) {
       const info = hoverAt(context, below(text.length + 1))
@@ -202,6 +208,65 @@ describe("everywhere", { timeout: 300_000 }, () => {
       }
     }
     expect(changes).toBeGreaterThan(100)
+  })
+
+  it("pasting JSON in place of a value never breaks a valid file", () => {
+    let pasted = 0
+    for (const file of files.filter((f) => f.language === "haus" && f.text.length < 50_000)) {
+      if (valuesOf(file.text) === undefined) continue
+      seedFor(file)
+      const schema = schemaOf(file)
+      const inside = (v: Value): Value[] => [v, ...(v.kind === "array" ? v.items : v.kind === "record" ? [...v.fields.values()] : v.kind === "variant" ? v.args : []).flatMap(inside)]
+      const all = parseDocument(file.text).values.flatMap(inside)
+      for (let i = 0; i < 10 && all.length > 0; i++) {
+        const { start, end } = all[below(all.length)]!
+        const range = { start: start!, end: end! }
+        const json = fromJson(file.text, range, JSON_TEXT, schema && linkOf(schema))!
+        const text = applied(file.text, [{ ...range, newText: json.text }])
+        // Near the limits of haus (depth, length) one more value can be too much.
+        if (/test-suite.*(?:limit|deep|nest)/.test(file.name)) continue
+        pasted++
+        on(file, text, range.start, () => expect(valuesOf(text)).toContain('"two\\nlines\\n\\n  of text"'))
+      }
+    }
+    expect(pasted).toBeGreaterThan(500)
+  })
+
+  it("JSON, as it is, cut and changed, is haus or nothing", () => {
+    const texts = readdirSync(join(root, "test-suite"), { recursive: true, withFileTypes: true })
+      .filter((e) => e.isFile() && /\.jsonl?$/.test(e.name)).map((e) => join(e.parentPath, e.name)).map((path) => ({ name: relative(root, path), text: readFileSync(path, "utf8"), language: "haus" as const })).filter((f) => f.text.length < 200_000)
+    expect(texts.length).toBeGreaterThan(20)
+    for (const file of texts) {
+      seedFor(file)
+      for (const text of [file.text, file.text.slice(0, below(file.text.length + 1)), mutated(file.text), mutated(file.text)]) {
+        on(file, text, undefined, () => {
+          const result = fromJson("", { start: 0, end: 0 }, text)
+          if (result !== undefined) expect(valuesOf(result.text)).toBeDefined()
+        })
+      }
+    }
+  })
+
+  it("a new file of any type is right, but for a secret's rule", () => {
+    let made = 0
+    for (const file of files.filter((f) => f.language === "haus-schema")) {
+      let schema: Compiled
+      try {
+        schema = compileAlone(file.text)
+      } catch {
+        continue
+      }
+      for (const d of schema.file.definitions) {
+        if (d.params.length > 0) continue
+        on(file, d.name, undefined, () => {
+          const text = newFile(schema.file, d.name)
+          if (text === undefined) return
+          made++
+          expect(checkText(schema.schema, d.name, text).issues.filter((i) => i.severity === "error" && i.code !== "invalid-secret")).toEqual([])
+        })
+      }
+    }
+    expect(made).toBeGreaterThan(100)
   })
 
   it("formatting keeps the values", () => {

@@ -1,6 +1,7 @@
 import { parseSchemaFile } from "@haus-fmt/haus/internal"
 import { describe, expect, it } from "vitest"
 import { suggestAt, type Completion } from "../src/index.js"
+import { compileAlone } from "../src/schemas.js"
 import { cursor } from "./cursor.js"
 
 const now = new Date(2026, 11, 27, 16, 40)
@@ -118,5 +119,31 @@ describe("suggestions with a schema", () => {
     expect(labels(`{ password: | extra: ${rest}`)).toEqual(['"…"'])
     // The quote left open turns the text of the next string into a key.
     expect(labels('{ tags: { | } },\n{ tags: { a: "x }, password: "hunter2: 1" }')).toEqual(["a"])
+  })
+})
+
+describe("examples of a rule", () => {
+  const { file } = compileAlone(`import @haus-fmt/net (Email)
+type Root = { mail: Email, more: Array Email, key: Secret Email, code: Maybe Code }
+type Code = closed < Code String | Any >
+  by "three letters"
+  where Code(c): len(c) == 3 otherwise "write three letters"
+  ok Code("A$C"), Any
+  bad Code("A")
+`)
+  const labels = (marked: string) => all(marked, { file, type: "Root" }).map((c) => c.label)
+
+  it("are suggested where a value of its type goes", () => {
+    expect(labels("{ mail: |")[0]).toBe("Email(…)")
+    expect(labels("{ mail: |")).toContain('Email("jan@example.org")')
+    expect(labels("{ more: [|")).toContain('Email("jan@example.org")')
+    expect(labels("{ mail: |").length).toBeLessThanOrEqual(6)
+    // Not again what is suggested anyway; and the text is no snippet.
+    expect(labels("{ code: Some(|")).toEqual(["Code(…)", "Any", 'Code("A$C")'])
+    expect(all("{ code: Some(|", { file, type: "Root" })[2]!.insertText).toBe('Code("A\\$C")')
+  })
+
+  it("never for a secret: one could pass for a real value", () => {
+    expect(labels("{ key: |")).toEqual(["Email(…)"])
   })
 })

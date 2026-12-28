@@ -1,0 +1,22 @@
+import std/time (Date)
+import @haus-fmt/money (Money)
+import @haus-fmt/net (Email, Url)
+
+// A product number, such as SKU-1234.
+type Sku = closed < Sku String >
+  by "the shop's product list"
+  where Sku(s): s is "SKU-" digit*4   otherwise "a product number is SKU- and four digits"
+  ok  Sku("SKU-1234"), Sku("SKU-0001")
+  bad Sku("1234")
+
+type Status = closed < Pending | Shipped { tracking: String } | Cancelled >
+
+// An order in the shop.
+type Order = {
+  id: Int32,
+  customer: Email,
+  placed: Date,
+  total: Money,
+  items: Array Sku,
+  status: Status,
+}

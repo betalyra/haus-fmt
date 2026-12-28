@@ -8,10 +8,13 @@ Editor support for `.haus` data files and `.schema.haus` schemas. Learn the form
 
 - 🎨 **Highlighting** for `.haus` and `.schema.haus`; raw bidi control characters are marked as errors.
 - 🚨 **Errors as you type**, e.g. `{ ok: true }` → *booleans are the variants True / False*.
-- ✍️ **Suggestions, with or without a schema:** without one, the file is the teacher: keys, tags and short values from similar places, and the next item as a skeleton to fill in with Tab. With one (`order.schema.haus` next to `order.haus`), fields, tags and values come from the schema first. Dates offer today. A value the schema marks `Secret` is never suggested.
+- ✍️ **Suggestions, with or without a schema:** without one, the file is the teacher: keys, tags and short values from similar places, and the next item as a skeleton to fill in with Tab. With one (`order.schema.haus` next to `order.haus`), fields, tags and values come from the schema first. Dates offer today, and a type with a rule its examples. A value the schema marks `Secret` is never suggested.
 - ⌨️ **The punctuation types itself:** `"""` opens a text block with the cursor indented inside, Enter at the end of an entry adds its comma, Enter in a block comment goes on, brackets close.
 - 🔧 **Quick fixes** (Cmd+.) for JSON habits (`true`, `null`, `'x'`, `=`, a missing comma), one or all in the file, and for a misspelled field or tag.
-- 🏷️ **The schema in use** in the status bar. Click to open it, or to draft one when there is none.
+- 🏷️ **The schema in use** in the status bar. Click to open it.
+- 🎯 **No schema next to the file?** Run **haus: Search Schemas in Workspace** (or click `No schema`) and pick from all types in the folder's schemas and your packages, the best fit first. haus looks through the project for schemas only when you ask it to. A choice isn't remembered after you close or reload the window: a schema beside the file (`order.schema.haus` for `order.haus`) is the lasting way.
+- 📄 **haus: New File from a Schema** makes a file with every required field of the type you pick.
+- 📋 **haus: Paste JSON as haus**, also offered in VS Code's paste menu. With a schema, `"19.90"` and `"2026-11-08"` become the decimal and the date the type asks for. Without one it is plain data; pick a type right after, and the JSON is read again as that.
 - 💡 **Missing imports in schemas:** use `Date` or `Money` without importing it and the quick fix (Cmd+.) adds `import std/time (Date)` or `import @haus-fmt/money (Money)`, or adds the name to the import you already have.
 - 🔍 **Hover with inferred types:** hover any key or value to see the type merged over the whole file. In `Person { type: Engineer }, Person { type: Designer }`, hovering `type` shows `< Engineer | Designer >`. Exact numbers warn when a `Float64` would round them.
 - 🧭 **Outline** of fields, items and variants (Cmd+Shift+O), and folding.
@@ -44,7 +47,9 @@ Relative imports in schema files (`import ../shared/money`) stay inside a root: 
 "haus.root": "schemas"
 ```
 
-Paths in workspace settings (`haus.packages`, `haus.root`) must stay inside the workspace folder (symbolic links resolved); only your user settings may point elsewhere on your computer. Network paths (`\\host\share`) are never used. In a workspace you haven't trusted, its `haus.packages` and `haus.root` are ignored (Workspace Trust).
+Paths in workspace settings (`haus.packages`, `haus.root`) must stay inside the workspace folder (symbolic links resolved); only your user settings may point elsewhere on your computer. Network paths (`\\host\share`) are never used. In a workspace you haven't trusted, its `haus.packages` and `haus.root` are ignored and it isn't searched for schemas (Workspace Trust).
+
+The search looks at up to 50,000 names and 200 schema files, those around the data file first. It follows no links and skips `node_modules`, folders whose name starts with a dot, and build results (`dist`, `build`, `out`, `target`, `_build`, `zig-out`).
 
 ## Develop
 

@@ -4,14 +4,14 @@
  * extension's bundle (editors/vscode/dist/server.js).
  */
 import { fork, spawn, type ChildProcess } from "node:child_process"
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createProtocolConnection, IPCMessageReader, IPCMessageWriter, StreamMessageReader, StreamMessageWriter, type CodeAction, type CompletionItem, type Diagnostic, type InitializeResult, type ProtocolConnection, type TextEdit } from "vscode-languageserver/node"
 import { TextDocument } from "vscode-languageserver-textdocument"
-import { INFER_SCHEMA, NOT_IN_SCHEMA, PRINT, SCHEMA_IN_USE, SETTINGS, TYPED, type SchemaInUse, type TypedResult } from "../src/protocol.js"
+import { CHOOSE, FROM_JSON, INFER_SCHEMA, NEW_FILE, NOT_IN_SCHEMA, PRINT, SCHEMA_IN_USE, SETTINGS, TYPED, TYPES, type FromJsonResult, type NewFileResult, type SchemaInUse, type TypedResult, type TypesResult } from "../src/protocol.js"
 import { cursor } from "./cursor.js"
 
 const main = process.env["SERVER"] ?? join(import.meta.dirname, "../dist/main.js")
@@ -40,9 +40,10 @@ class Client {
   }
 
   /** Over standard input and output, or over Node's IPC, as the VS Code extension runs it. */
-  static async start(initializationOptions?: object, ipc = false): Promise<{ client: Client; capabilities: InitializeResult["capabilities"] }> {
-    const execArgv = ["--max-old-space-size=1024"]
-    const process = ipc ? fork(main, ["--node-ipc"], { execArgv }) : spawn(globalThis.process.execPath, [...execArgv, main, "--stdio"], { stdio: ["pipe", "pipe", "inherit"] })
+  static async start(initializationOptions?: object, ipc = false, options: { readonly nodeArgs?: readonly string[]; readonly env?: NodeJS.ProcessEnv } = {}): Promise<{ client: Client; capabilities: InitializeResult["capabilities"] }> {
+    const execArgv = ["--max-old-space-size=1024", ...(options.nodeArgs ?? [])]
+    const env = { ...globalThis.process.env, ...options.env }
+    const process = ipc ? fork(main, ["--node-ipc"], { execArgv, env }) : spawn(globalThis.process.execPath, [...execArgv, main, "--stdio"], { stdio: ["pipe", "pipe", "inherit"], env })
     const client = new Client(process, ipc
       ? createProtocolConnection(new IPCMessageReader(process), new IPCMessageWriter(process))
       : createProtocolConnection(new StreamMessageReader(process.stdout!), new StreamMessageWriter(process.stdin!)))
@@ -226,6 +227,99 @@ describe("a session over stdio", { timeout: 30_000 }, () => {
     expect(await client.checked(uri)).toEqual([])
   })
 
+  it("a schema chosen for a file, until it is cleared", async () => {
+    const { connection } = client
+    await connection.sendNotification(SETTINGS, { [dir]: { packages: [], root: dir, search: true } })
+    const uri = await client.open("invoice.haus", '{ id: 7, customer: "Ada", status: Pending, key: "hunter2" }')
+    await client.checked(uri)
+    const types = await connection.sendRequest<TypesResult>(TYPES, { uri })
+    expect(types.types.slice(0, 2).map((t) => [t.type, t.fit])).toEqual([["Stream Order", "fits"], ["Order", "fits"]])
+    const order = types.types[1]!
+    expect(order).toMatchObject({ place: "order.schema.haus", newFile: uriOf("order.haus") })
+    expect(types.types.some((t) => t.type === "Money" && t.fit === "other")).toBe(true)
+
+    client.diagnostics.delete(uri)
+    await connection.sendRequest(CHOOSE, { uri, ref: order.ref })
+    expect(await client.checked(uri)).toEqual([])
+    expect(client.inUse.get(uri)).toEqual({ uri, schema: { type: "Order", file: "order.schema.haus", uri: uriOf("order.schema.haus"), chosen: true } })
+    // Checked and helped as with a schema next to it, its secrets too.
+    expect((await client.complete(uri, "{ id: 7, status: |")).map((c) => c.label)).toEqual(["Pending", "Shipped {…}"])
+    await client.change(uri, '{ id: 7, customer: 1, status: Pending, key: "hunter2" }')
+    expect(await client.checked(uri)).toMatchObject([{ severity: 1, source: "haus (order.schema.haus)" }])
+    expect(JSON.stringify(await client.request("textDocument/documentSymbol", uri))).not.toContain("hunter2")
+
+    client.diagnostics.delete(uri)
+    await connection.sendRequest(CHOOSE, { uri, ref: { from: "@haus-fmt/money", type: "Money" } })
+    expect(await client.checked(uri)).toMatchObject([{ source: "haus (@haus-fmt/money)" }])
+    expect(client.inUse.get(uri)!.schema).toEqual({ type: "Money", file: "@haus-fmt/money", chosen: true })
+
+    await connection.sendRequest(CHOOSE, { uri, ref: null })
+    expect(client.inUse.get(uri)).toEqual({ uri })
+  })
+
+  it("a schema next to the file comes before a chosen one", async () => {
+    const uri = await client.open("order-2.haus", "{ n: 1 }")
+    writeFileSync(join(dir, "order-2.schema.haus"), "type Root = { n: Int }")
+    await client.connection.sendRequest(CHOOSE, { uri, ref: { from: uriOf("order.schema.haus"), type: "Order" } })
+    expect(client.inUse.get(uri)!.schema).toEqual({ type: "Root", file: "order-2.schema.haus", uri: uriOf("order-2.schema.haus") })
+  })
+
+  it("a new file from a type, and JSON as haus", async () => {
+    const ref = { from: uriOf("order.schema.haus"), type: "Order" }
+    expect(await client.connection.sendRequest<NewFileResult>(NEW_FILE, { ref })).toEqual({ text: '{\n  id: 0,\n  customer: "",\n  status: Pending,\n}\n' })
+    expect(await client.connection.sendRequest<NewFileResult>(NEW_FILE, { ref: { ...ref, from: uriOf("late.schema.haus") } })).toBeNull()
+    const uri = await client.open("order-3.haus", "")
+    const range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }
+    const json = '{"id": "7", "customer": "Ada", "status": {"_tag": "Pending"}}'
+    expect((await client.connection.sendRequest<FromJsonResult>(FROM_JSON, { uri, range, json }))!.text).toContain('id: "7"')
+    await client.connection.sendRequest(CHOOSE, { uri, ref })
+    expect(await client.connection.sendRequest<FromJsonResult>(FROM_JSON, { uri, range, json })).toEqual({ text: '{\n  id: 7,\n  customer: "Ada",\n  status: Pending,\n}', type: "Order" })
+    expect(await client.connection.sendRequest<FromJsonResult>(FROM_JSON, { uri, range, json: "hunter2" })).toBeNull()
+  })
+
+  it("JSON pasted as plain data, and again as the type chosen then", async () => {
+    const demo = join(import.meta.dirname, "demo")
+    writeFileSync(join(dir, "shop.schema.haus"), readFileSync(join(demo, "shop.schema.haus")))
+    const json = readFileSync(join(demo, "order.json"), "utf8")
+    const uri = await client.open("pasted.haus", "")
+    const start = { line: 0, character: 0 }
+    const plain = (await client.connection.sendRequest<FromJsonResult>(FROM_JSON, { uri, range: { start, end: start }, json }))!
+    expect(plain.text).toContain('_tag: "Email"')
+    expect(plain).toEqual({ text: plain.text })
+    await client.change(uri, plain.text)
+    const { types } = await client.connection.sendRequest<TypesResult>(TYPES, { uri })
+    await client.connection.sendRequest(CHOOSE, { uri, ref: types.find((t) => t.type === "Order" && t.place === "shop.schema.haus")!.ref })
+    const all = { start, end: client.at(uri, plain.text.length) }
+    const order = (await client.connection.sendRequest<FromJsonResult>(FROM_JSON, { uri, range: all, json }))!
+    expect(order).toEqual({ type: "Order", text: `{
+  id: 8,
+  customer: Email("alan@example.com"),
+  placed: Date("2026-12-24"),
+  total: Money(19.90, EUR),
+  items: [Sku("SKU-0001")],
+  status: Shipped {
+    tracking: "PT-1",
+  },
+}` })
+    await client.change(uri, order.text)
+    expect(await client.checked(uri)).toEqual([])
+    const wrong = json.replace('{ "_tag": "EUR" }', '"EUR"')
+    expect(await client.connection.sendRequest<FromJsonResult>(FROM_JSON, { uri, range: all, json: wrong })).toMatchObject({ misfit: "Order", reason: 'expected an object with "_tag" at $.total.values[1]' })
+  })
+
+  it("answers while it looks at many types", async () => {
+    for (let i = 0; i < 60; i++) writeFileSync(join(dir, `many-${i}.schema.haus`), `type Many${i} = { items: Array { id: Int, name: String, extra${i}?: Int } }`)
+    const item = '{ id: 1, name: "a name of some length" }, '
+    const uri = await client.open("many.haus", `{ items: [${item.repeat(20_000)}] }`)
+    await client.checked(uri)
+    const types = client.connection.sendRequest<TypesResult>(TYPES, { uri })
+    let answered = false
+    void types.then(() => (answered = true))
+    await client.connection.sendRequest(PRINT, { uri: "file:///none.haus", style: "pretty" })
+    expect(answered).toBe(false)
+    expect((await types).types.filter((t) => t.fit === "fits").length + (await types).types.filter((t) => t.fit === "unchecked").length).toBeGreaterThanOrEqual(60)
+  })
+
   it("ends when it is told to", async () => {
     expect(await client.stop()).toBe(0)
   })
@@ -245,6 +339,45 @@ describe("a session over stdio", { timeout: 30_000 }, () => {
       expect(await own.client.stop()).toBe(0)
     } finally {
       own.client.process.kill("SIGKILL")
+    }
+  })
+
+  it("looks for schemas only when it is asked for the types", async () => {
+    // A folder of its own, and a server that writes down every directory it lists and every file it opens.
+    const folder = join(dir, "quiet")
+    const log = join(dir, "opened.txt")
+    mkdirSync(join(folder, "deep"), { recursive: true })
+    writeFileSync(join(folder, "deep/other.schema.haus"), "type Other = { a: Int }")
+    writeFileSync(join(folder, "beside.schema.haus"), "type Root = { a: Int }")
+    writeFileSync(log, "")
+    const opened = () => [...new Set(readFileSync(log, "utf8").split("\n").filter((p) => p.startsWith(folder)).map((p) => p.slice(folder.length)))].sort()
+    const { client: own } = await Client.start(undefined, false, { nodeArgs: ["--import", pathToFileURL(join(import.meta.dirname, "record-files.mjs")).toString()], env: { OPENED: log } })
+    try {
+      await own.connection.sendNotification(SETTINGS, { [folder]: { packages: [], root: folder, search: true } })
+      const start = { line: 0, character: 0 }
+      const use = async (uri: string) => {
+        await own.checked(uri)
+        for (const text of ["{ a: 1, b: | }", "{ a: 1, | }"]) await own.complete(uri, text)
+        await own.change(uri, "{ a: 1 }")
+        await own.connection.sendNotification("textDocument/didSave", { textDocument: { uri } })
+        await own.checked(uri)
+        for (const method of ["textDocument/documentSymbol", "textDocument/foldingRange"]) await own.request(method, uri)
+        await own.request("textDocument/hover", uri, { position: { line: 0, character: 3 } })
+        await own.request("textDocument/formatting", uri, { options: { tabSize: 2, insertSpaces: true } })
+        await own.request("textDocument/codeAction", uri, { range: { start, end: start }, context: { diagnostics: [] } })
+        // What the paste menu and the paste command ask for.
+        for (const offer of [true, false]) await own.connection.sendRequest(FROM_JSON, { uri, range: { start, end: start }, json: '{"a": true}', offer })
+      }
+      const alone = await own.open("quiet/alone.haus", "{ a: 1 }")
+      await use(alone)
+      expect(opened()).toEqual([])
+      await use(await own.open("quiet/beside.haus", "{ a: 1 }"))
+      // The directory only for how the schema's name is spelled.
+      expect(opened()).toEqual(["", "/beside.schema.haus"])
+      await own.connection.sendRequest(TYPES, { uri: alone })
+      expect(opened()).toEqual(["", "/beside.schema.haus", "/deep", "/deep/other.schema.haus"])
+    } finally {
+      own.process.kill("SIGKILL")
     }
   })
 })

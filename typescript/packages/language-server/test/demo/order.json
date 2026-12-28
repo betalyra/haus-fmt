@@ -1,0 +1,8 @@
+{
+  "id": 8,
+  "customer": { "_tag": "Email", "value": "alan@example.com" },
+  "placed": "2026-12-24",
+  "total": { "_tag": "Money", "values": ["19.90", { "_tag": "EUR" }] },
+  "items": [{ "_tag": "Sku", "value": "SKU-0001" }],
+  "status": { "_tag": "Shipped", "tracking": "PT-1" }
+}

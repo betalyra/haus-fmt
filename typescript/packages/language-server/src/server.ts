@@ -16,6 +16,7 @@ import {
   INFER_SCHEMA, PRINT, SCHEMA_IN_USE, SETTINGS, TYPED,
   type InferSchemaParams, type InferSchemaResult, type InitializationOptions, type PrintParams, type SchemaInUse, type Settings, type TypedParams, type TypedResult,
 } from "./protocol.js"
+import { serveSchemas } from "./schema-requests.js"
 import { schemaHoverAt } from "./schema-hover.js"
 import { compileAlone, inUse, isUnusable, pathOf, Schemas, type Compiled, type SchemaLink } from "./schemas.js"
 import { afterEnter, afterQuote } from "./typing.js"
@@ -128,7 +129,7 @@ export function serve(connection: Connection): void {
     const { schema, unusable } = schemaOf(uri)
     const data = checkDataFile(text, schema, unusable)
     if (data.parsed !== undefined) parsed.set(uri, data.parsed)
-    void connection.sendNotification(SCHEMA_IN_USE, inUse(uri, schema, unusable) satisfies SchemaInUse)
+    void connection.sendNotification(SCHEMA_IN_USE, inUse(uri, schemas.link(uri), schema, unusable) satisfies SchemaInUse)
     return { version, problems: data.problems, data }
   }
 
@@ -326,6 +327,15 @@ export function serve(connection: Connection): void {
     // The cursor goes to the end of a change around it, so only a change that ends at the cursor is right.
     const [edit] = change.edits
     return change.cursor === undefined || change.cursor === edit!.start + edit!.newText.length ? textEdits(document, change.edits) : []
+  })
+
+  serveSchemas(connection, schemas, {
+    get: (uri) => {
+      const document = documents.get(uri)
+      return document?.languageId === "haus" ? document : undefined
+    },
+    values: (document) => (current(document).data?.parsed ?? parsed.get(document.uri))?.values,
+    recheck: checkNow,
   })
 
   // ── the whole document ─────────────────────────────────────
