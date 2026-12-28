@@ -557,15 +557,16 @@ mutual
 /--
 The place of the error of `fromSelfDescribing j`, when it rejects `j`: a
 `_num` or `_bytes` that isn't one is at that member, a part of an array, a
-`_rec` or an `_args` at the first part rejected, an `_args` that isn't a
-non-empty array (with a tag) at that member, and anything else (a tag that
-isn't one, JSON that is no form) at the object itself.
+`_rec` or an `_args` at the first part rejected, a `_rec` that isn't an object
+and an `_args` that isn't a non-empty array (with a tag) at that member, and
+anything else (a tag that isn't one, JSON that is no form) at the object itself.
 -/
 def selfDescribingPlace : JSON → List Step
   | .arr xs => selfDescribingListPlaceFrom 0 xs
   | .obj [("_num", _)] => [.member "_num"]
   | .obj [("_bytes", _)] => [.member "_bytes"]
   | .obj [("_rec", .obj ms)] => .member "_rec" :: selfDescribingMembersPlace ms
+  | .obj [("_rec", _)] => [.member "_rec"]
   | .obj [("_tag", x), ("_args", .arr (y :: ys))] =>
     if (tagOf x).toOption.isSome then .member "_args" :: selfDescribingListPlaceFrom 0 (y :: ys) else []
   | .obj [("_args", .arr (y :: ys)), ("_tag", x)] =>
@@ -1228,8 +1229,8 @@ private def placeOf (s : String) : Option String :=
 #guard placeOf "{\"_haus\": 1, \"_value\": {\"_args\": 5, \"_tag\": \"T\"}}" == some "$._value._args"
 #guard placeOf "{\"_haus\": 1, \"_value\": {\"_tag\": \"t\", \"_args\": []}}" == some "$._value"
 #guard placeOf "{\"_haus\": 1, \"_value\": \"a\"" == some "$"
--- A `_rec` that isn't an object: the object that is no form.
-#guard placeOf "{\"_haus\": 1, \"_value\": {\"_rec\": []}}" == some "$._value"
+-- A `_rec` that isn't an object: at the member.
+#guard placeOf "{\"_haus\": 1, \"_value\": {\"_rec\": []}}" == some "$._value._rec"
 
 -- Over a limit: a number at its `_num`, a level where its bracket stands.
 private def overAt (value : String) : Option String :=

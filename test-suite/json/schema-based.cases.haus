@@ -63,6 +63,7 @@ Ok { type: "At", input: Instant("2026-11-13T10:00:00.250+01:00"), json: "\"2026-
 // ── Any and Secret ──
 Ok { type: "Raw", input: { a: [1, "x", None] }, json: "{\"_rec\": {\"a\": [{\"_num\": \"1\"}, \"x\", {\"_tag\": \"None\"}]}}" },
 Err { type: "Raw", json: "1", code: "haus-json-form" },
+Err { type: "Raw", json: "{\"_rec\": 1}", code: "haus-json-form", path: "$._rec" },
 // `Any` is the value without the envelope
 Err { type: "Raw", json: "{\"_haus\": 1, \"_value\": \"x\"}", code: "haus-json-form" },
 Ok { type: "Key", input: "sk-1", json: "\"sk-1\"", secrets: ["$"] },
@@ -309,5 +310,8 @@ Err { type: "Id", json: "\"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57\"", code: "rule-
 Err { type: "OptId", json: "\"not-a-uuid\"", code: "rule-rejected", path: "$" },
 Err { type: "SecretId", json: "\"not-a-uuid\"", code: "invalid-secret", path: "$" },
 Err { type: "SecretId", json: "123", code: "invalid-secret", path: "$" },
+// an error inside is at the secret: the names inside it are part of what is secret
+Err { type: "SecretRec", json: "{\"w\": \"x\"}", code: "invalid-secret", path: "$" },
+Err { type: "SecretBox", json: "{\"_tag\": \"Box\", \"value\": {\"w\": \"x\"}}", code: "invalid-secret", path: "$.value" },
 Err { type: "Doc", json: "{\"id\": \"not-a-uuid\"}", code: "rule-rejected", path: "$.id" },
 Err { type: "Doc", json: "{\"id\": 123}", code: "type-mismatch", path: "$.id" },

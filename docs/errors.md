@@ -443,7 +443,7 @@ For example: 1,⟨CR⟩2: a carriage return on its own.
 
 *Limits.* Records, arrays and payloads are nested deeper than the depth limit (default 256). In JSON, deeper than its JSON limit (§16).
 
-**Reported at:** The opening bracket of the first level too deep: the `(` of `Tag(`, the `{` of `Tag {`. Building a value in code: the constructor of the container too deep, informative (§11). Encoding with a schema: the place of the value (§15).
+**Reported at:** The opening bracket of the first level too deep: the `(` of `Tag(`, the `{` of `Tag {`. Building a value in code: the constructor of the container too deep, informative (§11). Encoding with a schema: the place of the value (§15). Reading JSON: the value that opens the level, informative (§16.3).
 
 For example: [[[[ … ]]]]: 257 levels.
 
@@ -1282,7 +1282,7 @@ Read as self-describing JSON:
 
 *JSON.* JSON that isn't self-describing JSON (§16.2): a text without the envelope `{"_haus": 1, "_value": …}`, an envelope with other members, a bare number, `true`, `null`, an object with other members, a `_rec` that isn't an object, an `_args` that isn't a non-empty array.
 
-**Reported at:** The object that isn't a form (§16.3, "Places"): `$` for a text without the envelope.
+**Reported at:** The JSON value that isn't a form (§16.3, "Places"): `$` for a text without the envelope; the member for a `_rec` or an `_args` of the wrong kind.
 
 Read as self-describing JSON:
 
