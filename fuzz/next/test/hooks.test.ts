@@ -1,7 +1,7 @@
 /** What a mode may ask of the core besides plain comparing (`apart`, `compare`, `askAgain`, `coverage`, made cases), with the fake runners. */
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, layer } from "@effect/vitest"
-import { Array, Effect, FileSystem, Layer, Option, Predicate, Record, Result, Stream } from "effect"
+import { Array, Effect, FileSystem, Iterable, Layer, Option, Predicate, Record, Result, Stream } from "effect"
 import { Answer } from "../src/core/answer.ts"
 import { Comparison } from "../src/core/judge.ts"
 import { NotGreen } from "../src/run/errors.ts"
@@ -66,6 +66,18 @@ layer(Layer.merge(NodeServices.layer, Processes.layerNode), { excludeTestService
       assert.deepStrictEqual(reached.complaints, [])
       const missed = yield* attempt(rows("row 3"), runner("go", "none"))
       assert.deepStrictEqual(missed.complaints, ["go never reached row 3"])
+    }))
+
+  it.effect("draws no more cases than it asks about", () =>
+    Effect.gen(function* () {
+      const drawn: Array<number> = []
+      const random = () => Iterable.map(Iterable.range(0), (n) => {
+        drawn.push(n)
+        return n
+      })
+      const got = yield* attempt({ ...numbers, random }, runner("go", "none"))
+      assert.deepStrictEqual(got.complaints, [])
+      assert.isAtMost(drawn.length, settings.count + settings.batch)
     }))
 
   it.effect("may have its random cases made for it, and none may be lost", () =>
