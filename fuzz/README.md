@@ -113,6 +113,13 @@ far, by the fuzzers and by the reviews, and what keeps each from coming back.
 When a fuzzer finds a new one, add it there
 ([`../test-suite/README.md`](../test-suite/README.md#bugs) says how).
 
+## Short texts
+
+Before its random cases the parser mode runs a complete list
+([`src/short-texts.ts`](src/short-texts.ts)): every text of up to three of the
+characters that open, close or end something, alone, before a comma, and
+before a byte that is no UTF-8. `--no-list` leaves it out.
+
 ## Canonical forms
 
 `node fuzz/src/main.ts --canonical` runs the same inputs through each

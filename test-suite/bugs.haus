@@ -2,6 +2,12 @@
 // with a new one. Checked by spec/scripts/bugs.ts.
 
 {
+  bug: "A string cut by a line break right after its opening quote was reported as the invalid UTF-8 that came after it",
+  in: [Python],
+  kind: Texts,
+  everywhere: ["test-suite/stream/limits.cases.haus#the line break has ended the item", "fuzz/src/short-texts.ts#Every text of up to three"],
+},
+{
   bug: "A second byte order mark at the start of a stream was skipped like the first",
   in: [Lean],
   kind: Texts,

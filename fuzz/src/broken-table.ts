@@ -25,7 +25,8 @@ interface Mode {
 
 const main = (flag: string, runners: string): Mode => ({ args: ["main.ts", ...(flag ? [`--${flag}`] : []), "--runners", runners], victim: "go-runner", name: "go" })
 const MODES: Readonly<Record<string, Mode>> = {
-  parser: main("", "lean,go"),
+  // Without its list of short texts: a runner that crashes on some of them is run again for each.
+  parser: { args: ["main.ts", "--no-list", "--runners", "lean,go"], victim: "go-runner", name: "go" },
   canonical: main("canonical", "lean,go"),
   schema: main("schema", "lean,go"),
   json: main("json", "lean,go"),

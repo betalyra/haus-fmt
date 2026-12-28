@@ -27,6 +27,7 @@ import { run as runBuild } from "./build.ts"
 import { run as runImports } from "./imports.ts"
 import { run as runStrings } from "./strings.ts"
 import { mayShrink } from "./shrink-time.ts"
+import { shortTexts } from "./short-texts.ts"
 
 const { values: args } = parseArgs({
   options: {
@@ -35,6 +36,8 @@ const { values: args } = parseArgs({
     out: { type: "string", default: "fuzz/.out" },
     // Compare the canonical forms (spec §12) instead of the parsed values.
     canonical: { type: "boolean", default: false },
+    // Only random cases, without the list of short-texts.ts.
+    "no-list": { type: "boolean", default: false },
     // Decode generated values with the schema suite's types instead (schema.ts).
     schema: { type: "boolean", default: false },
     // Check generated data for every error and hint instead (all-errors.ts).
@@ -146,8 +149,12 @@ function runParsers() {
   const MAX_SHRUNK = 10
 
   console.log(`seed ${seed}: ${count} cases through ${runners.map((r) => r.name).join(", ")}`)
-  for (let done = 0; done < count; done += BATCH) {
-    const cases = Array.from({ length: Math.min(BATCH, count - done) }, () => input(rng, seeds))
+  // First the complete list, then the random cases.
+  const listed = args.canonical || args["no-list"] ? [] : shortTexts()
+  const all = listed.length + count
+  if (listed.length > 0) console.log(`first the complete list of ${listed.length} short texts`)
+  for (let done = 0; done < all;) {
+    const cases = done < listed.length ? listed.slice(done, done + BATCH) : Array.from({ length: Math.min(BATCH, all - done) }, () => input(rng, seeds))
     const results = runAll(join(out, "cases"), cases)
     results.forEach((rs, i) => {
       if (rs[0]!.ok) accepted++
@@ -166,9 +173,10 @@ function runParsers() {
         }
       }
     })
+    done += cases.length
   }
 
-  console.log(`${accepted} accepted, ${count - accepted} rejected (by ${runners[0]!.name})`)
+  console.log(`${accepted} accepted, ${all - accepted} rejected (by ${runners[0]!.name})`)
   mkdirSync(join(out, "failures"), { recursive: true })
   if (failures.length === 0) console.log("no disagreements")
   if (unshrunk > 0) console.log(`${unshrunk} more disagreements, not shrunk (only the first ${MAX_SHRUNK} are)`)
