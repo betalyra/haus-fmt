@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- Suggestions without a schema, learned from the file: the keys of similar records, tags with their payloads, short values already used there, and the next item of a list or stream as a skeleton with the fields all the others have. Where nothing is known, `True`, `False`, `None`, dates and times (today's and now), a duration, money and a text block. Space and `"` open the list too; `{`, `[` and `,` don't any more, so that Enter after them is a new line and not a suggestion.
+- Suggestions with a schema: fields in the schema's order, the required ones first and without those after the cursor; dates offer today; the file's own values for a `String`, a number, an `Any` and a `Map`'s keys. A value of a `Secret` is never suggested. VS Code's suggestions of any word in the open files are off for data files.
+- `"""` closes itself, with the cursor on an indented line of its own. Enter at the end of an entry adds the comma if it is surely missing, and goes on with ` * ` in a block comment. `<` closes itself in schema files.
+- Quick fixes in data files: `true`, `false` and `null` (or leave the field out), `'single quotes'`, a missing comma, `=` for `:`, a payload on the line after its tag, all of them in the file at once; and a misspelled field or tag, when the schema knows the one that was meant. A fix is not offered where the file would have more errors with it.
+- The schema in use is in the status bar (`Order · order.schema.haus`, `Stream Event · logs.schema.haus`). A click opens it; at `No schema`, a click drafts one from the data. A schema file made or removed next to an open data file is noticed at once.
+- The value of a `Secret` is no longer shown in the outline. While a file's schema can't be used, nothing says which values are secrets, so the hover shows none and the outline only names.
+- Unsaved changes of an open schema count too when its path has characters that VS Code writes differently in URIs, such as brackets, and on Windows.
+- Folding of brackets, text blocks, comments and a schema's imports.
+- A file that takes long to check is checked in a pause of your typing.
+- The language server is a package of its own, for other editors to come.
+
 ## 0.3.0
 
 - **haus: Infer Schema from This File** says where no schema type fits the data (an array with numbers and strings, one never seen with an element, a `Maybe` only seen as `None`), instead of writing a schema that doesn't load. "Infer with Any" writes `Any` at these positions, with a comment.

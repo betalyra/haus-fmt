@@ -114,7 +114,8 @@ async function start() {
         label: c.label,
         detail: c.detail,
         type: c.kind === "field" ? "property" : "enum",
-        apply: c.insertText.replace(/\$\d/g, ""),
+        // The snippet as plain text: its escapes undone, its placeholders' texts kept, its tab stops left out.
+        apply: c.insertText.replace(/\\([\\$}])|\$\{\d+:([^}]*)\}|\$\d+/g, "$1$2"),
         boost: -Number(c.sortText.replace(/\D/g, "") || 0),
       })),
     };

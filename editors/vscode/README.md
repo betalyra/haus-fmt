@@ -8,9 +8,13 @@ Editor support for `.haus` data files and `.schema.haus` schemas. Learn the form
 
 - 🎨 **Highlighting** for `.haus` and `.schema.haus`; raw bidi control characters are marked as errors.
 - 🚨 **Errors as you type**, e.g. `{ ok: true }` → *booleans are the variants True / False*.
+- ✍️ **Suggestions, with or without a schema:** without one, the file is the teacher: keys, tags and short values from similar places, and the next item as a skeleton to fill in with Tab. With one (`order.schema.haus` next to `order.haus`), fields, tags and values come from the schema first. Dates offer today. A value the schema marks `Secret` is never suggested.
+- ⌨️ **The punctuation types itself:** `"""` opens a text block with the cursor indented inside, Enter at the end of an entry adds its comma, Enter in a block comment goes on, brackets close.
+- 🔧 **Quick fixes** (Cmd+.) for JSON habits (`true`, `null`, `'x'`, `=`, a missing comma), one or all in the file, and for a misspelled field or tag.
+- 🏷️ **The schema in use** in the status bar. Click to open it, or to draft one when there is none.
 - 💡 **Missing imports in schemas:** use `Date` or `Money` without importing it and the quick fix (Cmd+.) adds `import std/time (Date)` or `import @haus-fmt/money (Money)`, or adds the name to the import you already have.
 - 🔍 **Hover with inferred types:** hover any key or value to see the type merged over the whole file. In `Person { type: Engineer }, Person { type: Designer }`, hovering `type` shows `< Engineer | Designer >`. Exact numbers warn when a `Float64` would round them.
-- 🧭 **Outline** of fields, items and variants (Cmd+Shift+O).
+- 🧭 **Outline** of fields, items and variants (Cmd+Shift+O), and folding.
 - ✨ **Formatting:**
   - **Format Document** (Shift+Alt+F) or **haus: Pretty Print** writes the standard layout (short scalar arrays and positional payloads inline) and keeps comments.
   - **haus: Compact** puts every item on one line and drops comments.
@@ -43,6 +47,8 @@ Relative imports in schema files (`import ../shared/money`) stay inside a root: 
 Paths in workspace settings (`haus.packages`, `haus.root`) must stay inside the workspace folder (symbolic links resolved); only your user settings may point elsewhere on your computer. Network paths (`\\host\share`) are never used. In a workspace you haven't trusted, its `haus.packages` and `haus.root` are ignored (Workspace Trust).
 
 ## Develop
+
+The language server is in [`typescript/packages/language-server`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/language-server), with its tests (`pnpm test` in `typescript/`). This folder has what only VS Code can do, and bundles the server from its sources.
 
 Press **F5** in the repo root ("haus extension (dev host)" in `.vscode/launch.json`). A second window opens running the extension from this folder, with `examples/` open. Run `pnpm watch` alongside, and reload that window after changes.
 

@@ -2,6 +2,7 @@
 !dist/*.js
 !syntaxes/**
 !language-configuration.json
+!schema-language-configuration.json
 !package.json
 !README.md
 !CHANGELOG.md
