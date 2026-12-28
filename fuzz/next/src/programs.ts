@@ -1,0 +1,54 @@
+/** The programs under test, built by `sh fuzz/build.sh` and found under a checkout of this repository, and choosing among them. */
+import { Array, Duration, Effect, Path } from "effect"
+import type { Answer } from "./core/answer.ts"
+import { UnknownRunner } from "./run/errors.ts"
+import type { Judge, Mode, Runners } from "./run/fuzz.ts"
+import type { Batch } from "./run/input.ts"
+import type { Limits, Question, Runner } from "./run/runner.ts"
+
+/** The Node that runs this, for runners and spoilers that are TypeScript. */
+export const NODE = process.execPath
+
+export const LIMITS: Limits = {
+  // Most of it is for a slow start on a busy machine. For the cases: 1 ms each, and 5 where each is a file.
+  time: (cases) => Duration.millis(20_000 + cases),
+  outputBytes: 2 ** 28,
+  // Finding one case that breaks a runner in a batch of 100,000 takes about 17.
+  failedRuns: 40,
+  hanging: Duration.minutes(10),
+}
+
+/** A runner that asks `question` of a program. `files`: what the program needs besides itself. */
+export const runner = <Case>(name: string, question: Question<Case>, program: string, args: ReadonlyArray<string> = [], files: ReadonlyArray<string> = []): Runner<Case> => ({
+  name,
+  program: { program, args },
+  files: [program, ...files],
+  question,
+  limits: LIMITS,
+})
+
+/** Lean asked in one way: its answer is the truth. */
+export const onlyJudge = <Case>(lean: Runner<Case>): Judge<Case> => ({ runners: [lean], truth: (answers: Batch<Answer>) => Array.headNonEmpty(answers) })
+
+/** What a subcommand runs. */
+export interface Campaign<Case> {
+  readonly mode: Mode<Case>
+  readonly runners: Runners<Case>
+}
+
+/** Paths under `root`. */
+export const under = Effect.fn("under")(function* (root: string) {
+  const path = yield* Path.Path
+  const absolute = path.resolve(root)
+  return (file: string) => path.join(absolute, file)
+})
+
+/** The runners with these names, or all for none. Lean always judges, so naming it changes nothing. */
+export const choose = Effect.fn("choose")(function* <Case>({ judge, others }: Runners<Case>, names: ReadonlyArray<string>) {
+  const known = ["lean", ...Array.map(others, (r) => r.name)]
+  const unknown = Array.difference(names, known)
+  if (Array.isArrayNonEmpty(unknown)) return yield* UnknownRunner.make({ message: `no runner ${Array.join(unknown, ", ")} (${Array.join(known, ", ")})` })
+  const chosen = Array.isReadonlyArrayEmpty(names) ? others : Array.filter(others, (r) => Array.contains(names, r.name))
+  if (!Array.isReadonlyArrayNonEmpty(chosen)) return yield* UnknownRunner.make({ message: "nothing to compare with lean: name another runner" })
+  return { judge, others: chosen } satisfies Runners<Case>
+})

@@ -1,29 +1,32 @@
 /** The plain parts: reading lines, judging, counting, shrinking. */
 import { assert, describe, it } from "@effect/vitest"
-import { Array, Option, Result, Schema } from "effect"
-import { Answer, Failure } from "../src/core/answer.ts"
+import { Array, Option, Result as Outcome, Schema } from "effect"
+import { Answer, Failure, type Result } from "../src/core/answer.ts"
 import { type Answers, type Kind, mistakesIn, verdict, Verdict } from "../src/core/judge.ts"
 import { readAnswers } from "../src/core/lines.ts"
 import { add, Complaint, complaints, type Judged, NOTHING, type Report, tally } from "../src/core/report.ts"
-import { cuts } from "../src/core/shrink.ts"
+import { cutText } from "../src/core/shrink.ts"
+import { timeLine, writeTime } from "../src/modes/time-runners.ts"
 import { time } from "../src/modes/time.ts"
 
-const ok = Answer.Accepted({ result: "" })
-const no = Answer.Rejected({ error: "" })
+const ok = Answer.Accepted({ result: {} })
+const no = Answer.Rejected({ error: Option.none() })
+const gives = (result: Result) => Answer.Accepted({ result })
+const err = (code: string, line: number, column: number) => Answer.Rejected({ error: Option.some({ code, line, column }) })
 const none = Answer.NoAnswer({ failure: Failure.make({ _tag: "Exited", code: 1, stderr: "" }) })
 const bad = Answer.BadOutput({ line: "?" })
 const row = (judge: Answer, go: Answer, rust: Answer): Answers => ({ judge, others: [{ runner: "go", answer: go }, { runner: "rust", answer: rust }] })
 
 describe("lines", () => {
-  const read = (output: string, cases: number) => readAnswers(output, cases, time.read)
-  it("one for each case", () => assert.deepStrictEqual(read("ok\nno\n", 2), Result.succeed([ok, no])))
+  const read = (output: string, cases: number) => readAnswers(output, cases, timeLine)
+  it("one for each case", () => assert.deepStrictEqual(read("ok\nno\n", 2), Outcome.succeed([ok, no])))
   it("anything else is bad output, never a rejection", () =>
     Array.forEach(["", "o", "OK", " ok", "ok ", "ok\r", "\uFEFFok", "err", "error: cannot open file", "panic: no", "no 1"], (line) =>
-      assert.deepStrictEqual(read(`${line}\n`, 1), Result.succeed([Answer.BadOutput({ line })]), line)))
+      assert.deepStrictEqual(read(`${line}\n`, 1), Outcome.succeed([Answer.BadOutput({ line })]), line)))
   it("too few, too many, or cut off: no answers at all", () => {
-    assert.deepStrictEqual(read("", 1), Result.fail(Failure.make({ _tag: "WrongLineCount", lines: 0, cases: 1 })))
-    assert.deepStrictEqual(read("ok\n\n", 1), Result.fail(Failure.make({ _tag: "WrongLineCount", lines: 2, cases: 1 })))
-    assert.deepStrictEqual(read("ok\nno", 2), Result.fail(Failure.make({ _tag: "CutOff" })))
+    assert.deepStrictEqual(read("", 1), Outcome.fail(Failure.make({ _tag: "WrongLineCount", lines: 0, cases: 1 })))
+    assert.deepStrictEqual(read("ok\n\n", 1), Outcome.fail(Failure.make({ _tag: "WrongLineCount", lines: 2, cases: 1 })))
+    assert.deepStrictEqual(read("ok\nno", 2), Outcome.fail(Failure.make({ _tag: "CutOff" })))
   })
 })
 
@@ -39,10 +42,19 @@ describe("verdict", () => {
       [row(ok, bad, none), [["go", "bad output"]]],
       [row(bad, ok, ok), [["lean", "bad output"]]],
       [row(none, bad, ok), [["go", "bad output"]]],
-      [row(ok, Answer.Accepted({ result: "1" }), ok), [["go", "another result"]]],
-      [row(no, Answer.Rejected({ error: "x" }), no), [["go", "another error"]]],
+      [row(gives({ text: "1", more: "2" }), gives({ text: "2" }), gives({ text: "1" })), [["go", "another text"]]],
+      // Fewer parts than the judge may be given, but not none, and none that the judge doesn't know.
+      [row(gives({ text: "1" }), ok, gives({ other: "1" })), [["go", "no result"], ["rust", "another other"]]],
+      [row(err("missing-comma", 1, 2), err("missing-colon", 1, 2), err("missing-comma", 1, 3)), [["go", "another code"], ["rust", "another place"]]],
+      [row(err("missing-comma", 1, 2), no, err("missing-comma", 2, 2)), [["go", "another code"], ["rust", "another place"]]],
+      [row(Answer.Contradiction({ texts: [] }), ok, no), [["lean", "contradicts itself"]]],
     ]
     Array.forEach(cases, ([answers, mistakes]) => assert.deepStrictEqual(mistakesIn(verdict(answers)), Array.map(mistakes, ([runner, kind]) => ({ runner, kind }))))
+  })
+  it("compares the place of every error but of invalid UTF-8 (spec §8)", () => {
+    const mistakes = (code: string) => mistakesIn(verdict(row(err(code, 1, 7), err(code, 0, 0), err(code, 1, 7))))
+    assert.deepStrictEqual(mistakes("invalid-utf8"), [])
+    assert.deepStrictEqual(mistakes("missing-comma"), [{ runner: "go", kind: "another place" }])
   })
   it("a crash agrees with nothing, not even with the same crash", () =>
     Array.forEach([row(none, none, none), row(none, ok, ok), row(ok, none, Answer.NotAsked())], (r) => assert.deepStrictEqual(verdict(r), Verdict.NotCompared())))
@@ -72,17 +84,17 @@ describe("report", () => {
 })
 
 describe("cuts", () => {
-  it("of a short text", () => assert.deepStrictEqual(cuts("abc"), ["", "bc", "ac", "ab"]))
+  it("of a short text", () => assert.deepStrictEqual(cutText("abc"), ["", "bc", "ac", "ab"]))
   it.prop("each is shorter, and every single character is left out once", [Schema.String], ([text]) => {
     const chars = Array.fromIterable(text)
-    const all = cuts(text)
+    const all = cutText(text)
     return Array.every(all, (c) => Array.fromIterable(c).length < chars.length)
       && Array.every(chars, (_, i) => Array.contains(all, Array.join(Array.remove(chars, i), "")))
   })
 })
 
 it("std/time shows and writes a case", () => {
-  assert.strictEqual(time.write({ type: "Date", text: "é" }), "Date c3a9")
+  assert.strictEqual(writeTime({ type: "Date", text: "é" }), "Date c3a9")
   assert.strictEqual(time.show({ type: "Date", text: "\n" }), 'Date("\\n")')
-  assert.deepStrictEqual(time.read("maybe"), Option.none())
+  assert.deepStrictEqual(timeLine("maybe"), Option.none())
 })

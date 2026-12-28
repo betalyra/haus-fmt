@@ -1,6 +1,7 @@
 /** What is right: Lean's answer. Everything else is compared with it, case by case. */
-import { Array, Data, Option } from "effect"
-import { Answer, type Said, said } from "./answer.ts"
+import { Array, Data, Equal, Option, Record } from "effect"
+import { Answer, type HausError, type Result, Said, said } from "./answer.ts"
+import { comparedPlace } from "./place.ts"
 
 /** The answers to one case: the judge's, and those of the runners under test, of which there is at least one. */
 export interface Answers {
@@ -17,7 +18,7 @@ export interface Mistake {
   readonly runner: string
   readonly kind: Kind
 }
-export type Kind = "accepts" | "rejects" | "another result" | "another error" | "bad output"
+export type Kind = "accepts" | "rejects" | "no result" | `another ${string}` | "bad output" | "contradicts itself"
 
 export type Verdict = Data.TaggedEnum<{
   /** At least one runner said what the judge said, and none said anything else. */
@@ -30,22 +31,36 @@ export const Verdict = Data.taggedEnum<Verdict>()
 
 export const JUDGE = "lean"
 
-const unless = (same: boolean, kind: Kind): Option.Option<Kind> => (same ? Option.none() : Option.some(kind))
+/** The first part of `got` that isn't as in `right`. A runner may give fewer parts than the judge, but not none. */
+const wrongResult = (right: Result, got: Result): Option.Option<Kind> =>
+  Record.isEmptyReadonlyRecord(got) && !Record.isEmptyReadonlyRecord(right)
+    ? Option.some("no result")
+    : Option.map(
+      Array.findFirst(Record.keys(got), (part) => !Equal.equals(Record.get(right, part), Record.get(got, part))),
+      (part): Kind => `another ${part}`,
+    )
 
-/** What is wrong with an answer when the judge gave `right`, or gave nothing. */
-const wrongWith = (right: Option.Option<Said>): (answer: Answer) => Option.Option<Kind> => {
-  const judged = (onAccepted: (result: string) => Option.Option<Kind>, onRejected: (error: string) => Option.Option<Kind>) =>
-    Option.flatMap(right, Answer.$match({
-      Accepted: (r) => onAccepted(r.result),
-      Rejected: (r) => onRejected(r.error),
-      BadOutput: () => Option.none(),
-      NoAnswer: () => Option.none(),
-      NotAsked: () => Option.none(),
-    }))
+const wrongError = (right: Option.Option<HausError>, got: Option.Option<HausError>): Option.Option<Kind> => {
+  const isOther = <A>(of: (e: HausError) => A) => !Equal.equals(Option.map(right, of), Option.map(got, of))
+  if (isOther((e) => e.code)) return Option.some("another code")
+  return isOther(comparedPlace) ? Option.some("another place") : Option.none()
+}
+
+/** What is wrong with an answer when the judge said `right`. */
+const wrongWith = (right: Said): (got: Said) => Option.Option<Kind> =>
+  Said.$match(right, {
+    Accepted: ({ result }) => Said.$match({ Accepted: (got) => wrongResult(result, got.result), Rejected: () => Option.some<Kind>("rejects") }),
+    Rejected: ({ error }) => Said.$match({ Accepted: () => Option.some<Kind>("accepts"), Rejected: (got) => wrongError(error, got.error) }),
+  })
+
+/** What is wrong with an answer. When the judge said nothing, only what is wrong by itself. */
+const wrong = (right: Option.Option<Said>): (answer: Answer) => Option.Option<Kind> => {
+  const compare = Option.match(right, { onNone: () => () => Option.none<Kind>(), onSome: wrongWith })
   return Answer.$match({
-    Accepted: ({ result }): Option.Option<Kind> => judged((r) => unless(r === result, "another result"), () => Option.some<Kind>("accepts")),
-    Rejected: ({ error }) => judged(() => Option.some<Kind>("rejects"), (e) => unless(e === error, "another error")),
+    Accepted: (got) => compare(got),
+    Rejected: (got) => compare(got),
     BadOutput: () => Option.some<Kind>("bad output"),
+    Contradiction: () => Option.some<Kind>("contradicts itself"),
     // The failure is a finding of its own, and the case counts as not compared.
     NoAnswer: () => Option.none(),
     NotAsked: () => Option.none(),
@@ -54,10 +69,10 @@ const wrongWith = (right: Option.Option<Said>): (answer: Answer) => Option.Optio
 
 export const verdict = ({ judge, others }: Answers): Verdict => {
   const right = said(judge)
-  const wrong = wrongWith(right)
+  const kindOf = wrong(right)
   const mistakes = Array.getSomes(Array.map(
     Array.prepend(others, { runner: JUDGE, answer: judge }),
-    ({ runner, answer }) => Option.map(wrong(answer), (kind): Mistake => ({ runner, kind })),
+    ({ runner, answer }) => Option.map(kindOf(answer), (kind): Mistake => ({ runner, kind })),
   ))
   const agreeing = Array.getSomes(Array.map(others, ({ runner, answer }) => Option.as(said(answer), runner)))
   return Array.match(mistakes, {

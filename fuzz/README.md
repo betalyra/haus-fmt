@@ -128,6 +128,9 @@ input, all bindings must write exactly the same text (the Lean reference encoder
 through `haus-ref --canonical-batch`, the others through their runners with
 `--canonical`).
 
+The cases of these two modes and of the stream readers also go through the new fuzzer, [`next/`](next)
+(`node fuzz/next/src/main.ts parser`, `streams`, `canonical`), which reports beside this one.
+
 ## std/time
 
 The same idea for the std/time checkers (spec §13.2,
@@ -141,7 +144,8 @@ node fuzz/src/time.ts --count 2000000   # about half a minute
 node fuzz/src/time.ts --runners lean,go,jvm   # only some checkers, Lean first
 ```
 
-The same cases also go through the new fuzzer, [`next/`](next), which reports beside this one.
+The same cases also go through the new fuzzer, [`next/`](next), which reports beside this one
+(`node fuzz/next/src/main.ts time`).
 
 [`src/time-gen.ts`](src/time-gen.ts) builds strings for each type from their parts,
 weighted towards the edges: leap and century years, day 29–32, `24:00:00`

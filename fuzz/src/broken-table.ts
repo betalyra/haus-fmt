@@ -24,6 +24,8 @@ interface Mode {
 }
 
 const main = (flag: string, runners: string): Mode => ({ args: ["main.ts", ...(flag ? [`--${flag}`] : []), "--runners", runners], victim: "go-runner", name: "go" })
+const next = (mode: string, ...flags: readonly string[]): Mode => ({ args: ["../next/src/main.ts", mode, ...flags, "--runners", "go"], victim: "go-runner", name: "go" })
+const brokenLean = (mode: Mode): Mode => ({ ...mode, victim: "haus-ref", name: "lean" })
 const MODES: Readonly<Record<string, Mode>> = {
   // Without its list of short texts: a runner that crashes on some of them is run again for each.
   parser: { args: ["main.ts", "--no-list", "--runners", "lean,go"], victim: "go-runner", name: "go" },
@@ -37,8 +39,14 @@ const MODES: Readonly<Record<string, Mode>> = {
   imports: main("imports", "typescript,go"),
   strings: { args: ["main.ts", "--strings", "--runners", "typescript,python"], victim: "api_runner.py", name: "python" },
   time: { args: ["time.ts", "--runners", "lean,go"], victim: "go-runner", name: "go" },
-  // The new fuzzer's std/time mode (../next).
-  "next-time": { args: ["../next/src/main.ts", "--runners", "lean,go"], victim: "go-runner", name: "go" },
+  // The new fuzzer (../next), with Go's runner broken, and then with Lean, which must be caught too.
+  "next-time": next("time"),
+  "next-parser": next("parser", "--no-list"),
+  "next-streams": next("streams", "--no-list"),
+  "next-canonical": next("canonical"),
+  "next-parser-lean": brokenLean(next("parser", "--no-list")),
+  "next-streams-lean": brokenLean(next("streams", "--no-list")),
+  "next-canonical-lean": brokenLean(next("canonical")),
   rules: { args: ["rules.ts", "--runners", "lean,go"], victim: "go-rule-runner", name: "go" },
   "rule-diff": { args: ["rule-diff.ts", "--runners", "go", "--no-ref", "--no-list", "--hostile-share", "0"], victim: "go-rule-runner", name: "go", count: 60 },
   // The complete lists by themselves: no random files.
@@ -84,7 +92,7 @@ function attempt(mode: string, fault: string): Promise<Verdict> {
       if (fault === "none") return done(status === 0 ? "clean" : "FALSE ALARM")
       if (!existsSync(log)) return done("not made")
       // The first line lists the runners, and the new fuzzer's report says what each was compared on.
-      const named = said.split("\n").some((l) => !/^(?:seed \d+|compared: )/.test(l) && new RegExp(`\\b${m.name}(?:-|\\b)`).test(l))
+      const named = said.split("\n").some((l) => !/^(?:seed \d+|compared: |\d+ accepted)/.test(l) && new RegExp(`\\b${m.name}(?:-|\\b)`).test(l))
       done(status === 0 ? "missed" : named ? "caught" : "unnamed")
     }))
 }

@@ -1,8 +1,10 @@
 /** A small mode, even or not, and runners for it that are broken in one way each. They are shell scripts, which start fast. */
-import { Array, Duration, Match, Option, Record } from "effect"
-import { Answer } from "../src/core/answer.ts"
+import { Array, Duration, Option, Record } from "effect"
+import { timeLine } from "../src/modes/time-runners.ts"
+import { onlyJudge } from "../src/programs.ts"
 import type { Mode, Settings } from "../src/run/fuzz.ts"
-import type { Limits, Runner } from "../src/run/runner.ts"
+import { Input } from "../src/run/input.ts"
+import type { Limits, Question, Runner } from "../src/run/runner.ts"
 
 /** The right answers for the file of cases, `$1`. */
 const GOOD = `awk '{ print ($1 % 2 == 0) ? "ok" : "no" }' "$1"`
@@ -45,27 +47,28 @@ export const FAULTS: ReadonlyArray<Fault> = Record.keys(SCRIPTS)
 
 const LIMITS: Limits = { time: () => Duration.seconds(20), outputBytes: 1_000_000, failedRuns: 20, hanging: Duration.seconds(60) }
 
-export const command = (fault: Fault, file: string) => ({ program: "/bin/sh", args: ["-c", SCRIPTS[fault], "fake", file] })
-export const runner = (name: string, fault: Fault, limits: Partial<Limits> = {}): Runner => ({
+const program = (fault: Fault) => ({ program: "/bin/sh", args: ["-c", SCRIPTS[fault], "fake"] })
+export const command = (fault: Fault, file: string) => ({ ...program(fault), args: Array.append(program(fault).args, file) })
+
+const question: Question<number> = { input: Input.Lines({ line: (n) => `${n}` }), args: (path) => Array.of(path), read: timeLine }
+
+export const runner = (name: string, fault: Fault, limits: Partial<Limits> = {}): Runner<number> => ({
   name,
-  command: (file) => command(fault, file),
+  program: program(fault),
   files: ["/bin/sh"],
+  question,
   limits: { ...LIMITS, ...limits },
 })
-export const lean = runner("lean", "none")
+export const lean = (fault: Fault = "none") => onlyJudge(runner("lean", fault))
 
 /** 0, 1, 2, …: even or not? */
 export const numbers: Mode<number> = {
   name: "even",
-  cases: () => Array.range(0, 1000),
-  write: (n) => `${n}`,
-  read: Match.type<string>().pipe(
-    Match.when("ok", () => Answer.Accepted({ result: "" })),
-    Match.when("no", () => Answer.Rejected({ error: "" })),
-    Match.option,
-  ),
+  listed: [],
+  random: () => Array.range(0, 1000),
   show: (n) => `number ${n}`,
   kind: () => "number",
+  again: Array.of,
   smaller: (n) => Option.match(Option.liftPredicate(n, (m) => m > 0), { onNone: () => [], onSome: (m) => Array.range(0, m - 1) }),
 }
 
