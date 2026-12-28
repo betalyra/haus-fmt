@@ -1155,6 +1155,8 @@ jobs:
     name: Fuzzing / ${{ matrix.mode }}
     needs: fuzz-build
     runs-on: ubuntu-24.04
+    # A mode that only reports shows red without failing the run.
+    continue-on-error: ${{ matrix.only-reports == true }}
     # A pull request's fuzzing takes a minute or two per mode: a stall fails after
     # 15 minutes instead of an hour (the nightly counts take longer). The timing
     # suite, the scaling matrix and the broken runners run the same inputs every time, longer than a pull request's modes: 30.
@@ -1167,10 +1169,10 @@ jobs:
         # `nightly` are the case counts, about a minute per mode on pull requests
         # (std/time cases are cheap, so many more; 0: no count, the fuzzers' types and unit tests).
         include:
-          - { mode: own-tests, run: "typescript/packages/haus/node_modules/.bin/tsc -p fuzz && node --test fuzz/src/", pr: 0, nightly: 0 }
+          - { mode: own-tests, run: "typescript/packages/haus/node_modules/.bin/tsc -p fuzz && node --test fuzz/src/ && pnpm --dir typescript --filter haus-fuzz-next --fail-if-no-match typecheck && pnpm --dir typescript --filter haus-fuzz-next lint && pnpm --dir typescript --filter haus-fuzz-next test", pr: 0, nightly: 0 }
           # Does the fuzzer work? Every mode with a runner broken on purpose, in some twenty ways: each must be caught
           # (fuzz/src/broken-table.ts). No count: the same faults every run.
-          - { mode: broken-1, run: "node fuzz/src/broken-table.ts --modes json,time", pr: 0, nightly: 0 }
+          - { mode: broken-1, run: "node fuzz/src/broken-table.ts --modes json,time,next-time", pr: 0, nightly: 0 }
           - { mode: broken-2, run: "node fuzz/src/broken-table.ts --modes format,strings", pr: 0, nightly: 0 }
           - { mode: broken-3, run: "node fuzz/src/broken-table.ts --modes parser,canonical,schema", pr: 0, nightly: 0 }
           - { mode: broken-4, run: "node fuzz/src/broken-table.ts --modes rule-list,rule-diff,rules,limits,imports,build", pr: 0, nightly: 0 }
@@ -1178,6 +1180,9 @@ jobs:
           - { mode: parser, run: "node fuzz/src/main.ts", pr: 100000, nightly: 1000000 }
           - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
+          # The new fuzzer (fuzz/next) on the same cases. It only reports: the old one above decides until the two have
+          # agreed for a while.
+          - { mode: next-time, run: "node fuzz/next/src/main.ts", pr: 1000000, nightly: 20000000, only-reports: true }
           # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
           # (TypeScript's always), compared with Lean's model line by line; the count is per schema.
           - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 30000, nightly: 700000 }

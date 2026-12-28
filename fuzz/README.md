@@ -141,7 +141,9 @@ node fuzz/src/time.ts --count 2000000   # about half a minute
 node fuzz/src/time.ts --runners lean,go,jvm   # only some checkers, Lean first
 ```
 
-[`src/time.ts`](src/time.ts) builds strings for each type from their parts,
+The same cases also go through the new fuzzer, [`next/`](next), which reports beside this one.
+
+[`src/time-gen.ts`](src/time-gen.ts) builds strings for each type from their parts,
 weighted towards the edges: leap and century years, day 29–32, `24:00:00`
 and `:60`, fractions of 0, 9 and 10 digits, `-00:00` and `+24:00`, zones
 with `.`, `..` and empty parts or 255–256 characters, durations at the 2³²

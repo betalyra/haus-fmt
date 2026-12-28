@@ -37,6 +37,8 @@ const MODES: Readonly<Record<string, Mode>> = {
   imports: main("imports", "typescript,go"),
   strings: { args: ["main.ts", "--strings", "--runners", "typescript,python"], victim: "api_runner.py", name: "python" },
   time: { args: ["time.ts", "--runners", "lean,go"], victim: "go-runner", name: "go" },
+  // The new fuzzer's std/time mode (../next).
+  "next-time": { args: ["../next/src/main.ts", "--runners", "lean,go"], victim: "go-runner", name: "go" },
   rules: { args: ["rules.ts", "--runners", "lean,go"], victim: "go-rule-runner", name: "go" },
   "rule-diff": { args: ["rule-diff.ts", "--runners", "go", "--no-ref", "--no-list", "--hostile-share", "0"], victim: "go-rule-runner", name: "go", count: 60 },
   // The complete lists by themselves: no random files.
@@ -81,8 +83,8 @@ function attempt(mode: string, fault: string): Promise<Verdict> {
       writeFileSync(`${dir}.log`, said)
       if (fault === "none") return done(status === 0 ? "clean" : "FALSE ALARM")
       if (!existsSync(log)) return done("not made")
-      // The first line lists the runners.
-      const named = said.split("\n").some((l) => !/^seed \d+/.test(l) && new RegExp(`\\b${m.name}(?:-|\\b)`).test(l))
+      // The first line lists the runners, and the new fuzzer's report says what each was compared on.
+      const named = said.split("\n").some((l) => !/^(?:seed \d+|compared: )/.test(l) && new RegExp(`\\b${m.name}(?:-|\\b)`).test(l))
       done(status === 0 ? "missed" : named ? "caught" : "unnamed")
     }))
 }
