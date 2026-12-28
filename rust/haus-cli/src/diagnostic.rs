@@ -1,6 +1,7 @@
 //! One problem found in a file: its JSON form (spec §17 and a severity),
 //! and its text with a source excerpt (annotate-snippets).
 
+use crate::codes::Code;
 use crate::json::{Members, n, s};
 use crate::output::{escaped, needs_escape};
 use annotate_snippets::{AnnotationKind, Group, Level, Origin, Renderer, Snippet};
@@ -35,7 +36,7 @@ impl Severity {
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub severity: Severity,
-    pub code: ErrorCode,
+    pub code: Code,
     pub message: String,
     /// The file the place is in, when it isn't the file checked (its schema).
     pub file: Option<String>,
@@ -62,7 +63,8 @@ struct Excerpt {
 }
 
 impl Diagnostic {
-    pub fn new(severity: Severity, code: ErrorCode, message: impl Into<String>) -> Diagnostic {
+    pub fn new(severity: Severity, code: impl Into<Code>, message: impl Into<String>) -> Diagnostic {
+        let code = code.into();
         Diagnostic {
             severity,
             code,

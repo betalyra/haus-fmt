@@ -522,13 +522,11 @@ fn package_names_and_manifests() {
     use haus::ErrorCode;
     use haus_schema::Manifest;
     // Imports name packages in lowercase (spec §13.3, grammar.ebnf).
-    for module in
-        ["@Acme/x", "@acme/X", "@acme", "@acme/x/y", "@-acme/x", "@acme/.x", "@acme/x~y", "@acme/node_modules"]
-    {
+    for module in ["@Acme/x", "@acme/X", "@acme", "@acme/x/y", "@-acme/x", "@acme/.x", "@acme/x~y"] {
         let e = Schema::parse(&format!("import {module} (A)\ntype R = A")).expect_err(module);
         assert_eq!(e.code().unwrap(), ErrorCode::UnknownModule, "{module}: {e}");
     }
-    for module in ["@acme/x.y.z_1-2", "@0/9@1", "@acme/node_modules2"] {
+    for module in ["@acme/x.y.z_1-2", "@0/9@1", "@acme/node_modules"] {
         let e = Schema::parse(&format!("import {module} (A)\ntype R = A")).expect_err(module);
         assert_eq!(e.code().unwrap(), ErrorCode::ImportUnavailable, "{module}: {e}");
     }
@@ -541,7 +539,7 @@ fn package_names_and_manifests() {
     }
     let long = format!("@{}/{}", "a".repeat(100), "b".repeat(112));
     assert!(manifest(&long, "1.0.0").is_ok(), "{} characters", long.len());
-    for name in ["@a/B", "a/b", "@a", "@a/b/c", "@./b", "@a/~b", "@a/b~c", "@node_modules/b", &format!("{long}c")] {
+    for name in ["@a/B", "a/b", "@a", "@a/b/c", "@./b", "@a/~b", "@a/b~c", &format!("{long}c")] {
         assert!(manifest(name, "1.0.0").unwrap_err().contains("is not a package name"), "{name}");
     }
     assert!(Manifest::parse("{ name: \"@a/b\" }").unwrap_err().contains("needs a string field version"));

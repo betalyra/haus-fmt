@@ -24,6 +24,18 @@
 //! same in every language (`@haus-fmt/money@1#Money`). Generated code names
 //! the crate by its `links`: don't rename schema package dependencies.
 //!
+//! Nothing is searched: Cargo resolves the crates, checks their version
+//! ranges, and tells a build script where the packages of its crate's direct
+//! dependencies are (`DEP_<LINKS>_HAUS_PACKAGE`). So a crate's own schemas
+//! import the packages of its direct dependencies; one that only a dependency
+//! depends on is `import-not-found` until it is added to `[dependencies]`.
+//! The official packages are the crates `haus-fmt-money`, `haus-fmt-geo` and
+//! `haus-fmt-net`.
+//!
+//! [`package`] stops the build of a package crate whose version in
+//! `Cargo.toml` isn't the one in `package.haus`, or whose `links` isn't its
+//! library's name.
+//!
 //! A codec applies inside packages' types too (spec §13.4): the packages'
 //! types that contain its type, directly or not, are generated again in the
 //! application's output, one module per package (`acme_orders`), with the
@@ -42,8 +54,8 @@
 //! the schema imports (`import ./common (Address)`) are generated into the
 //! same output, as modules ([`Config::compile`]). The build's root, which
 //! relative imports stay inside, is by default the crate's directory
-//! (`CARGO_MANIFEST_DIR`), for the Cargo ecosystem: a crate's schemas share
-//! files across its folders, not with other crates ([`Config::root`]).
+//! (`CARGO_MANIFEST_DIR`), not the schema's own directory: a crate's schemas
+//! share files across its folders, not with other crates ([`Config::root`]).
 
 mod codegen;
 mod graph;
@@ -189,21 +201,19 @@ impl Config {
     /// to `$OUT_DIR/schema.rs` (`haus::include_schema!("schema")`), with ids
     /// from its manifest, and tell dependent crates where it is.
     ///
-    /// Checks the crate too: its version is the manifest's
-    /// (`package-version`), and its `links` is its library name, which
-    /// generated code names it by.
+    /// Checks the crate too: its version is the manifest's, and its `links`
+    /// is its library name, which generated code names it by. An error of
+    /// these has no code: it is a mistake in the crate, not in a schema.
     pub fn package(&self) -> Result<()> {
         let dir = PathBuf::from(var("CARGO_MANIFEST_DIR")?);
         let manifest = Manifest::read(&dir)?;
         let version = var("CARGO_PKG_VERSION")?;
         if version != manifest.version {
-            // Paths relative to the crate's directory, the build's root (spec §13.3,
-            // packages.root.relative-messages): no directory above it is shown.
-            let reason = format!(
-                "the package.haus of {} says version {}, its Cargo.toml {version}",
+            return Err(Error::config(format!(
+                "the package.haus of {} says version {}, its Cargo.toml {version}: release both with the same version, \
+                 by changing one of them",
                 manifest.name, manifest.version
-            );
-            return Err(Error::at(Path::new(MANIFEST), Code::PackageVersion, reason));
+            )));
         }
         let lib = crate_lib(&dir)?;
         let schema_path = manifest.schema_path(&dir)?;
@@ -219,7 +229,6 @@ impl Config {
         println!("cargo::metadata=haus_package={}", dir.display());
         // The name code uses for this crate: its `links`, which is its library name.
         println!("cargo::metadata=haus_crate={lib}");
-        println!("cargo::metadata=haus_version={version}");
         println!("cargo::metadata=haus_graph={}", graph.display());
         Ok(())
     }
@@ -568,22 +577,14 @@ fn crate_lib(dir: &Path) -> Result<String> {
     let lib = lib_name(&toml).unwrap_or_else(|| package.replace('-', "_"));
     match env::var("CARGO_MANIFEST_LINKS") {
         Ok(links) if links == lib => Ok(lib),
-        Ok(links) => Err(Error::at(
-            &path,
-            Code::ImportNotFound,
-            format!(
-                "{package} has links = \"{links}\", but its library is {lib}: crates that use its types name it by \
-                 its links, so they must be the same: links = \"{lib}\""
-            ),
-        )),
-        Err(_) => Err(Error::at(
-            &path,
-            Code::ImportNotFound,
-            format!(
-                "{package} has no links: add links = \"{lib}\" (its library name) to [package], so that crates \
-                 depending on it find its schema"
-            ),
-        )),
+        Ok(links) => Err(Error::config(format!(
+            "the Cargo.toml of {package} has links = \"{links}\", but its library is {lib}: crates that use its types \
+             name it by its links, so they must be the same: links = \"{lib}\""
+        ))),
+        Err(_) => Err(Error::config(format!(
+            "the Cargo.toml of {package} has no links: add links = \"{lib}\" (its library name) to [package], so that \
+             crates depending on it find its schema"
+        ))),
     }
 }
 

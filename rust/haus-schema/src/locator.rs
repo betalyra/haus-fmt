@@ -12,16 +12,14 @@
 //!
 //! [`Locator::or`] combines two: `Explicit::new().package(dir)?.or(Packages::from_env()?)`.
 //!
-//! This binding is no implementation of the npm ecosystem: it never looks
-//! in `node_modules` (spec §13.3, "Installed packages"). Give the packages
-//! a schema imports explicitly, or take them from Cargo.
+//! No locator searches for packages, such as in `node_modules` (packages.md
+//! §2): give the packages a schema imports explicitly, or take them from Cargo.
 
 use crate::files::{self, FileCache, Kind};
-use crate::packages::{MANIFEST, Manifest, is_semver};
+use crate::packages::{MANIFEST, Manifest};
 use crate::sources::{Folder, Package, PackageText};
 use crate::{Error, Result, quote, shown};
 use haus::ErrorCode;
-use haus::json::Json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,11 +57,6 @@ pub trait Locator {
 pub struct Location {
     /// The directory, with `package.haus` and `schema.haus`.
     pub dir: PathBuf,
-    /// The version the package manager gives the package (the `version` of
-    /// a `package.json` beside a package given explicitly, Cargo's package
-    /// version), if it gives one: the manifest's must be the same
-    /// (`package-version`).
-    pub version: Option<String>,
     /// Found by scanning a folder of packages: it doesn't replace a package
     /// the next locator of [`Locator::or`] finds.
     pub scanned: bool,
@@ -77,9 +70,9 @@ pub struct Location {
 }
 
 impl Location {
-    /// The package in `dir`, without a version from a package manager.
+    /// The package in `dir`.
     pub fn new(dir: impl Into<PathBuf>) -> Location {
-        Location { dir: dir.into(), version: None, scanned: false, same_as: None, value: None }
+        Location { dir: dir.into(), scanned: false, same_as: None, value: None }
     }
 }
 
@@ -114,9 +107,7 @@ impl<A: Locator, B: Locator> Locator for Or<A, B> {
             // A package found in a folder: the other locator's comes first, if it has the same files.
             Ok(scanned) if scanned.scanned => match self.1.locate_in(name, from, files) {
                 Ok(found) => Ok(Location { same_as: Some(scanned.dir), ..found }),
-                Err(e) if matches!(e.code(), Some(ErrorCode::ImportNotFound | ErrorCode::UndeclaredPackage)) => {
-                    Ok(scanned)
-                }
+                Err(e) if e.code() == Some(ErrorCode::ImportNotFound) => Ok(scanned),
                 Err(e) => Err(e),
             },
             found => found,
@@ -137,11 +128,6 @@ impl<L: Locator + ?Sized> Locator for &L {
 /// before other locators for its name ([`Locator::or`]); one found in a
 /// folder doesn't: if the next locator finds a package with its name and
 /// other files, the schema has two packages with one name.
-///
-/// A `package.json` beside a package given explicitly is read leniently,
-/// only for its `version`: one that can't be read (a symbolic link, not a
-/// regular file, too large, not JSON) is ignored (spec §13.3, "Package
-/// versions").
 ///
 /// ```no_run
 /// use haus_schema::{Explicit, Locator, Schema};
@@ -176,29 +162,24 @@ impl Explicit {
     }
 
     /// With the package in `dir`. Its manifest is read and checked now: a
-    /// directory without one is `import-not-found`, and one whose
-    /// `package.json` gives another version `package-version`, whether a
-    /// schema imports the package or not. Two packages with one
-    /// name are `duplicate-package`, unless they are copies (the same
-    /// `package.haus` and `schema.haus`).
+    /// directory without one is `import-not-found`, whether a schema imports
+    /// the package or not. Two packages with one name are
+    /// `duplicate-package`, unless they are copies (the same `package.haus`
+    /// and `schema.haus`).
     pub fn package(self, dir: impl AsRef<Path>) -> Result<Explicit> {
         let dir = dir.as_ref();
         let real = dir.canonicalize().map_err(|e| Error::at(&files::given(dir), ErrorCode::ImportNotFound, e))?;
-        let mut files = FileCache::new();
-        let manifest = Manifest::read(&real)?;
-        check_version(&manifest, &real, &mut files)?;
-        self.add(manifest, real, false, &mut files)
+        self.add(Manifest::read(&real)?, real, false, &mut FileCache::new())
     }
 
     /// With the packages in `folder`: its subdirectories (or links to
     /// directories) that have a `package.haus`, not deeper. A folder that
     /// can't be read is `import-not-found`, one with more than 4096 entries
-    /// `too-many-files`, and so is one whose packages' manifests and
-    /// `package.json` files are over what a build may read together. A subdirectory whose manifest is invalid, or whose
-    /// `package.json` gives another version, is left out; an import that
-    /// isn't found names it, by the last name of the folder's real path and
-    /// its own (`./schemas/` and a link to `schemas` are both `schemas`,
-    /// spec §13.3).
+    /// `too-many-files`, and so is one whose packages' manifests are over
+    /// what a build may read together. A subdirectory whose manifest is
+    /// invalid is left out; an import that isn't found names it, by the last
+    /// name of the folder's real path and its own (`./schemas/` and a link to
+    /// `schemas` are both `schemas`, spec §13.3).
     pub fn folder(mut self, folder: impl AsRef<Path>) -> Result<Explicit> {
         let given = folder.as_ref();
         let folder =
@@ -228,15 +209,7 @@ impl Explicit {
                 Ok((files::manifest(&place, opened)?.0, real))
             });
             match read {
-                Ok((manifest, real)) => match explicit_version(&real, &mut cache).map_err(named)? {
-                    // Skipped as one with an invalid manifest is (spec §13.3).
-                    Some(version) if version != manifest.version => {
-                        let (says, theirs) = (quote(&manifest.version), shown_version(&version));
-                        let reason = format!("its package.haus says version {says}, its package.json {theirs}");
-                        self.unreadable.push((place, Error::new(ErrorCode::PackageVersion, reason)));
-                    }
-                    _ => self = self.add(manifest, real, true, &mut cache)?,
-                },
+                Ok((manifest, real)) => self = self.add(manifest, real, true, &mut cache)?,
                 Err(e) if e.code() == Some(ErrorCode::TooManyFiles) => return Err(named(e)),
                 Err(e) => self.unreadable.push((place, e)),
             }
@@ -334,13 +307,12 @@ impl Explicit {
 }
 
 impl Locator for Explicit {
-    fn locate_in(&self, name: &str, _from: Option<&Path>, files: &mut FileCache) -> Result<Location> {
+    fn locate_in(&self, name: &str, _from: Option<&Path>, _files: &mut FileCache) -> Result<Location> {
         if let Some(value) = self.values.iter().find(|v| v.name() == name) {
             return Ok(Location { value: Some(value.text.clone()), ..Location::new(value.place()) });
         }
         if let Some(given) = self.packages.iter().find(|g| g.manifest.name == name) {
-            let version = explicit_version(&given.dir, files)?;
-            return Ok(Location { version, scanned: given.scanned, ..Location::new(&given.dir) });
+            return Ok(Location { scanned: given.scanned, ..Location::new(&given.dir) });
         }
         let mut reason = format!("package {} is not among the packages given", quote(name));
         if !self.unreadable.is_empty() {
@@ -378,50 +350,4 @@ pub(crate) fn duplicate((a, a_dir): (&Manifest, &str), (b, b_dir): (&Manifest, &
     };
     let reason = format!("two packages are called {name}: {va} in {a_dir} and {vb} in {b_dir}{copies}");
     Error::new(ErrorCode::DuplicatePackage, reason)
-}
-
-/// The version of the `package.json` beside a package given explicitly
-/// (in the directory `dir`). It only gives a version: one that can't be
-/// read (a symbolic link or not a regular file, too large, not JSON) is
-/// ignored (spec §13.3, "Package versions"), but for `too-many-files`.
-pub(crate) fn explicit_version(dir: &Path, files: &mut FileCache) -> Result<Option<String>> {
-    let json = match files.package_json(&dir.join("package.json")) {
-        Err(e) if e.code() == Some(ErrorCode::TooManyFiles) => return Err(e),
-        json => json.ok().flatten(),
-    };
-    Ok(match json.as_deref().and_then(|json| member(json, "version")) {
-        Some(Json::String(v)) => Some(v.clone()),
-        _ => None,
-    })
-}
-
-/// `package-version` if the `package.json` beside the manifest of the package
-/// in `dir` gives another version ([`explicit_version`]).
-pub(crate) fn check_version(manifest: &Manifest, dir: &Path, files: &mut FileCache) -> Result<()> {
-    match explicit_version(dir, files)? {
-        Some(version) if version != manifest.version => {
-            let (name, says) = (quote(&manifest.name), quote(&manifest.version));
-            let (theirs, dir) = (shown_version(&version), files::shown_given(dir));
-            let reason = format!("the package.haus of {name} says version {says}, its package.json {theirs} ({dir})");
-            Err(Error::new(ErrorCode::PackageVersion, reason))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// A version of a `package.json`, for a message: text that is no semantic
-/// version is not repeated (spec §9.2).
-pub fn shown_version(version: &str) -> String {
-    match is_semver(version) {
-        true => quote(version),
-        false => "one that isn't a semantic version".to_owned(),
-    }
-}
-
-/// The member `key` of a JSON object: the last one, as `JSON.parse` keeps.
-fn member<'a>(json: &'a Json, key: &str) -> Option<&'a Json> {
-    match json {
-        Json::Object(members) => members.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v),
-        _ => None,
-    }
 }

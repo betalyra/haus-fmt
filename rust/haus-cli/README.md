@@ -87,9 +87,8 @@ where it points), and nothing behind it is read. The official packages
 (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in (packages.md §2,
 "Tools"); other schema packages are given explicitly. An import of the
 former package `@haus-fmt/uuid` that nothing gives is `import-not-found`
-with a hint to import `std/uuid` (spec §13.2). This tool searches for none: not in `node_modules`, `NODE_PATH`,
-npm's global folder or any other ecosystem's. Packages given count as
-declared:
+with a hint to import `std/uuid` (spec §13.2). This tool searches for none,
+such as in `node_modules`:
 
 ```sh
 haus check --package vendor/acme-ids order.haus            # a package's directory
@@ -108,18 +107,16 @@ out; an import that isn't found names it.
 
 The checks of §13.3 apply wherever a package is found: its manifest is valid
 (`package-manifest`) and has the imported name (`import-not-found`) and
-major version (`import-version`); the `version` of a `package.json` next to
-it, if one can be read, is the manifest's (`package-version`); one schema
-reaches one package of each name (`duplicate-package`, unless the copies are
-byte for byte the same and their imports reach the same packages); a
-package's `package.haus` and `schema.haus` are regular files, not links
-(`package-path`), spelled exactly so; a relative import spells each name as
+major version (`import-version`); one schema reaches one package of each name
+(`duplicate-package`, unless the copies are byte for byte the same and their
+imports reach the same packages); a package's `package.haus` and
+`schema.haus` are regular files, not links (`package-path`), spelled exactly so; a relative import spells each name as
 its directory lists it (a directory that can't be listed lists nothing) and
 reaches a regular `.schema.haus` file (`import-not-found`), opened without
 following a link and without blocking. `haus package check` reads the
 wrappers (`package.json`, `Cargo.toml`, `pyproject.toml`) by the same rules:
-one that is a link is `package-path`. A schema file and a `package.json`
-are at most 1 MiB (`file-too-large`), and a schema reaches at most 256 schema
+one that is a link is `package-path`. A schema file and a wrapper are at most
+1 MiB (`file-too-large`), and a schema reaches at most 256 schema
 files, its files have at most 16 MiB together, and the directories it looks
 names up in at most 1,048,576 entries (`too-many-files`).
 

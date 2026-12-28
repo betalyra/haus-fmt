@@ -147,7 +147,7 @@ struct Checker {
     first: bool,
     /// The schema given with --schema.
     forced: Option<(PathBuf, String)>,
-    /// Packages given with --package and --packages (never node_modules, spec §13.3).
+    /// Packages given with --package and --packages (nothing is searched, packages.md §2).
     packages: Explicit,
     /// Schemas loaded so far, by canonical path.
     schemas: HashMap<PathBuf, Loaded>,

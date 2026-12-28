@@ -206,18 +206,6 @@ fn roc_finds_packages_in_folders() {
     assert!(modules[0].1.contains("import ids.AcmeIds\n"), "{}", modules[0].1);
 }
 
-#[test]
-fn the_version_of_a_package_json_is_the_manifests() {
-    let dir = tempfile::tempdir().unwrap();
-    package(&dir.path().join("x"), "@acme/x", "1.0.0", "type X = Int");
-    write(&dir.path().join("x/package.json"), r#"{ "name": "@acme/x", "version": "1.2.0" }"#);
-    let a = dir.path().join("a.schema.haus");
-    write(&a, "import @acme/x (X)\ntype A = X");
-    let e = RocConfig::new().package(dir.path().join("x"), "x").modules(&a, "A").unwrap_err();
-    assert_eq!(e.code().unwrap(), ErrorCode::PackageVersion, "{e}");
-    assert!(e.to_string().contains("1.0.0") && e.to_string().contains("1.2.0"), "{e}");
-}
-
 /// `@acme/orders` imports `@acme/ledger`, which imports `@acme/money`:
 /// Money in ledger's types directly, in a field and in a variant's payloads,
 /// and in orders' types two levels deep, in arrays. The app imports Order
@@ -333,8 +321,10 @@ fn a_crate_names_its_dependencies_dependencies_through_them() {
     }
     // Only packages' files import it: the crate's own files import its dependencies.
     let e = haus_build::generate("import @acme/ledger@1 (Note)\ntype B = Note", "app", &[], &cargo).unwrap_err();
-    assert_eq!(e.code().unwrap(), ErrorCode::UndeclaredPackage, "{e}");
-    assert!(e.to_string().contains("@acme/ledger is a dependency of haus_orders, not of this crate"), "{e}");
+    assert_eq!(e.code().unwrap(), ErrorCode::ImportNotFound, "{e}");
+    for part in ["@acme/ledger is a dependency of haus_orders, not of this crate", "its library is haus_ledger"] {
+        assert!(e.to_string().contains(part), "{part}: {e}");
+    }
 }
 
 #[test]

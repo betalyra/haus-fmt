@@ -110,7 +110,7 @@ pub struct CheckArgs {
 /// Where the schema packages that schemas import are (packages.md §2): the
 /// official ones are built in; others are given
 /// explicitly, each by its directory or in a folder of packages. This tool
-/// searches for none (no `node_modules`, no other ecosystem's folders).
+/// searches for none, such as in `node_modules`.
 #[derive(Debug, Args)]
 #[command(next_help_heading = "Packages")]
 pub struct PackageArgs {

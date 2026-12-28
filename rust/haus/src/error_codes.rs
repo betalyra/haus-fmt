@@ -138,7 +138,7 @@ pub enum ErrorCode {
     RuleTooLarge,
     /// `rule-example`: An example of a rule that doesn't hold, found by a tool that runs examples (`haus package check`, `haus check`, editors, the conformance suite; rules.md §10): an `ok` value that doesn't decode as the type, or a `bad` value that doesn't fail with `rule-rejected` at `$` for the type's own rule. A binding's runtime compile doesn't run examples. Reported at (informative): The example.
     RuleExample,
-    /// `unknown-module`: An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that breaks npm's rules (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf). Reported at (informative): The import, at its `import`.
+    /// `unknown-module`: An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that isn't valid (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf). Reported at (informative): The import, at its `import`.
     UnknownModule,
     /// `unknown-import`: An import names a type the module doesn't have, or no type at all. Reported at (informative): The type's name in the import.
     UnknownImport,
@@ -156,24 +156,10 @@ pub enum ErrorCode {
     ImportCycle,
     /// `duplicate-package`: A compile is given two different packages with the same name: two versions of one package (also two major versions), two copies of one version whose files differ, or two packages that call themselves the same. Byte-identical copies are one package, and a package given by its directory is used instead of one found in a folder. Also a copy of an official package (`@haus-fmt/…`) that isn't byte for byte the one built into the binding: an official package can't be replaced. Checked when the compile starts, on every package given (as a value, by its directory or in a folder), whether a schema imports the name or not (packages.md §3). Reported at (informative): No place: the message names the package and where each copy was given.
     DuplicatePackage,
-    /// `undeclared-package`: A schema package imports a package its wrapper doesn't declare: the `schema.haus` imports a package that the `package.json`, `Cargo.toml` or `pyproject.toml` it is published with doesn't list as a dependency, so a project installing it wouldn't get that package. Reported by package checks such as `haus package check`. A build never reports it: every package a schema imports is one given to the build (packages.md), and an import of a package that wasn't given is `import-not-found`. Reported at (informative): No place in text: the message names the package and the wrapper.
-    UndeclaredPackage,
-    /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`, or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
+    /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
     PackageManifest,
-    /// `package-version`: A package's `package.haus` has another version than the package manager gives the package (the `version` of its `package.json`, its Cargo version). A check implementations SHOULD make (packages.md §4), also for a package given explicitly by its directory that has a `package.json` next to its manifest. A subdirectory of a folder of packages with such a version is skipped instead, like one with a broken manifest, and named when an import isn't found; a `package.json` beside a package given by its directory that can't be read is ignored, by every implementation. Reported at (informative): The import that reaches the package; the message names both versions.
-    PackageVersion,
-    /// `package-path`: A schema package refers to a file it may not: its `schema.haus` imports a file (`import ./x`) instead of a package; its `package.haus` or `schema.haus` is a symbolic link or not a regular file; or a file outside any package imports a file in a package's directory (`import ./node_modules/x/y`). The file is not read. Reported at (informative): The import that reaches the file; the message names the file.
+    /// `package-path`: A schema package refers to a file it may not: its `schema.haus` imports a file (`import ./x`) instead of a package; its `package.haus` or `schema.haus` is a symbolic link or not a regular file; or a file outside any package imports a file in a package's directory (`import ./vendor/orders/schema`). The file is not read. Reported at (informative): The import that reaches the file; the message names the file.
     PackagePath,
-    /// `package-name`: A package manager's name for a schema package differs from its manifest's: the `name` of the `package.json` it is published with isn't the `name` of its `package.haus`. Imports name a package by its manifest's name, so a package published under another name would be given to builds under a name its imports don't use (§13.3). Reported by package checks such as `haus package check`. Reported at (informative): No place in text: the message names the package and its files.
-    PackageName,
-    /// `package-crate`: A schema package's crate can't be named by the code generated for crates that use its types: its `links` is missing or isn't its library's name (`\[lib\] name`), or a crate depends on a schema package's crate under another name (`package = …`). Generated code names a schema package's crate by its `links`, which is its library's name. Reported by package checks such as `haus package check`. Reported at (informative): No place in text: the message names the crate.
-    PackageCrate,
-    /// `package-install-script`: A schema package runs code when it is installed: an npm `preinstall`, `install` or `postinstall` script, or a `binding.gyp`, for which npm runs node-gyp. A schema package is data and MUST NOT need code to install (§13.3). Reported at (informative): No place in text: the message names the package and the script.
-    PackageInstallScript,
-    /// `package-files`: A package manager's configuration doesn't ship a file of the schema package: `package.haus` or `schema.haus`. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything. Reported at (informative): No place in text: the message names the package and the file.
-    PackageFiles,
-    /// `package-wrapper`: A package manager's file of a schema package can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `\[package\]`. Reported by package checks such as `haus package check`. Reported at (informative): No place in text: the message names the file.
-    PackageWrapper,
     /// `codec-unreachable`: A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4). Reported at (informative): The place of the codec's type in the schema, or in the value (§15).
     CodecUnreachable,
     /// `file-too-large`: A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read. Reported at (informative): The import that reaches the file; none for a text given in code.
@@ -206,7 +192,7 @@ pub enum ErrorCode {
     CannotEncode,
     /// `cyclic-value`: Encoding: a value contains itself, so it has no finite text. Reported at: The place of the value that contains itself, or `$`.
     CyclicValue,
-    /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose length differs from the one recorded when it was built (§7.2). A value used as it was built never has this error. A binding whose values are plain data, which records no length (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `text-too-long` there (§11, "Plain-data values"). Reported at: `$`: the value given to the writer, the canonical form or the hash; `$\[i\]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$\[0\]`). From `equals` or `compare`: `$`, and the message says which operand.
+    /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose length differs from the one recorded when it was built (§7.2). A value used as it was built never has this error. A binding whose values are plain data, which records no length (such as in Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `text-too-long` there (§11, "Plain-data values"). Reported at: `$`: the value given to the writer, the canonical form or the hash; `$\[i\]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$\[0\]`). From `equals` or `compare`: `$`, and the message says which operand.
     ValueChanged,
     /// `step-budget`: Decoding or encoding took more steps than any schema that loads can need for the input, 101 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself. Or loading a schema took more steps than its text and its load cost allow (§14): a mistake in the binding. Reported at: `$`: the whole decode or encode; for a schema, where loading stopped.
     StepBudget,
@@ -280,7 +266,7 @@ impl ErrorCategory {
 
 impl ErrorCode {
     /// Every code, in the catalogue's order.
-    pub const ALL: [ErrorCode; 120] = [
+    pub const ALL: [ErrorCode; 113] = [
         ErrorCode::InvalidUtf8,
         ErrorCode::VersionDirective,
         ErrorCode::ExpectedValue,
@@ -356,15 +342,8 @@ impl ErrorCode {
         ErrorCode::ImportVersion,
         ErrorCode::ImportCycle,
         ErrorCode::DuplicatePackage,
-        ErrorCode::UndeclaredPackage,
         ErrorCode::PackageManifest,
-        ErrorCode::PackageVersion,
         ErrorCode::PackagePath,
-        ErrorCode::PackageName,
-        ErrorCode::PackageCrate,
-        ErrorCode::PackageInstallScript,
-        ErrorCode::PackageFiles,
-        ErrorCode::PackageWrapper,
         ErrorCode::CodecUnreachable,
         ErrorCode::FileTooLarge,
         ErrorCode::TooManyFiles,
@@ -481,15 +460,8 @@ impl ErrorCode {
             ErrorCode::ImportVersion => "import-version",
             ErrorCode::ImportCycle => "import-cycle",
             ErrorCode::DuplicatePackage => "duplicate-package",
-            ErrorCode::UndeclaredPackage => "undeclared-package",
             ErrorCode::PackageManifest => "package-manifest",
-            ErrorCode::PackageVersion => "package-version",
             ErrorCode::PackagePath => "package-path",
-            ErrorCode::PackageName => "package-name",
-            ErrorCode::PackageCrate => "package-crate",
-            ErrorCode::PackageInstallScript => "package-install-script",
-            ErrorCode::PackageFiles => "package-files",
-            ErrorCode::PackageWrapper => "package-wrapper",
             ErrorCode::CodecUnreachable => "codec-unreachable",
             ErrorCode::FileTooLarge => "file-too-large",
             ErrorCode::TooManyFiles => "too-many-files",
@@ -607,15 +579,8 @@ impl ErrorCode {
             ErrorCode::ImportVersion => ErrorCategory::Imports,
             ErrorCode::ImportCycle => ErrorCategory::Imports,
             ErrorCode::DuplicatePackage => ErrorCategory::Imports,
-            ErrorCode::UndeclaredPackage => ErrorCategory::Imports,
             ErrorCode::PackageManifest => ErrorCategory::Imports,
-            ErrorCode::PackageVersion => ErrorCategory::Imports,
             ErrorCode::PackagePath => ErrorCategory::Imports,
-            ErrorCode::PackageName => ErrorCategory::Imports,
-            ErrorCode::PackageCrate => ErrorCategory::Imports,
-            ErrorCode::PackageInstallScript => ErrorCategory::Imports,
-            ErrorCode::PackageFiles => ErrorCategory::Imports,
-            ErrorCode::PackageWrapper => ErrorCategory::Imports,
             ErrorCode::CodecUnreachable => ErrorCategory::Imports,
             ErrorCode::FileTooLarge => ErrorCategory::Imports,
             ErrorCode::TooManyFiles => ErrorCategory::Imports,
@@ -732,16 +697,9 @@ impl ErrorCode {
             ErrorCode::ImportOutsideRoot => "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package.",
             ErrorCode::ImportVersion => "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range.",
             ErrorCode::ImportCycle => "Move the shared types to a file both import.",
-            ErrorCode::DuplicatePackage => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`.",
-            ErrorCode::UndeclaredPackage => "Declare the package as a dependency in the wrapper.",
+            ErrorCode::DuplicatePackage => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in.",
             ErrorCode::PackageManifest => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version.",
-            ErrorCode::PackageVersion => "Release both with the same version: change them together.",
             ErrorCode::PackagePath => "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too.",
-            ErrorCode::PackageName => "Publish the package under its manifest's name: make the `name` of `package.json` the same.",
-            ErrorCode::PackageCrate => "Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names.",
-            ErrorCode::PackageInstallScript => "Remove the script: a schema package is its manifest and its schema (its rules are in the schema), and needs nothing run.",
-            ErrorCode::PackageFiles => "List `package.haus` and `schema.haus` in what the package manager ships.",
-            ErrorCode::PackageWrapper => "Fix the file so that its package manager can read it.",
             ErrorCode::CodecUnreachable => "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs.",
             ErrorCode::FileTooLarge => "Split the schema into several files, or raise the limit if you trust the file.",
             ErrorCode::TooManyFiles => "Import fewer or smaller files, or raise the limit if you trust them.",

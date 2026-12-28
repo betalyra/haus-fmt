@@ -914,7 +914,7 @@ fn check(file: &File) -> Result<(Vec<Fail>, usize), Fail> {
         file.imports.iter().find(|imp| imp.module.starts_with('@') && !is_package_name(package(&imp.module)))
     {
         let reason = format!(
-            "unknown module {}: a package is @org/name, in lowercase letters, digits, -, . and _ (not node_modules)",
+            "unknown module {}: a package is @org/name, in lowercase letters, digits, -, . and _",
             quote_module(&imp.module)
         );
         return Err((imp.pos, Code::UnknownModule, reason));

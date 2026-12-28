@@ -1,7 +1,7 @@
 //! The build-script side of schema packages, with the variables Cargo sets
 //! (spec §13.3): a package crate's checks in `haus_build::package()` (its
 //! version is its manifest's, its `links` is its library name), and a
-//! dependent crate's (the version a package crate gives, the `@major`); the
+//! dependent crate's (the `@major`); the
 //! packages a package crate passes on (`haus_graph`), for the codec closure
 //! (spec §13.4).
 //!
@@ -46,8 +46,8 @@ fn package_crates_and_their_dependents() {
     set("CARGO_PKG_VERSION", "1.0.1");
     set("CARGO_MANIFEST_LINKS", "haus_ids");
     let e = haus_build::package().unwrap_err();
-    assert_eq!(e.code().unwrap(), ErrorCode::PackageVersion, "{e}");
-    assert!(e.to_string().contains("says version 1.0.0, its Cargo.toml 1.0.1"), "{e}");
+    assert_eq!(e.code(), None, "{e}");
+    assert!(e.to_string().contains("says version 1.0.0, its Cargo.toml 1.0.1: release both"), "{e}");
     // No directory above the crate's is shown (spec §13.3, packages.root.relative-messages).
     let tmp = dir.path().to_string_lossy().into_owned();
     assert!(!e.to_string().contains(&tmp), "{e}");
@@ -55,10 +55,13 @@ fn package_crates_and_their_dependents() {
     set("CARGO_PKG_VERSION", "1.0.0");
     set("CARGO_MANIFEST_LINKS", "acme_ids");
     let e = haus_build::package().unwrap_err();
-    assert!(e.to_string().contains("acme-ids has links = \"acme_ids\", but its library is haus_ids"), "{e}");
+    assert!(
+        e.to_string().contains("Cargo.toml of acme-ids has links = \"acme_ids\", but its library is haus_ids"),
+        "{e}"
+    );
     unset("CARGO_MANIFEST_LINKS");
     let e = haus_build::package().unwrap_err();
-    assert!(e.to_string().contains("acme-ids has no links: add links = \"haus_ids\""), "{e}");
+    assert!(e.to_string().contains("Cargo.toml of acme-ids has no links: add links = \"haus_ids\""), "{e}");
 
     set("CARGO_MANIFEST_LINKS", "haus_ids");
     haus_build::package().unwrap();
@@ -71,11 +74,6 @@ fn package_crates_and_their_dependents() {
     set("CARGO_PKG_NAME", "app");
     set("DEP_HAUS_IDS_HAUS_PACKAGE", &ids);
     set("DEP_HAUS_IDS_HAUS_CRATE", "haus_ids");
-    set("DEP_HAUS_IDS_HAUS_VERSION", "1.1.0");
-    let e = haus_build::Config::new().compile("src/app.schema.haus").unwrap_err();
-    assert_eq!(e.code().unwrap(), ErrorCode::PackageVersion, "{e}");
-
-    set("DEP_HAUS_IDS_HAUS_VERSION", "1.0.0");
     haus_build::Config::new().compile("src/app.schema.haus").unwrap();
     let code = fs::read_to_string(out.join("app.rs")).unwrap();
     assert!(code.contains("pub id: ::haus_ids::Id"), "{code}");
@@ -107,20 +105,15 @@ fn package_crates_and_their_dependents() {
     assert!(code.contains("pub mod __haus_deps {\n    pub use ::haus_ids;\n}"), "{code}");
     let graph = fs::read_to_string(orders_out.join("haus_graph.haus")).unwrap();
     let ids_dir = ids.canonicalize().unwrap();
-    // @acme/ids has no rules: no `rules` field.
-    let entry = format!(
-        "[{{ dir: {:?}, krate: \"haus_ids\", name: \"@acme/ids\", version: \"1.0.0\" }}]",
-        ids_dir.display().to_string()
-    );
+    let entry = format!("[{{ dir: {:?}, krate: \"haus_ids\", name: \"@acme/ids\" }}]", ids_dir.display().to_string());
     assert_eq!(graph, entry);
 
     // A crate that depends on orders only: ids is visible to orders' schema,
     // its crate named through orders, and a codec applies inside Order.
     unset("CARGO_MANIFEST_LINKS");
-    ["PACKAGE", "CRATE", "VERSION"].iter().for_each(|k| unset(&format!("DEP_HAUS_IDS_HAUS_{k}")));
+    ["PACKAGE", "CRATE"].iter().for_each(|k| unset(&format!("DEP_HAUS_IDS_HAUS_{k}")));
     set("DEP_HAUS_ORDERS_HAUS_PACKAGE", &orders);
     set("DEP_HAUS_ORDERS_HAUS_CRATE", "haus_orders");
-    set("DEP_HAUS_ORDERS_HAUS_VERSION", "2.0.0");
     set("DEP_HAUS_ORDERS_HAUS_GRAPH", orders_out.join("haus_graph.haus"));
     set("OUT_DIR", &out);
     set("CARGO_MANIFEST_DIR", &app);
@@ -138,6 +131,7 @@ fn package_crates_and_their_dependents() {
     // Its own files import only its dependencies.
     write(&app.join("src/app.schema.haus"), "import @acme/ids@1 (Id)\ntype A = { id: Id }");
     let e = haus_build::Config::new().compile("src/app.schema.haus").unwrap_err();
-    assert_eq!(e.code().unwrap(), ErrorCode::UndeclaredPackage, "{e}");
+    assert_eq!(e.code().unwrap(), ErrorCode::ImportNotFound, "{e}");
     assert!(e.to_string().contains("@acme/ids is a dependency of haus_orders, not of this crate"), "{e}");
+    assert!(e.to_string().contains("(its library is haus_ids) to [dependencies] in Cargo.toml"), "{e}");
 }

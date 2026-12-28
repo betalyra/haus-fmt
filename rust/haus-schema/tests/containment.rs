@@ -197,14 +197,10 @@ fn a_file_path_has_no_tilde() {
 }
 
 #[test]
-fn schema_files_and_package_json_have_a_size_limit() {
+fn schema_files_have_a_size_limit() {
     let big = format!("type Money = Int\n//{}", "x".repeat(1024 * 1024));
     let app = App::importing(&[("package.haus", MANIFEST), ("schema.haus", &big)]);
     assert!(app.rejected(ErrorCode::FileTooLarge).contains("more than 1 MiB"));
-    let json = format!(r#"{{ "name": "@acme/evil", "version": "1.2.0", "x": "{}" }}"#, "x".repeat(1024 * 1024));
-    // A package.json beside a package given explicitly that is too large is ignored (spec §13.3).
-    let app = App::importing(&[("package.haus", MANIFEST), ("schema.haus", MONEY), ("package.json", &json)]);
-    app.load().unwrap();
     let app = App::new(&[("app/big.schema.haus", &big)], "import ./big (Money)\ntype Root = Money");
     app.rejected(ErrorCode::FileTooLarge);
     // The root too.
@@ -212,23 +208,8 @@ fn schema_files_and_package_json_have_a_size_limit() {
     app.rejected(ErrorCode::FileTooLarge);
 }
 
-#[test]
-fn a_package_json_beside_a_package_given_is_read_leniently() {
-    let app = App::importing(&[("package.haus", MANIFEST), ("schema.haus", MONEY), ("package.json", "{ not json")]);
-    app.load().unwrap();
-    // A link is ignored too, and never followed.
-    let app = App::importing(&[("package.haus", MANIFEST), ("schema.haus", MONEY)]);
-    symlink(app.path("secret/creds.txt"), app.path(PKG).join("package.json")).unwrap();
-    app.load().unwrap();
-    // One that is read gives the version, which the manifest's must be.
-    let json = r#"{ "name": "@acme/evil", "version": "1.3.0" }"#;
-    let app = App::importing(&[("package.haus", MANIFEST), ("schema.haus", MONEY), ("package.json", json)]);
-    app.rejected(ErrorCode::PackageVersion);
-}
-
-/// This binding never looks in `node_modules` (spec §13.3, "Installed
-/// packages"), nor at a project's `package.json`: a package there is not
-/// found, whatever declares it.
+/// Nothing is searched for packages (packages.md §2): one in `node_modules`
+/// is not found, whatever declares it.
 #[test]
 fn node_modules_is_never_read() {
     let files = [
@@ -374,9 +355,6 @@ fn messages_about_packages_given_show_no_absolute_path() {
             ("p/no-schema/package.haus", &good),
             ("p/large/package.haus", &good),
             ("p/large/schema.haus", &large),
-            ("p/version/package.haus", &good),
-            ("p/version/package.json", "{\"version\": \"9.0.0\"}"),
-            ("p/version/schema.haus", MONEY),
             ("p/good/package.haus", &good),
             ("p/good/schema.haus", MONEY),
             ("p/other/package.haus", &other),
@@ -394,7 +372,7 @@ fn messages_about_packages_given_show_no_absolute_path() {
         assert!(message.contains(name), "{name} in {message}");
     };
     let read = |name: &str| haus_schema::Package::read(app.path("p").join(name));
-    for name in ["missing", "no-manifest", "bad-manifest", "link", "no-schema", "large", "version"] {
+    for name in ["missing", "no-manifest", "bad-manifest", "link", "no-schema", "large"] {
         shown(name, read(name).err());
     }
     for name in ["missing", "no-manifest", "bad-manifest", "link"] {

@@ -266,7 +266,7 @@ directory there that can't be listed is `import-not-found`). Messages show
 paths relative to the root. Every schema
 file is read as a regular file, opened by its real path without following
 a link and without blocking. Packages are given explicitly or come from
-Cargo: this binding searches for none (no `node_modules`).
+Cargo: none is searched for, such as in `node_modules`.
 
 Schema packages are ordinary dependencies: a crate with `package.haus` and
 `schema.haus`, `links = "<its library name>"`, `haus_build::package()` in its
@@ -278,18 +278,26 @@ clean); haus-fmt-build tells Cargo to rerun when a package's files change,
 from `Packages::files()`.
 
 - Generated code names a package's crate by its `links`, so `links` must be
-  the library name; `haus_build::package()` checks that, and that the crate's
-  version is the one in `package.haus` (`package-version`).
+  the library name, and the crate's version must be the one in `package.haus`:
+  `haus_build::package()` stops the package crate's own build otherwise, with
+  a message that says what to change. `haus package check` finds the same
+  mistakes without a build.
 - **Don't rename schema package dependencies** (`money = { package =
   "haus-fmt-money", … }`): generated code refers to `::haus_money`, which a
   renamed dependency isn't, and rustc reports `E0433` inside the generated file.
 - Imports are checked as everywhere (spec §13.3): `@org/name@2` with version
   1.4.0 installed is `import-version`, two packages with one name are
-  `duplicate-package`. A crate's own files import only its direct
-  dependencies (`undeclared-package` otherwise); the packages those import
-  are found through them: `haus_build::package()` passes on the packages its
-  schema reaches (`cargo::metadata=haus_graph=…`) and re-exports its
-  dependencies' crates (`__haus_deps`, hidden), so generated code can name
+  `duplicate-package`. Cargo resolves the crates and checks their version
+  ranges, and nothing is searched.
+- A crate's own files import only the packages of its direct dependencies. A
+  package that only a dependency depends on is `import-not-found`: add the
+  crate that provides it to `[dependencies]`, as the message says. The
+  official packages are the crates `haus-fmt-money`, `haus-fmt-geo` and
+  `haus-fmt-net`.
+- The packages a dependency's schema imports are found through it:
+  `haus_build::package()` passes on the packages its schema reaches
+  (`cargo::metadata=haus_graph=…`) and re-exports its dependencies' crates
+  (`__haus_deps`, hidden), so generated code can name
   `::haus_orders::__haus_deps::haus_ledger::Note` without the crate
   depending on `haus_ledger`.
 - A codec applies wherever its type occurs (spec §13.4), inside packages'
