@@ -1172,7 +1172,7 @@ jobs:
           - { mode: own-tests, run: "typescript/packages/haus/node_modules/.bin/tsc -p fuzz && node --test fuzz/src/ && pnpm --dir typescript --filter haus-fuzz-next --fail-if-no-match typecheck && pnpm --dir typescript --filter haus-fuzz-next lint && pnpm --dir typescript --filter haus-fuzz-next test", pr: 0, nightly: 0 }
           # Does the fuzzer work? Every mode with a runner broken on purpose, in some twenty ways: each must be caught
           # (fuzz/src/broken-table.ts). No count: the same faults every run.
-          - { mode: broken-1, run: "node fuzz/src/broken-table.ts --modes json,time,next-time", pr: 0, nightly: 0 }
+          - { mode: broken-1, run: "node fuzz/src/broken-table.ts --modes json,time,next-time,next-format", pr: 0, nightly: 0 }
           - { mode: broken-2, run: "node fuzz/src/broken-table.ts --modes format,strings,next-parser", pr: 0, nightly: 0 }
           - { mode: broken-3, run: "node fuzz/src/broken-table.ts --modes parser,canonical,schema,next-streams", pr: 0, nightly: 0 }
           - { mode: broken-4, run: "node fuzz/src/broken-table.ts --modes rule-list,rule-diff,rules,limits,imports,build", pr: 0, nightly: 0 }
@@ -1186,6 +1186,7 @@ jobs:
           - { mode: next-parser, run: "node fuzz/next/src/main.ts parser", pr: 100000, nightly: 1000000, only-reports: true }
           - { mode: next-streams, run: "node fuzz/next/src/main.ts streams", pr: 100000, nightly: 1000000, only-reports: true }
           - { mode: next-canonical, run: "node fuzz/next/src/main.ts canonical", pr: 100000, nightly: 1000000, only-reports: true }
+          - { mode: next-format, run: "node fuzz/next/src/main.ts format", pr: 5000, nightly: 50000, only-reports: true }
           # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
           # (TypeScript's always), compared with Lean's model line by line; the count is per schema.
           - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 30000, nightly: 700000 }

@@ -44,6 +44,8 @@ const MODES: Readonly<Record<string, Mode>> = {
   "next-parser": next("parser", "--no-list"),
   "next-streams": next("streams", "--no-list"),
   "next-canonical": next("canonical"),
+  "next-format": { ...next("format"), count: 100 },
+  "next-format-lean": { ...brokenLean(next("format")), count: 100 },
   "next-parser-lean": brokenLean(next("parser", "--no-list")),
   "next-streams-lean": brokenLean(next("streams", "--no-list")),
   "next-canonical-lean": brokenLean(next("canonical")),

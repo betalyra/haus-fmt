@@ -199,7 +199,8 @@
                 "preferEffectArray": "off",
                 "preferEffectString": "off",
                 "preferEffectRecord": "off",
-              "strictBooleanExpressions": "off"
+              "strictBooleanExpressions": "off",
+              "globalJson": "off"
               }
             }
           }

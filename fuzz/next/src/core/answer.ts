@@ -45,6 +45,8 @@ export type Answer =
     NoAnswer: { readonly failure: Failure }
     /** The runner was stopped before it got this case. */
     NotAsked: {}
+    /** The binding has nothing for such a case: its table of runners says so, never the runner itself. */
+    SitsOut: {}
   }>
 export const Answer = Data.taggedEnum<Answer>()
 
@@ -56,6 +58,7 @@ export const said: (a: Answer) => Option.Option<Said> = Answer.$match({
   Contradiction: () => Option.none(),
   NoAnswer: () => Option.none(),
   NotAsked: () => Option.none(),
+  SitsOut: () => Option.none(),
 })
 
 const withStderr = (what: string, stderr: string): string => (String.isEmpty(stderr) ? what : `${what}: ${stderr}`)
@@ -80,4 +83,5 @@ export const answerText: (a: Answer) => string = Answer.$match({
   Contradiction: (a) => `contradicts itself: ${Array.join(a.texts, " / ")}`,
   NoAnswer: (a) => failureText(a.failure),
   NotAsked: () => "not asked: the runner was stopped",
+  SitsOut: () => "sits out",
 })

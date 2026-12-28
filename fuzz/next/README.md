@@ -10,6 +10,7 @@ repository and never shipped.
 | `parser` | the values of a text, or its error's code and place | `../src/main.ts` |
 | `streams` | the same for the stream readers, which get the text in pieces | `../src/main.ts` |
 | `canonical` | the canonical form of each value (spec §12) | `../src/main.ts --canonical` |
+| `format` | the formatters and value writers in every layout (spec §11) | `../src/main.ts --format` |
 
 `parser` and `streams` begin with the complete list of short texts (`--no-list` leaves it out).
 
@@ -28,7 +29,7 @@ Run its scripts through the workspace as above: `pnpm install` inside `fuzz/next
 | Step | Type | Where |
 |---|---|---|
 | Cases | the mode's own | [`src/modes`](src/modes) |
-| Answers | `Answer`: accepted (with the parts of a result), rejected (with code and place), bad output, contradiction, no answer (and why), not asked | [`src/core/answer.ts`](src/core/answer.ts), [`lines.ts`](src/core/lines.ts); asked for in [`src/run/runner.ts`](src/run/runner.ts) |
+| Answers | `Answer`: accepted (with the parts of a result), rejected (with code and place), bad output, contradiction, no answer (and why), not asked, sits out | [`src/core/answer.ts`](src/core/answer.ts), [`lines.ts`](src/core/lines.ts); asked for in [`src/run/runner.ts`](src/run/runner.ts) |
 | Verdicts | `Verdict`: agreed (on what, and who), wrong (who, and how), not compared | [`src/core/judge.ts`](src/core/judge.ts) |
 | Report | `Report`, and the `Complaint`s that keep it from being green | [`src/core/report.ts`](src/core/report.ts) |
 
@@ -36,7 +37,7 @@ Run its scripts through the workspace as above: `pnpm install` inside `fuzz/next
 
 What it holds to:
 
-- **Green means compared.** Every runner was compared with Lean on every case, and nothing was found. So answers lost in
+- **Green means compared.** Every runner was compared with Lean on every case it has something for, and nothing was found. So answers lost in
   a way that nobody thought of make it red too.
 - **A crash never agrees with anything**, and a line that isn't in the protocol is bad output, not a rejection.
 - **A failed run is always reported.** The batch is halved to find the case behind it. When all parts pass, the batch
@@ -58,6 +59,13 @@ For a stream Lean is asked twice: for the whole text, and as a stream reader. It
 may differ only when a byte isn't UTF-8: a stream reader comes to the errors of earlier items first (spec §6, "In
 order"). There its answer as a stream reader is the right one, where the old fuzzer only asks that the text is rejected.
 
+For the layouts Lean is held to the spec as well: a mode's `laws` name the rules that Lean's own answer breaks, such as a
+lost comment ([`src/modes/format-laws.ts`](src/modes/format-laws.ts)). They read the text with the TypeScript binding.
+
+A mode may ask more when it has Lean's answer (`follow`): what Lean makes of a document is formatted again. And a binding
+may have nothing for a question, as Rust has no pretty value writer. Its runner's `question` is then none, and it sits the
+case out, which the report counts. A runner that sits out everything makes the run red.
+
 What it can't see: two neighbouring cases exchanged that have the same answer (the runners print no case number), and a
 mistake that Lean makes too.
 
@@ -75,14 +83,16 @@ that isn't ours.
 Every tagged type is taken apart with an exhaustive match, so a new kind of answer, failure or finding doesn't compile
 until each place handles it. The linter (`effect-tsgo`) has nearly all its rules as errors in
 [`tsconfig.json`](tsconfig.json). Off are `missingPipeableSignature` and `apiStabilityLeak`, which are for published
-libraries, and three rules for native methods and one for conditions in the old fuzzer's two files that are used here.
+libraries, and, in the old fuzzer's files that are used here, three rules for native methods, one for conditions and one for
+JSON.
 
 ## A new mode
 
 1. Write a `Mode` in `src/modes`: `random` and `listed` cases, `show`, `kind` (what the report counts a case under),
-   `again` (how to see it again by itself) and `smaller` (what to try when shrinking; `cuts` does it for lists).
-2. Write its runners beside it, as in [`src/modes/time-runners.ts`](src/modes/time-runners.ts): a `Question` says how the
-   cases are written, with which arguments the program is called, and how a line is read. List all files each needs.
+   `again` (how to see it again by itself), `smaller` (what to try when shrinking; `cuts` does it for lists), and `laws`
+   and `follow`, or `NO_MORE` for neither.
+2. Write its runners beside it, as in [`src/modes/time-runners.ts`](src/modes/time-runners.ts): `Asks` says how the cases
+   are written, with which arguments the program is called, and how a line is read. List all files each needs.
 3. Add a subcommand to [`src/main.ts`](src/main.ts).
 4. Test that a seed gives the old mode's cases, by a hash ([`test/cases.test.ts`](test/cases.test.ts)).
 5. Add it to [`../src/broken-table.ts`](../src/broken-table.ts): every fault the old mode catches must be caught, and

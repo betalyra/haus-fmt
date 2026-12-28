@@ -4,7 +4,7 @@ import { Hex } from "effect/encoding"
 import { input, Rng } from "../../../src/generate.ts"
 import { shortTexts } from "../../../src/short-texts.ts"
 import { cuts } from "../core/shrink.ts"
-import type { Mode } from "../run/fuzz.ts"
+import { type Mode, NO_MORE } from "../run/fuzz.ts"
 
 const SUITE = `${import.meta.dirname}/../../../../test-suite`
 
@@ -38,6 +38,7 @@ const mode = (name: string, seeds: ReadonlyArray<Uint8Array>): Mode<Uint8Array> 
   show: showText,
   kind: () => "haus text",
   again: Array.of,
+  ...NO_MORE,
   smaller: (bytes) => Array.map(cuts(Array.fromIterable(bytes)), (some) => Uint8Array.from(some)),
 })
 

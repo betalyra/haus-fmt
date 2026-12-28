@@ -1,10 +1,10 @@
 /** The programs under test, built by `sh fuzz/build.sh` and found under a checkout of this repository, and choosing among them. */
-import { Array, Duration, Effect, Path } from "effect"
+import { Array, Duration, Effect, Option, Path } from "effect"
 import type { Answer } from "./core/answer.ts"
 import { UnknownRunner } from "./run/errors.ts"
 import type { Judge, Mode, Runners } from "./run/fuzz.ts"
-import type { Batch } from "./run/input.ts"
-import type { Limits, Question, Runner } from "./run/runner.ts"
+import type { Batch, Input } from "./run/input.ts"
+import type { Asks, Limits, Question, Runner } from "./run/runner.ts"
 
 /** The Node that runs this, for runners and spoilers that are TypeScript. */
 export const NODE = process.execPath
@@ -18,14 +18,17 @@ export const LIMITS: Limits = {
   hanging: Duration.minutes(10),
 }
 
-/** A runner that asks `question` of a program. `files`: what the program needs besides itself. */
-export const runner = <Case>(name: string, question: Question<Case>, program: string, args: ReadonlyArray<string> = [], files: ReadonlyArray<string> = []): Runner<Case> => ({
+/** A runner that `asks` a program. `files`: what the program needs besides itself. */
+export const runner = <Case>(name: string, asks: Asks<Case>, program: string, args: ReadonlyArray<string> = [], files: ReadonlyArray<string> = []): Runner<Case> => ({
   name,
   program: { program, args },
   files: [program, ...files],
-  question,
+  asks,
   limits: LIMITS,
 })
+
+/** The same question for every case. */
+export const always = <Case>(input: Input<Case>, question: Question): Asks<Case> => ({ input, question: () => Option.some(question) })
 
 /** Lean asked in one way: its answer is the truth. */
 export const onlyJudge = <Case>(lean: Runner<Case>): Judge<Case> => ({ runners: [lean], truth: (answers: Batch<Answer>) => Array.headNonEmpty(answers) })

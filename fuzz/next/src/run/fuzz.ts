@@ -1,8 +1,8 @@
 /** The four steps, for any mode: cases → answers → verdicts → report. */
 import { Array, Console, type Duration, Effect, Option, Path, Semaphore, Stream } from "effect"
-import { Answer } from "../core/answer.ts"
+import { Answer, said, type Said } from "../core/answer.ts"
 import { type Answers, JUDGE, verdict, Verdict } from "../core/judge.ts"
-import { add, complaints, complaintText, type Judged, NOTHING, type Report, reportText, tally } from "../core/report.ts"
+import { add, complaints, complaintText, type Judged, NOTHING, type Report, reportText, tally, type Tally } from "../core/report.ts"
 import { NotGreen } from "./errors.ts"
 import { reporting } from "./example.ts"
 import { Findings } from "./findings.ts"
@@ -15,8 +15,8 @@ export interface Mode<Case> {
   readonly name: string
   /** A complete list that comes first in every run, whatever the seed. */
   readonly listed: ReadonlyArray<Case>
-  /** The same seed gives the same cases, at least as many as are asked for. */
-  readonly random: (seed: number) => Iterable<Case>
+  /** The same seed gives the same cases, at least as many as are asked for. `batch`: how many are asked at once. */
+  readonly random: (seed: number, batch: number) => Iterable<Case>
   /** The case as a person reads it. */
   readonly show: (c: Case) => string
   /** What the report counts the case under. */
@@ -25,7 +25,14 @@ export interface Mode<Case> {
   readonly again: (c: Case) => Batch<Case>
   /** Smaller cases to try in its place, the smallest first. Each must be smaller, so that shrinking ends. */
   readonly smaller: (c: Case) => ReadonlyArray<Case>
+  /** What the spec says about what Lean said, whoever else says it: the names of the rules it breaks. */
+  readonly laws: (c: Case, judge: Said) => ReadonlyArray<string>
+  /** More questions that follow from Lean's answers to a batch. */
+  readonly follow: (asked: Batch<readonly [Case, Answer]>) => ReadonlyArray<Batch<Case>>
 }
+
+/** For a mode of single questions, on which only Lean has a say. */
+export const NO_MORE = { laws: () => [], follow: () => [] }
 
 export interface Settings {
   readonly seed: number
@@ -59,12 +66,12 @@ const answering = Effect.fn("answering")(function* <Case>(mode: Mode<Case>, { ju
   const { folder } = yield* Findings
   const slots = yield* Semaphore.make(jobs)
   const shared = Array.map(
-    Array.dedupeWith(Array.map(Array.appendAll(judge.runners, others), (r) => r.question.input), (a, b) => a === b),
+    Array.dedupeWith(Array.map(Array.appendAll(judge.runners, others), (r) => r.asks.input), (a, b) => a === b),
     (input, i) => ({ input, path: join(folder, `cases-${i}`) }),
   )
   const pathOf = (input: Input<Case>): string => Option.match(Array.findFirst(shared, (s) => s.input === input), { onNone: () => join(folder, "cases"), onSome: (s) => s.path })
   const open = (runners: Batch<Runner<Case>>) =>
-    Effect.forEach(runners, (r) => Effect.map(asking(r, mode.show), (ask) => ({ name: r.name, ask, path: pathOf(r.question.input) })), { concurrency: 1 })
+    Effect.forEach(runners, (r) => Effect.map(asking(r, mode.show), (ask) => ({ name: r.name, ask, path: pathOf(r.asks.input) })), { concurrency: 1 })
   const judges = yield* open(judge.runners)
   const tested = yield* open(others)
 
@@ -73,8 +80,10 @@ const answering = Effect.fn("answering")(function* <Case>(mode: Mode<Case>, { ju
     const askAll = (runners: typeof tested) =>
       Effect.forEach(runners, ({ name, ask, path }) => Effect.map(Semaphore.withPermit(slots, ask(cases, path)), (answers) => ({ name, answers })), { concurrency: "unbounded" })
     const got = yield* Effect.all({ judges: askAll(judges), tested: askAll(tested) }, { concurrency: "unbounded" })
-    return Array.map(cases, (_, i): Answers => ({
-      judge: judge.truth(Array.map(got.judges, ({ answers }) => at(answers, i))),
+    const truths = Array.map(cases, (_, i) => judge.truth(Array.map(got.judges, ({ answers }) => at(answers, i))))
+    return Array.map(Array.zip(cases, truths), ([c, truth], i): Answers => ({
+      judge: truth,
+      broken: Option.match(said(truth), { onNone: () => [], onSome: (what) => mode.laws(c, what) }),
       others: Array.map(got.tested, ({ name, answers }) => ({ runner: name, answer: at(answers, i) })),
     }))
   })
@@ -87,7 +96,8 @@ export const fuzz = Effect.fn("fuzz")(function* <Case>(mode: Mode<Case>, runners
   const report = yield* reporting({ answer, show: mode.show, again: mode.again, smaller: mode.smaller, time: settings.shrinking })
   const names = Array.map(runners.others, (r) => r.name)
 
-  const batch = Effect.fn("batch")(function* (cases: Batch<Case>) {
+  /** One batch, and all that follows from it. */
+  const batch: (cases: Batch<Case>) => Effect.Effect<Tally, Effect.Error<ReturnType<typeof report>>, Effect.Services<ReturnType<typeof report>>> = Effect.fn("batch")(function* (cases: Batch<Case>) {
     const rows = yield* answer(cases)
     const judged = Array.zipWith(cases, rows, (c, answers): Judged & { readonly case: Case } => ({
       case: c,
@@ -96,19 +106,21 @@ export const fuzz = Effect.fn("fuzz")(function* <Case>(mode: Mode<Case>, runners
       wrong: Verdict.$is("Wrong")(verdict(answers)),
     }))
     yield* Effect.forEach(Array.filter(judged, (j) => j.wrong), (j) => report(j.case, j.answers), { discard: true, concurrency: 1 })
-    return tally(judged)
+    const next = mode.follow(Array.zip(cases, Array.map(rows, (row) => row.judge)))
+    const more = yield* Effect.forEach(next, batch, { concurrency: 1 })
+    return Array.reduce(more, tally(judged), add)
   })
 
   yield* Console.log(`seed ${settings.seed}: ${settings.count} ${mode.name} cases${mode.listed.length > 0 ? `, after a complete list of ${mode.listed.length},` : ""} through ${Array.join([JUDGE, ...names], ", ")}`)
-  const random = Stream.fromIterable(mode.random(settings.seed)).pipe(Stream.take(settings.count), Stream.grouped(settings.batch))
-  const sum = yield* Stream.fromIterable(mode.listed).pipe(
+  const random = Stream.fromIterable(mode.random(settings.seed, settings.batch)).pipe(Stream.take(settings.count), Stream.grouped(settings.batch))
+  const { made, sum } = yield* Stream.fromIterable(mode.listed).pipe(
     Stream.grouped(settings.batch),
     Stream.concat(random),
-    Stream.runFoldEffect(() => NOTHING, (before, cases) => Effect.map(batch(cases), (now) => add(before, now))),
+    Stream.runFoldEffect(() => ({ made: 0, sum: NOTHING }), (before, cases) => Effect.map(batch(cases), (now) => ({ made: before.made + cases.length, sum: add(before.sum, now) }))),
   )
   yield* files.lookAgain
   const found = yield* findings.count
-  const result: Report = { planned: mode.listed.length + settings.count, runners: names, tally: sum, findings: found }
+  const result: Report = { planned: mode.listed.length + settings.count, made, runners: names, tally: sum, findings: found }
   yield* Console.log(reportText(result))
   const why = Array.map(complaints(result), complaintText)
   if (Array.isArrayNonEmpty(why)) return yield* NotGreen.make({ complaints: why })

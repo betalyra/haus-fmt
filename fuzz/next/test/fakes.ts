@@ -1,10 +1,10 @@
 /** A small mode, even or not, and runners for it that are broken in one way each. They are shell scripts, which start fast. */
 import { Array, Duration, Option, Record } from "effect"
 import { timeLine } from "../src/modes/time-runners.ts"
-import { onlyJudge } from "../src/programs.ts"
-import type { Mode, Settings } from "../src/run/fuzz.ts"
+import { always, onlyJudge } from "../src/programs.ts"
+import { type Mode, NO_MORE, type Settings } from "../src/run/fuzz.ts"
 import { Input } from "../src/run/input.ts"
-import type { Limits, Question, Runner } from "../src/run/runner.ts"
+import type { Limits, Runner } from "../src/run/runner.ts"
 
 /** The right answers for the file of cases, `$1`. */
 const GOOD = `awk '{ print ($1 % 2 == 0) ? "ok" : "no" }' "$1"`
@@ -18,6 +18,7 @@ const SCRIPTS = {
   none: GOOD,
   // Answers.
   "wrong on 7": at7("ok"),
+  "wrong on 107": `awk '{ print ($1 % 2 == 0 || $1 == 107) ? "ok" : "no" }' "$1"`,
   "wrong above 20": `awk '{ print ($1 % 2 == 0 || $1 > 20) ? "ok" : "no" }' "$1"`,
   "error text on 7": at7("error: cannot open file"),
   "two lines swapped": `${GOOD} | awk 'NR == 1 { first = $0; next } NR == 2 { print; print first; next } { print } END { if (NR == 1) print first }'`,
@@ -50,13 +51,13 @@ const LIMITS: Limits = { time: () => Duration.seconds(20), outputBytes: 1_000_00
 const program = (fault: Fault) => ({ program: "/bin/sh", args: ["-c", SCRIPTS[fault], "fake"] })
 export const command = (fault: Fault, file: string) => ({ ...program(fault), args: Array.append(program(fault).args, file) })
 
-const question: Question<number> = { input: Input.Lines({ line: (n) => `${n}` }), args: (path) => Array.of(path), read: timeLine }
+const asks = always(Input.Lines({ line: (n: number) => `${n}` }), { args: (path) => Array.of(path), read: timeLine })
 
 export const runner = (name: string, fault: Fault, limits: Partial<Limits> = {}): Runner<number> => ({
   name,
   program: program(fault),
   files: ["/bin/sh"],
-  question,
+  asks,
   limits: { ...LIMITS, ...limits },
 })
 export const lean = (fault: Fault = "none") => onlyJudge(runner("lean", fault))
@@ -69,6 +70,7 @@ export const numbers: Mode<number> = {
   show: (n) => `number ${n}`,
   kind: () => "number",
   again: Array.of,
+  ...NO_MORE,
   smaller: (n) => Option.match(Option.liftPredicate(n, (m) => m > 0), { onNone: () => [], onSome: (m) => Array.range(0, m - 1) }),
 }
 
