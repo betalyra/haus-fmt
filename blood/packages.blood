@@ -9,8 +9,8 @@ pub struct PackageLimits {
     pub schema_file: u64 = 1048576
     pub folder_entries: u64 = 4096
     pub schema_files: u64 = 256
-    /// The bytes of all the schema files, manifests and package.json files of a
-    /// build together, read or given.
+    /// The bytes of all the schema files and manifests of a build together,
+    /// read or given.
     pub texts: u64 = 16777216
     /// The entries of all the directories a build looks names up in, folders of
     /// packages left out.
@@ -157,7 +157,7 @@ priv fn major_of_version(v: str) -> str {
 }
 
 priv fn is_valid_pkg_seg(s: str) -> bool {
-    if s.is_empty() || s == "node_modules" {
+    if s.is_empty() {
         return false
     }
     let b0 = s.byte(0)
@@ -544,16 +544,6 @@ priv fn read_package_counted(tree: MemTree, mut count: BuildCount, dir: str, dis
         }
         .Some(.Link(_)) => fail Error.nowhere("package-path", "${display}/schema.haus is a symbolic link: it is not read")
         .None => fail Error.nowhere("import-not-found", "${display} has no schema.haus")
-    }
-    let pj_path = join_rel(ndir, "package.json")
-    if tree.entries.get_view(pj_path) is .Some(.File(pj_text)) && pj_text.len() <= MAX_PACKAGE_JSON {
-        count.add_text(pj_text.len())?
-        if package_json_version(pj_text) is .Some(v) {
-            if v != version {
-                let shown = if is_semver(v) { v.clone() } else { "a version that is no semantic version" }
-                fail Error.nowhere("package-version", "${display}: package.haus says ${version}, the package.json next to it ${shown}")
-            }
-        }
     }
     let major = major_of_version(version)
     SchemaPackage {

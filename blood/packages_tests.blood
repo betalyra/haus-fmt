@@ -73,17 +73,6 @@ priv fn run_package_suite(path: str) -> (u64, Vec<str>) needs { std.sys.Fs } fai
                             tree.add_file(p, b.to_str() ?? "")
                         }
                     }
-                    .Variant { tag: "Npm", args: fa } if fa.len() == 2 => {
-                        if fa[0] is .String(dir) && fa[1] is .Record(nfs) {
-                            let jms: Vec<JsonMember> = []
-                            for nf in nfs {
-                                if nf.value is .String(sv) {
-                                    jms.push(JsonMember { key: nf.key.clone(), value: .Str(sv.clone()) })
-                                }
-                            }
-                            tree.add_file("${dir}/package.json", stringify_json(.Obj(move jms)))
-                        }
-                    }
                     .Variant { tag: "Fifo", .. } | .Variant { tag: "Mode", .. } => {
                         skip_os = true
                     }

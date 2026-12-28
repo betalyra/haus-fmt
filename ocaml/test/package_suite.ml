@@ -37,17 +37,6 @@ let write_tree dir (files : Value.t list) =
       | Value.Variant ("Package", [ d; n; v; schema ], _) ->
           write_file (at (s d ^ "/package.haus")) (Printf.sprintf "{ name: %s, version: %s }" (json_string (s n)) (json_string (s v)));
           write_file (at (s d ^ "/schema.haus")) (s schema)
-      | Value.Variant ("Npm", [ d; Value.Record (fs, _) ], _) ->
-          let member (k, v) =
-            match v with
-            | Value.String x -> Some (Printf.sprintf "%s: %s" (json_string k) (json_string x))
-            | Value.Array (l, _) ->
-                Some
-                  (Printf.sprintf "%s: {%s}" (json_string k)
-                     (String.concat ", " (List.map (fun x -> json_string (s x) ^ ": \"*\"") l)))
-            | _ -> None
-          in
-          write_file (at (s d ^ "/package.json")) ("{" ^ String.concat ", " (List.filter_map member fs) ^ "}")
       | Value.Variant ("Link", [ p; target ], _) ->
           mkdirs (Filename.dirname (at (s p)));
           Unix.symlink (s target) (at (s p))
@@ -175,5 +164,5 @@ let official ~root ~check =
 
 let run ~root ~check =
   official ~root ~check;
-  run_file ~root ~check ~count:115 "packages" "packages/cases.haus";
+  run_file ~root ~check ~count:107 "packages" "packages/cases.haus";
   run_file ~root ~check ~count:24 "packages-rules" "packages/rules.haus"

@@ -38,7 +38,6 @@ let valid_segment s =
   String.length s > 0
   && (let c = s.[0] in is_lower c || (c >= '0' && c <= '9'))
   && String.for_all (fun c -> is_lower c || (c >= '0' && c <= '9') || c = '.' || c = '_' || c = '-') s
-  && s <> "node_modules"
 
 let valid_package_name s =
   String.length s > 1

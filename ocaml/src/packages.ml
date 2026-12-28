@@ -22,7 +22,7 @@ type limits = {
   schema_file : int;
   folder_entries : int;
   schema_files : int;
-  texts : int;  (** the bytes of all the schema files, manifests and package.json files of a build together, read or given *)
+  texts : int;  (** the bytes of all the schema files and manifests of a build together, read or given *)
   listed_entries : int;  (** the entries of all the directories a build lists, folders of packages left out *)
 }
 
@@ -348,17 +348,6 @@ let read_package b ~display ?(named = ignore) ~(has : string -> bool) (t : tree)
     | Not_regular | Missing -> fail_nowhere "package-path" (display ^ "/schema.haus is not a regular file: it is not read")
     | Too_large _ -> fail_nowhere "file-too-large" (Printf.sprintf "%s/schema.haus is larger than %d bytes" display limits.schema_file)
   in
-  (* the version of a package.json beside it, read leniently *)
-  (if has "package.json" then
-     match read ~limit:(1024 * 1024) "package.json" with
-     | Read t -> (
-         match Package_json.version t with
-         | Some v when v <> version ->
-             let shown = if is_semver v then v else "a version that is no semantic version" in
-             fail_nowhere "package-version"
-               (Printf.sprintf "%s: package.haus says %s, the package.json next to it %s" display version shown)
-         | _ -> ())
-     | _ -> ());
   { name; version; major = major_of version; manifest; schema; rules_field; where = display; official = false; by_dir = true }
 
 (* The package of a tree; [display] names it in messages. A package given
