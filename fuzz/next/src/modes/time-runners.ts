@@ -3,10 +3,9 @@ import { Array, Effect, Match, Option } from "effect"
 import { Hex } from "effect/encoding"
 import type { Case } from "../../../src/time-gen.ts"
 import { Answer } from "../core/answer.ts"
-import { NODE, onlyJudge, runner, under } from "../programs.ts"
+import { always, NODE, onlyJudge, runner, under } from "../programs.ts"
 import type { Runners } from "../run/fuzz.ts"
 import { Input } from "../run/input.ts"
-import type { Question } from "../run/runner.ts"
 
 export const timeLine = Match.type<string>().pipe(
   Match.when("ok", () => Answer.Accepted({ result: {} })),
@@ -16,11 +15,7 @@ export const timeLine = Match.type<string>().pipe(
 
 export const writeTime = (c: Case): string => `${c.type} ${Hex.encode(c.text)}`
 
-const question: Question<Case> = {
-  input: Input.Lines({ line: writeTime }),
-  args: (path) => Array.of(path),
-  read: timeLine,
-}
+const question = always(Input.Lines({ line: writeTime }), { args: (path) => Array.of(path), read: timeLine })
 
 export const timeRunners = Effect.fn("timeRunners")(function* (root: string) {
   const at = yield* under(root)

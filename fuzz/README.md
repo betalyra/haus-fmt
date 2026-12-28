@@ -588,6 +588,9 @@ the check, what was seen, and every formatter's output in every layout.
 | Zig | [`zig-runner`](../zig/test/fuzz_runner.zig) `--format STYLE --indent N --width N [--stream]`: `format`; `--write STYLE --indent N --width N [--stream]`: `ok {"values": […], "file": …}` |
 | Blood | [`blood-runner`](../blood/fuzz/main.blood) `--format STYLE --indent N --width N [--stream]`: `format_bytes_with`; `--write STYLE --indent N --width N [--stream]`: `ok {"values": […], "file": …}` |
 
+The rules of the last rows are in [`src/format-rules.ts`](src/format-rules.ts), for this mode and for the new fuzzer's
+([`next/`](next), `node fuzz/next/src/main.ts format`), which reports beside this one on the same documents.
+
 [`src/format.test.ts`](src/format.test.ts) tests the generator and the
 checks (`node --test fuzz/src/`): the format suite's expected files keep
 every rule, and outputs that break one are caught.

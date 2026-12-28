@@ -3,7 +3,7 @@ import { Array, Formatter, Iterable } from "effect"
 import { Rng } from "../../../src/generate.ts"
 import { type Case, generate } from "../../../src/time-gen.ts"
 import { cutText } from "../core/shrink.ts"
-import type { Mode } from "../run/fuzz.ts"
+import { type Mode, NO_MORE } from "../run/fuzz.ts"
 
 export const time: Mode<Case> = {
   name: "std/time",
@@ -16,5 +16,6 @@ export const time: Mode<Case> = {
   show: (c) => `${c.type}(${Formatter.formatJson(c.text)})`,
   kind: (c) => c.type,
   again: Array.of,
+  ...NO_MORE,
   smaller: (c) => Array.map(cutText(c.text), (text) => ({ type: c.type, text })),
 }

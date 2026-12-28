@@ -8,21 +8,17 @@ import { Answer, answerText, type HausError, said, Said } from "../core/answer.t
 import type { ReadLine } from "../core/lines.ts"
 import { limitsLine, textLine } from "../core/text-lines.ts"
 import { stringsText, valuesText } from "../core/values.ts"
-import { NODE, onlyJudge, runner, under } from "../programs.ts"
+import { always, NODE, onlyJudge, runner, under } from "../programs.ts"
 import type { Judge, Runners } from "../run/fuzz.ts"
 import { type Batch, Input } from "../run/input.ts"
-import type { Question } from "../run/runner.ts"
+import type { Asks } from "../run/runner.ts"
 
 const FILES = Input.Files<Uint8Array>({ bytes: (text) => text })
 
-const question = (mode: ReadonlyArray<string>, read: ReadLine): Question<Uint8Array> => ({
-  input: FILES,
-  args: (dir, cases) => [...mode, dir, `${cases.length}`],
-  read,
-})
+const question = (mode: ReadonlyArray<string>, read: ReadLine): Asks<Uint8Array> => always(FILES, { args: (dir, cases) => [...mode, dir, `${cases}`], read })
 
 /** Every binding's text runner, asked `q`. */
-const bindings = (at: (path: string) => string, q: Question<Uint8Array>): Batch<ReturnType<typeof runner<Uint8Array>>> => {
+const bindings = (at: (path: string) => string, q: Asks<Uint8Array>): Batch<ReturnType<typeof runner<Uint8Array>>> => {
   const typescript = at("fuzz/src/ts-runner.ts")
   const python = at("python/fuzz/runner.py")
   return [
@@ -57,11 +53,10 @@ export const canonicalRunners = Effect.fn("canonicalRunners")(function* (root: s
 })
 
 /** Lean's stream reader, with the default limits (spec §7): it says which error comes first, but not the values in our form. */
-const leanStream: Question<Uint8Array> = {
-  input: Input.Lines({ line: (text) => `256 1000 6144 16777216 stream ${Hex.encode(text)}` }),
+const leanStream = always(Input.Lines({ line: (text: Uint8Array) => `256 1000 6144 16777216 stream ${Hex.encode(text)}` }), {
   args: (file) => ["--limits-batch", file],
   read: limitsLine,
-}
+})
 
 const isInvalidUtf8 = (e: HausError): boolean => e.code === "invalid-utf8"
 

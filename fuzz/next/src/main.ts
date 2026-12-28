@@ -1,7 +1,7 @@
 /**
  * The new fuzzer, one subcommand for each mode:
  *
- *   node fuzz/next/src/main.ts time|parser|streams|canonical
+ *   node fuzz/next/src/main.ts time|parser|streams|canonical|format
  *     [--count N] [--seed S] [--runners rust,go] [--root DIR] [--out DIR] [--jobs N]
  *
  * Exits 0 only when every runner was compared with Lean on every case, and nothing was found.
@@ -12,6 +12,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Clock, Config, Console, Duration, Effect, Layer, Option, String } from "effect"
 import { Command, Flag } from "effect/cli"
 import { spoilt } from "./broken.ts"
+import { formatRunners } from "./modes/format-runners.ts"
+import { format } from "./modes/format.ts"
 import { canonicalRunners, parserRunners, streamRunners } from "./modes/text-runners.ts"
 import { canonicalMode, parserMode, streamMode } from "./modes/text.ts"
 import { timeRunners } from "./modes/time-runners.ts"
@@ -28,7 +30,7 @@ const atLeastOne = (name: string) => Flag.Int(name).pipe(Flag.filter((n) => n >=
 const flags = (name: string, batch: number) => ({
   count: atLeastOne("count").pipe(Flag.withDescription("How many random cases"), Flag.withDefault(20_000)),
   seed: Flag.Int("seed").pipe(Flag.withDescription("Repeats a run; default: a new one"), Flag.optional),
-  batch: atLeastOne("batch").pipe(Flag.withDescription("Cases for each run of a runner; no influence on which cases"), Flag.withDefault(batch)),
+  batch: atLeastOne("batch").pipe(Flag.withDescription("Cases for each run of a runner; no influence on which cases, but for format, where a batch has one layout"), Flag.withDefault(batch)),
   runners: Flag.String("runners").pipe(Flag.withDescription("Only these, comma-separated; Lean always judges"), Flag.optional),
   root: Flag.String("root").pipe(
     Flag.withDescription("The checkout whose built runners are tested; default: this one"),
@@ -73,6 +75,7 @@ const command = Command.make("fuzz").pipe(
     subcommand("parser", 5000, "The parsers: values, or the error's code and place", parserMode, parserRunners),
     subcommand("streams", 5000, "The stream readers, on the parser's cases in pieces", streamMode, streamRunners),
     subcommand("canonical", 5000, "The canonical form of every value", () => canonicalMode, canonicalRunners),
+    subcommand("format", 1000, "The formatters and value writers, in every layout", () => format, formatRunners),
   ]),
 )
 

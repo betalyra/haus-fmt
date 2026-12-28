@@ -7,6 +7,8 @@ import { comparedPlace } from "./place.ts"
 export interface Answers {
   readonly judge: Answer
   readonly others: Array.NonEmptyReadonlyArray<Named>
+  /** Rules of the spec that the judge's own answer breaks (a mode's `laws`). */
+  readonly broken: ReadonlyArray<string>
 }
 export interface Named {
   readonly runner: string
@@ -18,7 +20,7 @@ export interface Mistake {
   readonly runner: string
   readonly kind: Kind
 }
-export type Kind = "accepts" | "rejects" | "no result" | `another ${string}` | "bad output" | "contradicts itself"
+export type Kind = "accepts" | "rejects" | "no result" | `another ${string}` | `breaks ${string}` | "bad output" | "contradicts itself"
 
 export type Verdict = Data.TaggedEnum<{
   /** At least one runner said what the judge said, and none said anything else. */
@@ -64,18 +66,20 @@ const wrong = (right: Option.Option<Said>): (answer: Answer) => Option.Option<Ki
     // The failure is a finding of its own, and the case counts as not compared.
     NoAnswer: () => Option.none(),
     NotAsked: () => Option.none(),
+    SitsOut: () => Option.none(),
   })
 }
 
-export const verdict = ({ judge, others }: Answers): Verdict => {
+export const verdict = ({ judge, others, broken }: Answers): Verdict => {
   const right = said(judge)
   const kindOf = wrong(right)
-  const mistakes = Array.getSomes(Array.map(
+  const lawless = Array.map(broken, (law): Mistake => ({ runner: JUDGE, kind: `breaks ${law}` }))
+  const differing = Array.getSomes(Array.map(
     Array.prepend(others, { runner: JUDGE, answer: judge }),
     ({ runner, answer }) => Option.map(kindOf(answer), (kind): Mistake => ({ runner, kind })),
   ))
   const agreeing = Array.getSomes(Array.map(others, ({ runner, answer }) => Option.as(said(answer), runner)))
-  return Array.match(mistakes, {
+  return Array.match(Array.appendAll(differing, lawless), {
     onNonEmpty: (found) => Verdict.Wrong({ mistakes: found }),
     onEmpty: () =>
       Option.match(Option.all([right, Option.liftPredicate(agreeing, Array.isArrayNonEmpty)]), {

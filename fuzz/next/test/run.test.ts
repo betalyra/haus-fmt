@@ -1,10 +1,10 @@
 /** The fuzzer against runners that are broken on purpose, as real processes. */
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, it, layer } from "@effect/vitest"
-import { Array, Duration, Effect, Fiber, FileSystem, Layer, Number, PlatformError, Predicate, Result, Schedule, String } from "effect"
+import { Array, Duration, Effect, Fiber, FileSystem, Layer, Number, Option, PlatformError, Predicate, Result, Schedule, String } from "effect"
 import { ChildProcess } from "effect/process"
 import { complaintText, Complaint } from "../src/core/report.ts"
-import { Failure } from "../src/core/answer.ts"
+import { Answer, Failure } from "../src/core/answer.ts"
 import { NotGreen } from "../src/run/errors.ts"
 import { Findings } from "../src/run/findings.ts"
 import { fuzz, type Judge, type Mode, type Settings } from "../src/run/fuzz.ts"
@@ -95,7 +95,7 @@ layer(services, { excludeTestServices: true })("a run", (it) => {
   it.effect("doesn't take the same crash everywhere for agreement", () =>
     Effect.gen(function* () {
       const got = yield* attempt([runner("go", "exits 1 on 7")], { judge: lean("exits 1 on 7") })
-      assert.include(got.complaints, complaintText(Complaint.PartlyCompared({ runner: "go", compared: 39, planned: 40 })))
+      assert.include(got.complaints, complaintText(Complaint.PartlyCompared({ runner: "go", compared: 39, due: 40 })))
     }))
 
   it.effect("doesn't take the same bad line everywhere for agreement", () =>
@@ -110,6 +110,41 @@ layer(services, { excludeTestServices: true })("a run", (it) => {
       assert.include(got.complaints, "2 cases with a wrong answer")
       const green = yield* attempt([runner("go", "none")], { mode: { ...numbers, listed: [7, 7] } })
       assert.isTrue(green.green)
+    }))
+
+  it.effect("asks what follows from Lean's answers, and counts it", () =>
+    Effect.gen(function* () {
+      // For each even number up to 40, the number and 100 more.
+      const mode: Mode<number> = {
+        ...numbers,
+        follow: (asked) => Array.chunksOf(Array.filterMap(asked, ([n, a]) => (n <= 40 && Answer.$is("Accepted")(a) ? Result.succeed(n + 100) : Result.failVoid)), 10),
+      }
+      const green = yield* attempt([runner("go", "none")], { mode })
+      assert.isTrue(green.green)
+      const got = yield* attempt([runner("go", "wrong on 107")], { mode: { ...mode, follow: (asked) => Array.map(mode.follow(asked), Array.map((n) => n + 1)), smaller: () => [] } })
+      assert.include(got.failures, "WRONG (go accepts): number 107")
+      assert.include(got.complaints, "1 cases with a wrong answer")
+      // Of 40 cases and 20 that follow, one gets no answer.
+      const lost = yield* attempt([runner("go", "exits 1 on 7")], { mode: { ...mode, random: () => Array.range(8, 1000), follow: (asked) => Array.map(mode.follow(asked), Array.map((n) => (n === 108 ? 7 : n))) } })
+      assert.include(lost.complaints, complaintText(Complaint.PartlyCompared({ runner: "go", compared: 56, due: 57 })))
+    }))
+
+  it.effect("holds Lean to the spec, also when all agree with it", () =>
+    Effect.gen(function* () {
+      const got = yield* attempt([runner("go", "none")], { mode: { ...numbers, laws: (n) => (n > 20 ? ["the rule"] : []) } })
+      assert.include(got.failures, "WRONG (lean breaks the rule): number 21")
+      assert.include(got.failures, "smaller (lean breaks the rule): number 21")
+      assert.include(got.complaints, "19 cases with a wrong answer")
+    }))
+
+  it.effect("lets a runner sit out a batch, but not every one", () =>
+    Effect.gen(function* () {
+      const go = runner("go", "none")
+      const from = (n: number): Runner<number> => ({ ...go, asks: { ...go.asks, question: (like) => (like < n ? Option.none() : go.asks.question(like)) } })
+      const half = yield* attempt([from(20)], { settings: { batch: 20 } })
+      assert.isTrue(half.green)
+      const never = yield* attempt([from(1000)])
+      assert.deepStrictEqual(never.complaints, ["go was never compared"])
     }))
 
   it.effect("sees a mistake again that depends on the place in the batch", () =>
@@ -269,6 +304,6 @@ layer(services, { excludeTestServices: true })("the folder", (it) => {
 })
 
 it("every fault is tried above", () => {
-  const elsewhere: ReadonlyArray<Fault> = ["none", "wrong above 20", "leaves a child"]
+  const elsewhere: ReadonlyArray<Fault> = ["none", "wrong above 20", "wrong on 107", "leaves a child"]
   assert.deepStrictEqual(Array.difference(FAULTS, Array.appendAll(Array.map(CAUGHT, ([fault]) => fault), elsewhere)), [])
 })
