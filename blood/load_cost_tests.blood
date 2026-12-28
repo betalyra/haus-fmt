@@ -43,3 +43,24 @@ test "the meter of loading is far from what any schema takes" {
     }
     assert std.text.join(over, "; ") == ""
 }
+
+/// `n` instances of two types in turn, whose names have `len` characters.
+priv fn named_instances(n: u64, len: u64) -> str {
+    let a = "A${"n".repeat(len)}"
+    let b = "B${"n".repeat(len)}"
+    let types = meter_join(n, "\n", { i => "type T${i} = G U${i}\ntype U${i} = Int" })
+    "type ${a} a = Int\ntype ${b} a = Int\ntype G a = { x: ${a} a, y: ${b} a }\n${types}\n"
+}
+
+test "a type's name isn't copied for each of its instances" {
+    let sizes: Vec<u64> = []
+    for len in [16u64, 16000] {
+        let text = named_instances(1000, len)
+        let before = std.perf.heap_bytes()
+        let schema = check_schema_text(text)?
+        sizes.push(std.perf.heap_bytes() - before)
+        assert schema.find("T999").is_some()
+    }
+    // Each name is written twice and kept in some tables: a hundred copies are plenty, one for each instance would be 2,000.
+    assert sizes[1] < sizes[0] + 100 * 16000
+}

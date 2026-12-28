@@ -32,9 +32,11 @@ pub fn sat_mul(a: u64, b: u64) -> u64 ensures { r => r <= LOAD_COST_SAT } {
     }
 }
 
+@derive(Copy)
 pub struct CostPart {
     pub of_type: Option<u64>
-    pub name: str
+    /// Its place in `LoadCost.names`; `.None` before the first definition.
+    pub name: Option<u64>
     pub cost: u64
 }
 
@@ -44,9 +46,14 @@ pub struct LoadCost {
     pub pairs: u64 = 0
     pub steps: u64 = 0
     pub most: u64 = 0
-    pub paying: CostPart = CostPart { of_type: .None, name: "", cost: 0 }
+    pub paying: CostPart = CostPart { of_type: .None, name: .None, cost: 0 }
     pub since: u64 = 0
     pub dearest: Vec<CostPart> = []
+    /// The names of the definitions, each once: a type is entered again for each of its instances, and a name can be
+    /// as long as the schema.
+    pub names: Vec<str> = []
+    /// The place there of a type's name.
+    pub name_of: Map<u64, u64> = Map.new()
 }
 
 pub fn LoadCost.new() -> LoadCost {
@@ -85,23 +92,35 @@ pub fn format_grouped_u64(n: u64) -> str {
     out.to_str() ?? s
 }
 
+/// The place of `name` in `names`, where a type has one.
+priv fn LoadCost.name_place(mut c: LoadCost, of_type: Option<u64>, name: str) -> u64 {
+    if of_type is .Some(t) {
+        if c.name_of.get_cloned(t) is .Some(place) {
+            return place
+        }
+        c.name_of.insert(t, c.names.len())
+    }
+    c.names.push(name.clone())
+    c.names.len() - 1
+}
+
 /// Record that subsequent cost payments belong to definition `name` (spec §14).
 pub fn LoadCost.enter(mut c: LoadCost, of_type: Option<u64>, name: str, before: u64) {
     let cur_total = c.total()
     let delta = if cur_total >= c.since { cur_total - c.since } else { 0 }
     let finished = CostPart {
         of_type: c.paying.of_type
-        name: c.paying.name.clone()
+        name: c.paying.name
         cost: sat_add(c.paying.cost, delta)
     }
-    if finished.cost > 0 && !finished.name.is_empty() {
+    if finished.cost > 0 && finished.name.is_some() {
         let filtered: Vec<CostPart> = []
         for q in c.dearest {
             if !same_cost_part(q, finished) {
-                filtered.push(q.clone())
+                filtered.push(q)
             }
         }
-        filtered.push(move finished)
+        filtered.push(finished)
         filtered.sort_by { a, b =>
             if a.cost > b.cost {
                 Ordering.Less
@@ -116,21 +135,22 @@ pub fn LoadCost.enter(mut c: LoadCost, of_type: Option<u64>, name: str, before: 
         }
         c.dearest = move filtered
     }
-    c.paying = CostPart { of_type, name: name.clone(), cost: before }
+    let place = c.name_place(of_type, name)
+    c.paying = CostPart { of_type, name: .Some(place), cost: before }
     c.since = cur_total
 }
 
 priv fn format_too_large_msg(c: LoadCost) -> str {
     let before: Vec<str> = []
     for p in c.dearest {
-        if !same_cost_part(p, c.paying) && before.len() < DEAREST_NAMED {
-            before.push("${quote_text(p.name)} (${format_grouped_u64(p.cost)})")
+        if p.name is .Some(place) && !same_cost_part(p, c.paying) && before.len() < DEAREST_NAMED {
+            before.push("${quote_text(c.names[place])} (${format_grouped_u64(p.cost)})")
         }
     }
-    let with_part = if c.paying.name.is_empty() {
-        ""
+    let with_part = if c.paying.name is .Some(place) {
+        " with ${quote_text(c.names[place])}"
     } else {
-        " with ${quote_text(c.paying.name)}"
+        ""
     }
     let tail = if before.is_empty() {
         ""
