@@ -77,6 +77,7 @@ import Haus.Json.Data
 import Haus.Json.Base64
 import Haus.Json.NumberPrefix
 import Haus.Json.Text
+import Haus.Json.Places
 import Haus.Json.TextRoundTrip
 import Haus.Json.SelfDescribing
 import Haus.Json.Normal

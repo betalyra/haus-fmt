@@ -66,7 +66,8 @@ import Lean.Data.Json
                                   `json-lines`, or `write` (parsed with the default limits, then
                                   built with the case's): `ok <canonical forms>`, a comma between
                                   two, or `err <place> <code> <reason>`, the place being
-                                  `<line>:<column>` for `parse` and `stream`
+                                  `<line>:<column>` for `parse` and `stream`, else a path in the
+                                  JSON, and for an error in its text `:<line>:<column>` after it
     haus-ref --packages FILE [CASE]      run the package suite FILE (test-suite/packages/cases.haus,
                                   spec §13.3) with the reference resolver, or only the case
                                   CASE, printing its result and the files it read
@@ -123,10 +124,7 @@ where
 
 /-- Line and column (1-based, in characters) of an error. -/
 def position (input : Text) (e : Parser.Error) : Nat × Nat :=
-  let before := input.take (input.length - e.remaining)
-  let line := before.count '\n' + 1
-  let column := (before.reverse.takeWhile (· != '\n')).length + 1
-  (line, column)
+  JSON.lineColumn input e.remaining
 
 /-- One result of `--batch`. -/
 def batchLine (bytes : ByteArray) : String :=
@@ -742,7 +740,8 @@ def runImportCases (cases : List Value) : Array String := Id.run do
 `lines.cases.haus`: JSON Lines of self-describing JSON read as a stream
 (`readHausJsonLines`, spec §16 "Streams"): `Ok { json, output }`, the values
 read; `Err { json, code, path? }`, the error and its place
-(`readHausJsonLinesAt`), which starts with the line's index.
+(`readHausJsonLinesAt`): from the line's index for what the JSON says, `$` for
+an error in the text.
 -/
 def runLinesCases (cases : List Value) : Array String := Id.run do
   let mut failures : Array String := #[]
@@ -896,9 +895,12 @@ def limitsLine (line : String) : String :=
   let parsed (t : Text) : Except Parser.Error Value → String
     | .ok v => forms [v]
     | .error e => let (l, c) := position t e; s!"err {l}:{c} {e.code} {oneLine e.reason}"
-  let placed : Except (List JSON.Step × JSON.Error) (List Value) → String
+  -- An error in JSON text (spec §8) with its line and column after the path: `$:1:4`.
+  let placed (text : Text) : Except (List JSON.Step × JSON.Error) (List Value) → String
     | .ok vs => forms vs
-    | .error (p, e) => s!"err {JSON.placeText p} {e.code} {oneLine e.reason}"
+    | .error (p, e) =>
+      let place := match e.place text with | some (l, c) => s!":{l}:{c}" | none => ""
+      s!"err {JSON.placeText p}{place} {e.code} {oneLine e.reason}"
   match line.splitOn " " with
   | [depth, number, exponent, length, kind, hex] =>
     -- No literal of the case, nor its decimal form, is longer than this: a larger number limit means
@@ -917,7 +919,7 @@ def limitsLine (line : String) : String :=
     | none =>
       let bom := (beforeInvalid bytes).any (·.head? == some '\uFEFF')
       let start := if bom then "1:2" else "1:1"
-      let place := if kind == "parse" then start else "$"
+      let place := if kind == "parse" then start else s!"$:{start}"
       let over := ((beforeInvalid bytes).getD []).length - (if bom then 1 else 0) > L.maxTextLength
       if kind == "json-lines" then "skip the lines of a text that isn't UTF-8"
       else if over then s!"err {place} {Code.textTooLong} a text of more than {L.maxTextLength} characters"
@@ -926,9 +928,9 @@ def limitsLine (line : String) : String :=
       let t := s.toList
       match kind with
       | "parse" => parsed t (Parser.parseTextDocument L t)
-      | "json-read" => placed ((Haus.JSON.readHausJsonAt L t).map ([·]))
-      | "json-import" => placed (((Haus.JSON.readImport L t).map ([·])).mapError (([], ·)))
-      | "json-lines" => placed (Haus.JSON.readHausJsonLinesAt L t)
+      | "json-read" => placed t ((Haus.JSON.readHausJsonAt L t).map ([·]))
+      | "json-import" => placed t (((Haus.JSON.readImport L t).map ([·])).mapError (([], ·)))
+      | "json-lines" => placed t (Haus.JSON.readHausJsonLinesAt L t)
       | "write" =>
         match Parser.parseTextDocument {} t with
         | .error e => parsed t (.error e)

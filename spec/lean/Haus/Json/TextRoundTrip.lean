@@ -229,9 +229,9 @@ theorem escape_other {c : Char} (h1 : c ≠ '"') (h2 : c ≠ '\\') (h3 : c ≠ '
   unfold escape; split <;> simp_all
 
 /-- An escaped character reads back as itself. -/
-theorem strChars_escape {L : Limits} {strict : Bool} (c : Char) (f : Nat) (acc : List Char) (n : Nat) (r : Text)
+theorem strChars_escape {L : Limits} {strict : Bool} {q : Text} (c : Char) (f : Nat) (acc : List Char) (n : Nat) (r : Text)
     (hn : n ≤ L.maxTextLength) :
-    strChars L strict (f + 1) (escape c ++ r) acc n = strChars L strict f r (c :: acc) (n + 1) := by
+    strChars L strict q (f + 1) (escape c ++ r) acc n = strChars L strict q f r (c :: acc) (n + 1) := by
   have hn' : ¬ n > L.maxTextLength := by omega
   by_cases h1 : c = '"'
   · subst h1; simp [escape, strChars, hn']
@@ -261,9 +261,9 @@ theorem strChars_escape {L : Limits} {strict : Bool} (c : Char) (f : Nat) (acc :
     simp [strChars, hn', h2, hlt, hs]
 
 /-- A string's escaped characters read back as the string. -/
-theorem strChars_write {L : Limits} {strict : Bool} : ∀ (cs : List Char) (fuel : Nat) (acc : List Char) (n : Nat) (rest : Text),
+theorem strChars_write {L : Limits} {strict : Bool} {q : Text} : ∀ (cs : List Char) (fuel : Nat) (acc : List Char) (n : Nat) (rest : Text),
     n + cs.length ≤ L.maxTextLength → cs.length < fuel →
-    strChars L strict fuel (cs.flatMap escape ++ '"' :: rest) acc n = .ok (String.ofList (acc.reverse ++ cs), rest)
+    strChars L strict q fuel (cs.flatMap escape ++ '"' :: rest) acc n = .ok (String.ofList (acc.reverse ++ cs), rest)
   | [], fuel + 1, acc, n, rest, hl, _ => by
     have hn' : ¬ n > L.maxTextLength := by simp at hl; omega
     simp [strChars, hn']
@@ -273,8 +273,8 @@ theorem strChars_write {L : Limits} {strict : Bool} : ∀ (cs : List Char) (fuel
       strChars_write cs fuel (c :: acc) (n + 1) rest (by omega) (by omega)]
     simp
 
-theorem strChars_writeString {L : Limits} {strict : Bool} (s : String) (rest : Text) (h : s.length ≤ L.maxTextLength) :
-    strChars L strict (L.maxTextLength + 2) (s.toList.flatMap escape ++ '"' :: rest) [] 0 = .ok (s, rest) := by
+theorem strChars_writeString {L : Limits} {strict : Bool} {q : Text} (s : String) (rest : Text) (h : s.length ≤ L.maxTextLength) :
+    strChars L strict q (L.maxTextLength + 2) (s.toList.flatMap escape ++ '"' :: rest) [] 0 = .ok (s, rest) := by
   rw [strChars_write s.toList _ [] 0 rest (by simp [String.length_toList, h])
     (by rw [String.length_toList]; omega)]
   simp [String.ofList_toList]
@@ -460,7 +460,7 @@ theorem write_ne_nil {j : JSON} (h : WellFormed j) : write j ≠ [] := by
 /-! ## Reading what is written -/
 
 section
-variable {L : Limits} {strict : Bool}
+variable {L : Limits} {strict : Bool} {q : Text}
 
 theorem value_number {f d : Nat} {c : Char} {r : Text} (h : c = '-' ∨ isDigit c = true) :
     value L strict (f + 1) d (c :: r) = number L (c :: r) := by
@@ -565,7 +565,7 @@ theorem read_write : ∀ fuel : Nat,
         simp only at he
         have hx := hv x d ('}' :: rest) (hw (k, x) (by simp)) (hf (k, x) (by simp)) (by omega) numStop_brace
         rw [he, List.cons_append] at hx
-        have hsk := strChars_writeString (L := L) (strict := strict) k (':' :: c :: (r ++ '}' :: rest)) (hs (k, x) (by simp))
+        have hsk := fun q => strChars_writeString (L := L) (strict := strict) (q := q) k (':' :: c :: (r ++ '}' :: rest)) (hs (k, x) (by simp))
         simp only [List.cons_append, List.append_assoc, List.nil_append, he]
         rw [members, hsk]
         simp [hk (k, x) (by simp), skipWs_colon, skipWs_start hc, hx, skipWs_brace, bind, Except.bind]
@@ -591,7 +591,7 @@ theorem read_write : ∀ fuel : Nat,
           (fun z hz => hw z (by simp [hz])) (fun z hz => hs z (by simp [hz]))
           (fun z hz => hf z (by simp [hz])) (by omega)
         rw [hm', List.cons_append] at h2
-        have hsk := strChars_writeString (L := L) (strict := strict) k
+        have hsk := fun q => strChars_writeString (L := L) (strict := strict) (q := q) k
           (':' :: c :: (r ++ ',' :: '"' :: ((writeMembers (m :: ms)).tail ++ '}' :: rest))) (hs (k, x) (by simp))
         rw [hm']
         simp only [List.cons_append, List.append_assoc, List.nil_append, he]
@@ -689,13 +689,14 @@ theorem writeLines_splitOn : ∀ {js : List JSON}, (∀ j ∈ js, WellFormed j) 
 /-- The lines of written JSON Lines are the values' texts. -/
 theorem lines_writeLines {js : List JSON} (h : ∀ j ∈ js, WellFormed j) : lines (writeLines js) = js.map write := by
   unfold lines
-  rw [writeLines_splitOn h]
+  dsimp only
+  rw [writeLines_splitOn h, ite_eq_left (by simp), List.dropLast_concat]
   have hcr : (js.map write).map (fun l : Text => if l.getLast? = some '\r' then l.dropLast else l) = js.map write := by
     rw [List.map_map]
     apply List.map_congr_left
     intro j hj
     simp [write_last (h j hj)]
-  simp [hcr]
+  exact hcr
 
 /--
 **JSON Lines read back** (§16, "Streams"): reading the lines written for a
@@ -732,7 +733,7 @@ theorem parseLines_writeLines {js : List JSON} (hw : ∀ j ∈ js, WellFormed j)
 
 /-- A string read is within the length limit. -/
 theorem strChars_length : ∀ (fuel : Nat) (t : Text) (acc : List Char) (n : Nat) (s : String) (r : Text),
-    strChars L strict fuel t acc n = .ok (s, r) → acc.length = n → s.length ≤ L.maxTextLength
+    strChars L strict q fuel t acc n = .ok (s, r) → acc.length = n → s.length ≤ L.maxTextLength
   | 0, _, _, _, _, _, h, _ => by simp [strChars] at h
   | f + 1, t, acc, n, s, r, h, hn => by
     have ih := strChars_length f
@@ -814,7 +815,7 @@ theorem read_sound : ∀ fuel : Nat,
         · obtain ⟨xs, rfl, hxs⟩ := hi _ _ _ _ _ (by simp) h
           exact ⟨.arr _ (fun x hx => (hxs x hx).1), .arr _ _ (fun x hx => (hxs x hx).2)⟩
       · rename_i r0
-        cases hs : strChars L strict (L.maxTextLength + 2) r0 [] 0 with
+        cases hs : strChars L strict ('"' :: r0) (L.maxTextLength + 2) r0 [] 0 with
         | error e => rw [hs] at h; cases h
         | ok p =>
           rw [hs] at h
