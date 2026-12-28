@@ -101,7 +101,7 @@ pub const TimeType = struct {
     }
 };
 
-/// `@org/name`: npm's rules for scoped names, in lowercase (spec §13.3).
+/// `@org/name`, in lowercase (spec §13.3).
 pub fn isPackageName(name: []const u8) bool {
     return Reader.validPackageName(name);
 }
@@ -1113,10 +1113,10 @@ pub const Reader = struct {
         const c = s[0];
         if (!((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9'))) return false;
         for (s) |x| if (!isSegmentChar(x)) return false;
-        return !std.mem.eql(u8, s, "node_modules");
+        return true;
     }
 
-    /// `@org/name`: npm's rules for scoped names, in lowercase (spec §13.3).
+    /// `@org/name`, in lowercase (spec §13.3).
     pub fn validPackageName(name: []const u8) bool {
         if (name.len < 4 or name.len > 214 or name[0] != '@') return false;
         const slash = std.mem.indexOfScalar(u8, name, '/') orelse return false;
@@ -1168,7 +1168,7 @@ pub const Reader = struct {
                 r.p.pos = i;
                 const name, const major: ?[]const u8 = if (std.mem.indexOfScalarPos(u8, token, 1, '@')) |k| .{ token[0..k], token[k + 1 ..] } else .{ token, null };
                 if (!validPackageName(name)) {
-                    return r.fail(.@"unknown-module", module_at, "unknown module {s}: a package is @org/name, in lowercase letters, digits, -, . and _ (not node_modules)", .{errors.quoteText(&buf, token)});
+                    return r.fail(.@"unknown-module", module_at, "unknown module {s}: a package is @org/name, in lowercase letters, digits, -, . and _", .{errors.quoteText(&buf, token)});
                 }
                 if (major) |m| if (!validMajor(m)) {
                     return r.fail(.@"import-version", module_at, "{s}: expected a major version after '@', like @acme/x@1", .{errors.quoteText(&buf, token)});

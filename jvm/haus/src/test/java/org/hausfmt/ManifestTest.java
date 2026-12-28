@@ -105,12 +105,11 @@ class ManifestTest {
     }
     for (String bad : new String[] {
       "acme/common", "@acme", "@acme/", "@/common", "@Acme/common", "@acme/Common", "@acme/common/x",
-      "@acme/-common", "@acme/.common", "@acme/_common", "@node_modules/x", "@acme/node_modules",
+      "@acme/-common", "@acme/.common", "@acme/_common",
       "@acme/com mon", "@acme/cömmon", "@a/" + "x".repeat(212),
     }) {
       assertFalse(Manifest.isPackageName(bad), bad);
     }
-    assertTrue(Manifest.isPackageName("@acme/node_modules2"));
   }
 
   @Test
@@ -371,7 +370,7 @@ class ManifestTest {
 
   /**
    * Security round 2, R2-4: a jar's package is read from the jar its manifest is in: a schema.haus
-   * or package.json of the same resource name in an earlier entry of the class path isn't used.
+   * of the same resource name in an earlier entry of the class path isn't used. No other file of it is read.
    */
   @Test
   void aJarPackageIsReadBesideItsManifest() throws IOException {
@@ -379,15 +378,15 @@ class ManifestTest {
     try (java.util.jar.JarOutputStream out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
       for (String[] f : new String[][] {
           {"schemas/common/package.haus", "{ name: \"@acme/common\", version: \"1.2.0\" }"},
+          {"schemas/common/package.json", "{ \"version\": \"9.9.9\" }"},
           {"schemas/common/schema.haus", ADDRESS}}) {
         out.putNextEntry(new java.util.jar.JarEntry(f[0]));
         out.write(utf8(f[1]));
         out.closeEntry();
       }
     }
-    // An earlier entry with another schema.haus and package.json, but no manifest.
+    // An earlier entry with another schema.haus, but no manifest.
     write(temp.resolve("first/schemas/common/schema.haus"), "type Address = Int");
-    write(temp.resolve("first/schemas/common/package.json"), "{ \"version\": \"9.9.9\" }");
     URL[] path = {temp.resolve("first").toUri().toURL(), jar.toUri().toURL()};
     try (URLClassLoader loader = new URLClassLoader(path, null)) {
       HausPackage common = HausPackage.readResources(loader, "schemas/common");

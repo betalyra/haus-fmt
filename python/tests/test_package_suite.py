@@ -2,19 +2,16 @@
 
 Each case is a file tree written into a fresh temporary directory, a root
 schema file loaded with `load_schema`, and the result. Python gives packages
-explicitly (`packages=`, `package_folders=`) and reads no `node_modules`; no
-implementation searches for packages, so every case is `core`. Of the version
-cases (`should: True`), it runs the explicit ones: the version of a
-`package.json` next to a given package's manifest is checked (spec §13.3).
+explicitly (`packages=`, `package_folders=`).
 `rootDir` is the `root` option. Cases with `os: "unix"` are skipped on
 Windows, and those that set permissions (`Mode`) when running as root. Cases
 with a `Fifo` run with a timeout: a resolver that opened it blocking would hang.
 
-The core cases that give packages run a second time with each package and
+The cases that give packages run a second time with each package and
 folder given as a file tree in code (`DirTree`, an `importlib.resources`
 `Traversable` that isn't a path and follows no links; spec §13.3,
 `packages.explicit.file-tree`). The skips are listed by pytest, and
-`test_the_suite_runs_core_cases` counts them.
+`test_the_suite_runs` counts them.
 """
 
 from __future__ import annotations
@@ -39,21 +36,12 @@ from haus.schema import HausSchemaFileError, PackageSource, load_schema, parse_s
 
 CASES = Path(__file__).resolve().parents[2] / "test-suite" / "packages" / "cases.haus"
 RULES = CASES.with_name("rules.haus")
-DEPENDENCIES = ("dependencies", "peerDependencies", "devDependencies", "optionalDependencies")
 TIMEOUT = 5.0
 """Seconds a case with a FIFO may take: one that blocks on opening it fails."""
 
 
 @dataclass(frozen=True, slots=True)
 class Explicit:
-    packages: tuple[str, ...]
-    folders: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class Npm:
-    """`node_modules`, together with the packages given explicitly."""
-
     packages: tuple[str, ...]
     folders: tuple[str, ...]
 
@@ -96,12 +84,9 @@ class Case:
     root: str
     root_dir: str | None
     """The build's `root` option, relative to the temporary directory."""
-    ecosystem: str
     os: str | None
-    mode: Explicit | Npm
+    mode: Explicit
     expect: Ok | Err
-    should: bool
-    """The version check, which implementations SHOULD make (spec §13.3)."""
 
     def has(self, tag: str) -> bool:
         return any(f.tag == tag for f in self.files)
@@ -129,12 +114,8 @@ def optional(value: Value | None) -> str | None:
     return None if value is None else text(value)
 
 
-def mode(value: Value) -> Explicit | Npm:
+def mode(value: Value) -> Explicit:
     match value:
-        case Variant("Npm", ()):
-            return Npm((), ())
-        case Variant("Npm", (Record(f),)):
-            return Npm(strings(f.get("packages")), strings(f.get("folders")))
         case Variant("Explicit", (Record(f),)):
             return Explicit(strings(f.get("packages")), strings(f.get("folders")))
         case _:
@@ -151,16 +132,6 @@ def expect(value: Value) -> Ok | Err:
             raise ValueError(f"not an expectation: {haus.canonical(value)}")
 
 
-def flag(value: Value | None) -> bool:
-    match value:
-        case None | Variant("False", ()):
-            return False
-        case Variant("True", ()):
-            return True
-        case _:
-            raise ValueError(f"not a Bool: {haus.canonical(value)}")
-
-
 def read_cases(path: Path = CASES) -> list[Case]:
     cases: list[Case] = []
     for v in haus.parse_all(path.read_text("utf-8")):
@@ -174,15 +145,11 @@ def read_cases(path: Path = CASES) -> list[Case]:
                     tuple(file for file in files.items if isinstance(file, Variant)),
                     text(f.get("root")),
                     optional(f.get("rootDir")),
-                    text(f.get("ecosystem")),
                     optional(f.get("os")),
                     mode(f["mode"]),
                     expect(f["expect"]),
-                    flag(f.get("should")),
                 )
                 assert not {"shapeOnly", "withRule"} & f.keys(), case.name
-                assert case.ecosystem in ("core", "npm", "cargo"), case.name
-                assert (case.ecosystem == "npm") == isinstance(case.mode, Npm), case.name
                 assert case.os in (None, "unix"), case.name
                 cases.append(case)
             case _:
@@ -209,10 +176,6 @@ def write_tree(root: Path, files: tuple[Variant, ...]) -> None:
                 manifest = f"{{ name: {json.dumps(name)}, version: {json.dumps(version)} }}"
                 write(root / directory / "package.haus", manifest)
                 write(root / directory / "schema.haus", schema)
-            case Variant("Npm", (String(directory), Record(fields))):
-                package: dict[str, object] = {k: text(fields[k]) for k in ("name", "version") if k in fields}
-                package |= {k: dict.fromkeys(strings(fields[k]), "*") for k in DEPENDENCIES if k in fields}
-                write(root / directory / "package.json", json.dumps(package, indent=2))
             case Variant("Link", (String(path), String(target))):
                 link = root / path
                 link.parent.mkdir(parents=True, exist_ok=True)
@@ -296,7 +259,7 @@ BROKEN: dict[str, str] = {}
 TREE_SKIPPED: dict[str, str] = {
     "folder-subdirectory-is-a-link": "the folder's subdirectory is a link, and a file tree follows no links",
 }
-"""Core cases that don't run with packages given as file trees, by name, and why."""
+"""Cases that don't run with packages given as file trees, by name, and why."""
 
 ALL = read_cases()
 WINDOWS = sys.platform == "win32"
@@ -304,8 +267,6 @@ AS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
 
 
 def skipped(case: Case) -> str | None:
-    if case.ecosystem != "core":
-        return f"{case.ecosystem} ecosystem: Python reads no node_modules (spec §13.3, ecosystems)"
     if case.os == "unix" and WINDOWS:
         return "a Unix-only case (os: unix)"
     if case.has("Mode") and AS_ROOT:
@@ -315,20 +276,17 @@ def skipped(case: Case) -> str | None:
 
 SKIPPED = {c.name: why for c in ALL if (why := skipped(c)) is not None}
 RUN = [c for c in ALL if c.name not in SKIPPED]
-TREES = [c for c in RUN if isinstance(c.mode, Explicit) and (c.mode.packages or c.mode.folders)]
+TREES = [c for c in RUN if c.mode.packages or c.mode.folders]
 
 
-def test_the_suite_runs_core_cases() -> None:
+def test_the_suite_runs() -> None:
     print(
-        f"package suite: {len(ALL)} cases, {len(RUN)} run (core), {len(SKIPPED)} skipped"
+        f"package suite: {len(ALL)} cases, {len(RUN)} run, {len(SKIPPED)} skipped"
         f" for the OS or the user; {len(TREES) - len(TREE_SKIPPED)} run again with file trees"
     )
-    assert len(ALL) >= 104, "test-suite/packages/cases.haus has 104 cases or more"
+    assert len(ALL) == 107, "test-suite/packages/cases.haus has 107 cases"
     assert len(RUN) > len(ALL) // 2, "most cases run on every system"
-    # No implementation searches for packages (packages.md §2): every case is core.
-    assert all(c.ecosystem == "core" for c in ALL)
     assert len({c.name for c in ALL}) == len(ALL), "case names are unique"
-    assert all(isinstance(c.mode, Explicit) for c in RUN)
     assert set(TREE_SKIPPED) <= {c.name for c in TREES}
 
 
@@ -395,7 +353,6 @@ def check(case: Case, tmp_path: Path, packages: list[PackageSource], folders: li
 
 
 def run_case(case: Case, tmp_path: Path, given: Callable[[Path], PackageSource]) -> None:
-    assert isinstance(case.mode, Explicit)
     write_tree(tmp_path, case.files)
     try:
         packages = [given(tmp_path / p) for p in case.mode.packages]
@@ -425,7 +382,6 @@ RULE_CASES = read_cases(RULES)
 
 def test_the_rules_cases_are_read() -> None:
     assert len(RULE_CASES) >= 20, "test-suite/packages/rules.haus has 20 cases or more"
-    assert all(c.ecosystem == "core" and isinstance(c.mode, Explicit) for c in RULE_CASES)
 
 
 @pytest.mark.parametrize("case", [pytest.param(c, id=c.name, marks=marks(c, SKIPPED)) for c in RULE_CASES])

@@ -182,11 +182,8 @@ def _listed(names: Iterable[str]) -> str:
 _MAX_RESOLVER_MESSAGE = 4096
 """The characters shown of a resolver's own message, which may name several files."""
 _PACKAGE_OR_FILE = re.compile(r"@[^/]+/|\.\.?/")
-_PACKAGE_IMPORT = re.compile(
-    r"(@(?!node_modules/)[a-z0-9][a-z0-9._-]*/(?!node_modules(?:@|\Z))[a-z0-9][a-z0-9._-]*)(?:@([0-9]+))?"
-)
-"""A package import, its name and its major version: npm's rules for scoped names, in lowercase, no part
-`node_modules` (spec §13.3)."""
+_PACKAGE_IMPORT = re.compile(r"(@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)(?:@([0-9]+))?")
+"""A package import, its name in lowercase and its major version (spec §13.3)."""
 _PACKAGE_ID = re.compile(r"(@[^@/]+/[^@/]+)@[0-9]+")
 """The id of a package's schema, `@org/name@major`, with the package's name."""
 
@@ -325,8 +322,7 @@ class _Loader:
         if module.startswith("@") and not _PACKAGE_IMPORT.fullmatch(module):
             fail(
                 "unknown-module",
-                f"unknown module {escape(module)}: a package name is @org/name in lowercase (a-z, 0-9, -, ., _),"
-                " and no part is node_modules",
+                f"unknown module {escape(module)}: a package name is @org/name in lowercase (a-z, 0-9, -, ., _)",
                 imp.pos,
             )
         r = self.resolve(file, imp)

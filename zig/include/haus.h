@@ -312,7 +312,7 @@ int haus_to_haus_json(const haus_value *v, char **out, size_t *out_len, haus_err
 int haus_schema_load(const char *text, size_t len, haus_schema **out, haus_error *err);
 
 /* A package given as files in memory (spec §13.3, a file tree): its
- * package.haus and schema.haus, maybe a package.json. Copied by the build. */
+ * package.haus and schema.haus. Copied by the build. */
 typedef struct haus_package_file {
     const char *name;       /* "package.haus", NUL-terminated */
     const uint8_t *bytes;
@@ -326,8 +326,7 @@ typedef struct haus_package_tree {
 } haus_package_tree;
 
 /* A package given as a value (packages.md §3): a manifest's text and a
- * schema's text, from anywhere. No files: no package.json. Copied by the
- * build. */
+ * schema's text, from anywhere. Copied by the build. */
 typedef struct haus_package_value {
     const char *manifest; size_t manifest_len;
     const char *schema; size_t schema_len;
@@ -338,14 +337,13 @@ typedef struct haus_build_options {
     const char *const *folders; size_t folders_len;   /* folders of package directories */
     const haus_package_tree *trees; size_t trees_len;
     const char *root;           /* the build's root; NULL: the entry file's directory */
-    int skip_version_check;     /* 0: check a manifest's version against its package.json */
     const haus_package_value *values; size_t values_len;  /* packages given as values */
     const void *reserved[8];
 } haus_build_options;
 
 /* Builds the schema of the schema file at the path entry, with what it
- * imports (spec §13.3, packages.md). options may be NULL. This binding
- * never looks in node_modules: packages are the ones given, and the
+ * imports (spec §13.3, packages.md). options may be NULL. Packages
+ * are the ones given: nothing is searched for. The
  * official packages (@haus-fmt/money, @haus-fmt/geo, @haus-fmt/net) are
  * built in. Every schema's rules, a package's too (in its schema.haus), are
  * checked when decoding, encoding and checking with the schema's types

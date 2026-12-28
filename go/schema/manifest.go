@@ -78,7 +78,7 @@ func parseManifest(text []byte) (m Manifest, why string) {
 	}
 	if !isPackageName(name) {
 		return Manifest{}, `"` + quote(name) + fmt.Sprintf(`" is not a package name: @org/name in lowercase, each part starting with a letter or digit, `+
-			"made of a-z, 0-9, -, . and _, and not node_modules, at most %d characters", maxName)
+			"made of a-z, 0-9, -, . and _, at most %d characters", maxName)
 	}
 	if strings.HasPrefix(name, officialScope) && !slices.Contains(officialNames, name) {
 		return Manifest{}, `"` + quote(name) + `" is not a package name: the scope ` + officialScope +
@@ -113,14 +113,14 @@ func hasRulesField(manifest string) bool {
 	return has
 }
 
-// maxName is the longest package name (npm's limit).
+// maxName is the longest package name (spec §13.3).
 const maxName = 214
 
-// isPackageName reports whether name is @org/name (spec §13.3): npm's rules
-// for scoped names in lowercase.
+// isPackageName reports whether name is @org/name in lowercase (spec
+// §13.3).
 func isPackageName(name string) bool {
 	segment := func(s string) bool {
-		if s == "" || s == "node_modules" || !isLower(s[0]) && !isDigit(s[0]) {
+		if s == "" || !isLower(s[0]) && !isDigit(s[0]) {
 			return false
 		}
 		for i := 0; i < len(s); i++ {

@@ -1111,25 +1111,6 @@ fn jsonSuite() !void {
 
 // ── packages (test-suite/packages) ───────────────────────────
 
-/// A JSON value of a `package.json` from a case's haus value: a list of
-/// names is an object from the names to "*".
-fn packageJsonValue(arena: Allocator, out: *std.ArrayList(u8), val: Value) !void {
-    switch (val) {
-        .string => |s| try haus.json.appendString(arena, out, s),
-        .number => |n| try out.appendSlice(arena, n),
-        .array => |names| {
-            try out.append(arena, '{');
-            for (names, 0..) |n, i| {
-                if (i > 0) try out.append(arena, ',');
-                try haus.json.appendString(arena, out, n.string);
-                try out.appendSlice(arena, ":\"*\"");
-            }
-            try out.append(arena, '}');
-        },
-        else => try haus.json.appendHausValue(arena, out, val),
-    }
-}
-
 fn writeCaseFile(dir: std.Io.Dir, sub: []const u8, bytes: []const u8) !void {
     if (std.fs.path.dirname(sub)) |parent| try dir.createDirPath(io, parent);
     try dir.writeFile(io, .{ .sub_path = sub, .data = bytes });
@@ -1199,17 +1180,6 @@ fn writeTree(arena: Allocator, case_dir: []const u8, case: Value) ![]const []con
             try manifest.appendSlice(arena, " }");
             try writeCaseFile(dir, try std.fmt.allocPrint(arena, "{s}/package.haus", .{x.args[0].string}), manifest.items);
             try writeCaseFile(dir, try std.fmt.allocPrint(arena, "{s}/schema.haus", .{x.args[0].string}), x.args[3].string);
-        } else if (std.mem.eql(u8, x.tag, "Npm")) {
-            var out: std.ArrayList(u8) = .empty;
-            try out.append(arena, '{');
-            for (x.args[1].record, 0..) |field, i| {
-                if (i > 0) try out.append(arena, ',');
-                try haus.json.appendString(arena, &out, field.key);
-                try out.append(arena, ':');
-                try packageJsonValue(arena, &out, field.value);
-            }
-            try out.append(arena, '}');
-            try writeCaseFile(dir, try std.fmt.allocPrint(arena, "{s}/package.json", .{x.args[0].string}), out.items);
         } else if (std.mem.eql(u8, x.tag, "Link")) {
             try links.append(arena, x);
         } else return error.UnknownFileEntry;
@@ -1371,7 +1341,7 @@ fn packagesSuite() !void {
     // At least the cases test-suite/README.md counted when this was
     // written: a file the reader stops in would otherwise go unnoticed,
     // and new cases need no change here.
-    try packageFile("packages/cases.haus", "haus-zig-packages", 104);
+    try packageFile("packages/cases.haus", "haus-zig-packages", 107);
     try packageFile("packages/rules.haus", "haus-zig-rules", 20);
 }
 
@@ -1381,7 +1351,6 @@ fn packageFile(comptime file: []const u8, comptime dir_name: []const u8, at_leas
     const arena = arena_state.allocator();
     var tally = Tally{ .name = file };
     var as_trees = Tally{ .name = file ++ ", packages given as file trees" };
-    var other_ecosystem: usize = 0;
     var other_os: usize = 0;
     var as_root: usize = 0;
     // A fresh directory for the trees (left in place: nothing is deleted).
@@ -1393,12 +1362,6 @@ fn packageFile(comptime file: []const u8, comptime dir_name: []const u8, at_leas
     for (cases, 0..) |case, i| {
         const fields = case.variant.args[0];
         const name = get(fields, "name").?.string;
-        // Only the core rules: this binding belongs to no package
-        // manager's ecosystem, and never reads node_modules.
-        if (!std.mem.eql(u8, get(fields, "ecosystem").?.string, "core")) {
-            other_ecosystem += 1;
-            continue;
-        }
         if (get(fields, "os")) |os| if (std.mem.eql(u8, os.string, "unix") and is_windows) {
             other_os += 1;
             continue;
@@ -1423,7 +1386,7 @@ fn packageFile(comptime file: []const u8, comptime dir_name: []const u8, at_leas
         const why_tree = runCase(arena, case_dir, fields, true) catch |e| try std.fmt.allocPrint(arena, "adapter error {s}", .{@errorName(e)});
         if (!isSkipped(why_tree)) as_trees.check(why_tree == null, "{s}: {s}", .{ name, why_tree orelse "" });
     }
-    try stdout.print("  ({d} cases of other ecosystems (npm, cargo), {d} Unix-only cases on Windows, {d} permission cases as root: skipped)\n", .{ other_ecosystem, other_os, as_root });
+    try stdout.print("  ({d} Unix-only cases on Windows, {d} permission cases as root: skipped)\n", .{ other_os, as_root });
     try tally.report();
     try as_trees.report();
 }

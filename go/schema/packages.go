@@ -69,8 +69,8 @@ func newKey(dir string) string {
 // database, memory). The manifest is checked as one read from a directory
 // is (package-manifest: one record with a name and a version, at most 64
 // KiB; a manifest with the rules field of draft 0.2 is package-manifest when
-// a compile reaches the package), and the schema's size (file-too-large over 1 MiB). It has no files, so no
-// file rule applies, nor the version check of a package manager.
+// a compile reaches the package), and the schema's size (file-too-large over
+// 1 MiB). It has no files, so no file rule applies.
 func NewPackage(manifest, schema []byte) (Package, error) {
 	m, err := manifestOf(manifest)
 	if err != nil {
@@ -120,9 +120,9 @@ func (p Package) Manifest() Manifest {
 }
 
 // Skipped returns why a subdirectory of a folder that [ReadPackages] read
-// isn't a package (its manifest can't be read, or its package.json gives
-// another version), or nil for a package. A compile given such a value
-// uses no package from it, and names it when an import isn't found.
+// isn't a package (its manifest can't be read or is invalid), or nil for a
+// package. A compile given such a value uses no package from it, and names
+// it when an import isn't found.
 func (p Package) Skipped() error {
 	if p.p == nil {
 		return nil
@@ -155,10 +155,9 @@ func (p Package) WithDependencies(deps ...Package) Package {
 // ReadPackage reads the package in dir (spec/packages.md §2, "Packages read
 // from directories"): its package.haus and schema.haus, which must be
 // regular files and not symbolic links (dir may be one), within their
-// limits, spelled exactly; and the version of a package.json beside the
-// manifest, if it gives one, must be the manifest's (package-version). A
-// directory without a manifest is import-not-found. Messages show its
-// files relative to dir's parent (money/package.haus).
+// limits, spelled exactly. No other file there is read. A directory without
+// a manifest is import-not-found. Messages show its files relative to dir's
+// parent (money/package.haus).
 func ReadPackage(dir string) (Package, error) {
 	resolved, err := realPath(dir)
 	if err != nil {
@@ -201,25 +200,12 @@ func ReadPackageFS(fsys fs.FS, dir string) (Package, error) {
 	return Package{d}, nil
 }
 
-// readPackage reads the package at: its manifest and the version beside it
-// (errors), and its schema (an error kept in schemaErr, but for one of the
-// whole build, tooMany).
+// readPackage reads the package at: its manifest (an error), and its schema
+// (an error kept in schemaErr, but for one of the whole build, tooMany).
 func readPackage(at place, files *fileCache, dir string) (*pkgData, error) {
 	m, text, err := files.manifest(at)
 	if err != nil {
 		return nil, err
-	}
-	version, ok, err := files.lenientVersion(at)
-	if err != nil {
-		return nil, err
-	}
-	if ok && version != m.Version {
-		if isSemver(version) {
-			return nil, newError(haus.CodePackageVersion, "the package.haus of %s says version %s, its package manager %s (%s)",
-				m.Name, quote(m.Version), quote(version), dir)
-		}
-		return nil, newError(haus.CodePackageVersion, "the package.haus of %s says version %s, and the version its package "+
-			"manager gives isn't a semantic version (%s)", m.Name, quote(m.Version), dir)
 	}
 	d := &pkgData{manifest: m, manifestText: text, dir: dir, key: newKey(dir)}
 	d.schemaText, d.schemaErr = files.schemaText(at, SchemaFile, kindPackageSchema, func() string {
@@ -237,11 +223,10 @@ func readPackage(at place, files *fileCache, dir string) (*pkgData, error) {
 // import-not-found, one with more than [MaxFolderEntries] entries
 // too-many-files, and so is one whose packages have more than [MaxTexts]
 // bytes of files or [MaxEntries] entries together. A subdirectory whose
-// manifest is invalid, or whose package.json gives another version, is in
-// the list as a value whose [Package.Skipped] says why: a compile uses no
-// package from it, and an import that isn't found names it by the last name of the folder's real
-// path and its own (schemas/broken), however the folder was given. A
-// package found in a folder doesn't replace one given by its directory.
+// manifest can't be read or is invalid is in the list as a value whose
+// [Package.Skipped] says why: a compile uses no package from it, and an
+// import that isn't found names it by the last name of the folder's real
+// path and its own (schemas/broken), however the folder was given. A package found in a folder doesn't replace one given by its directory.
 func ReadPackages(folder string) ([]Package, error) {
 	resolvedFolder, err := realPath(folder)
 	if err != nil {
@@ -347,26 +332,6 @@ func lastNames(dir string) string {
 		return shown(dir)
 	}
 	return shown(filepath.Join(filepath.Base(filepath.Dir(dir)), filepath.Base(dir)))
-}
-
-// lenientVersion returns the version of the package.json beside the manifest
-// of a package read from files, if it gives one. Such a package.json only
-// gives a version: one that can't be read (a link, not a regular file, too
-// large, not JSON) is ignored, and is no error (spec/packages.md §4), but
-// for one over what the build may read or list together.
-func (c *fileCache) lenientVersion(at place) (version string, ok bool, err error) {
-	v, _, err := c.packageJSON(at)
-	version, ok = member(v, "version").(string)
-	return version, ok, err
-}
-
-// member returns the member key of a JSON object (the last one, as
-// encoding/json and JSON.parse keep), or nil.
-func member(doc any, key string) any {
-	if obj, ok := doc.(map[string]any); ok {
-		return obj[key]
-	}
-	return nil
 }
 
 func codeOf(err error) haus.ErrorCode {

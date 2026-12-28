@@ -91,15 +91,8 @@ ErrorCode: TypeAlias = Literal[
     "import-version",
     "import-cycle",
     "duplicate-package",
-    "undeclared-package",
     "package-manifest",
-    "package-version",
     "package-path",
-    "package-name",
-    "package-crate",
-    "package-install-script",
-    "package-files",
-    "package-wrapper",
     "codec-unreachable",
     "file-too-large",
     "too-many-files",
@@ -304,32 +297,15 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "import-cycle": ErrorInfo("imports", "Move the shared types to a file both import."),
         "duplicate-package": ErrorInfo(
             "imports",
-            "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`.",
+            "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in.",
         ),
-        "undeclared-package": ErrorInfo("imports", "Declare the package as a dependency in the wrapper."),
         "package-manifest": ErrorInfo(
             "imports", 'Write `{ name: "@org/name", version: "1.2.0" }`, in lowercase, with a full version.'
         ),
-        "package-version": ErrorInfo("imports", "Release both with the same version: change them together."),
         "package-path": ErrorInfo(
             "imports",
             "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too.",
         ),
-        "package-name": ErrorInfo(
-            "imports", "Publish the package under its manifest's name: make the `name` of `package.json` the same."
-        ),
-        "package-crate": ErrorInfo(
-            "imports",
-            "Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names.",
-        ),
-        "package-install-script": ErrorInfo(
-            "imports",
-            "Remove the script: a schema package is its manifest and its schema (its rules are in the schema), and needs nothing run.",
-        ),
-        "package-files": ErrorInfo(
-            "imports", "List `package.haus` and `schema.haus` in what the package manager ships."
-        ),
-        "package-wrapper": ErrorInfo("imports", "Fix the file so that its package manager can read it."),
         "codec-unreachable": ErrorInfo(
             "imports",
             "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs.",

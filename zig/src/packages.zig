@@ -1,5 +1,5 @@
 //! Schema imports of packages and files (spec §13.3) and the package layer
-//! (spec/packages.md 0.3): building a schema from an entry file, finding
+//! (spec/packages.md 0.4): building a schema from an entry file, finding
 //! the packages it imports among the official packages built in
 //! (`official.zig`), the packages given as values (`Package`: plain data,
 //! or a library's bundle) and those given explicitly (directories, folders
@@ -16,16 +16,15 @@
 //! of the packages and schema files the schema reaches (and the manifests
 //! of a folder's subdirectories).
 //!
-//! This binding belongs to no package manager's ecosystem: it never looks
-//! in `node_modules` (spec §13.3, "Installed packages"), and so never reads
-//! a project's `package.json` either. Packages are the ones given.
+//! Packages are the ones given: nothing is searched for, and no other file
+//! of a package is read.
 //!
 //! Every file is read at most once, by its real path, and none once the
 //! schema has as many files as it may; it is a regular file opened without
 //! following a link at its last name and without blocking (`files.zig`).
 //! Every directory is listed at most once. Every name the build looks up
-//! (the names of a relative import, `package.haus`, `schema.haus`,
-//! `package.json`) is matched against its directory's listing, spelled
+//! (the names of a relative import, `package.haus`, `schema.haus`)
+//! is matched against its directory's listing, spelled
 //! exactly; a relative import of a file reached before looks at nothing.
 //! Only the entry file and the `root` option are resolved to real paths
 //! (they may be reached through links); a relative import follows no link
@@ -43,19 +42,17 @@ const schema_mod = @import("schema.zig");
 const Schema = schema_mod.Schema;
 const Module = schema_mod.Module;
 const decoding = @import("decode.zig");
-const json = @import("json.zig");
 const files = @import("files.zig");
 const Read = files.Read;
 const official = @import("official.zig");
 
 /// A package given as a value (packages.md §3): its manifest's text and its
 /// schema's text (its rules in it), checked as a package read from a
-/// directory is, except for what concerns files (no links, no
-/// `package.json`). A library that publishes a schema package exports one
-/// as its **bundle**, with the bundles of the packages its schema imports
-/// (`imports`, its direct dependencies). A bundle never carries an official
-/// package: a schema that imports one names it, and the built-in one is
-/// used.
+/// directory is, except for what concerns files (no links). A library that
+/// publishes a schema package exports one as its **bundle**, with the bundles
+/// of the packages its schema imports (`imports`, its direct dependencies).
+/// A bundle never carries an official package: a schema that imports one
+/// names it, and the built-in one is used.
 ///
 ///     pub const bundle: haus.Package = .{
 ///         .manifest = @embedFile("package.haus"),
@@ -93,14 +90,12 @@ pub const Options = struct {
     /// directory above it), whatever the working directory. Without it,
     /// the root is the directory of the entry file's real path.
     root: ?[]const u8 = null,
-    /// Check a manifest's version against its `package.json` (SHOULD).
-    check_versions: bool = true,
     max_manifest: usize = 64 * 1024,
     max_file: usize = 1024 * 1024,
     max_folder_entries: usize = 4096,
     max_schema_files: usize = 256,
-    /// Bytes of all the texts of a build together: schema files, manifests
-    /// and `package.json` files, read or given, those built in left out.
+    /// Bytes of all the texts of a build together: schema files and
+    /// manifests, read or given, those built in left out.
     max_total_bytes: usize = 16 * 1024 * 1024,
     /// Entries of all the directories a build lists to check how names are
     /// spelled, together; the folders of packages have a limit of their own.
@@ -113,8 +108,7 @@ pub const Options = struct {
 /// inside a Zig package: files embedded in the program (`@embedFile`), or
 /// a directory handle, such as a build dependency's directory. The tree is
 /// a package under the rules of a directory: its `package.haus` and
-/// `schema.haus` (and a `package.json` beside them for the version check),
-/// spelled exactly, regular files and no links, within the limits.
+/// `schema.haus`, spelled exactly, regular files and no links, within the limits.
 pub const Tree = struct {
     /// How messages name the package (`@acme/orders (embedded)`).
     shown: []const u8,
@@ -124,7 +118,7 @@ pub const Tree = struct {
 
     pub const Source = union(enum) {
         /// The files of the package by their exact names: `package.haus`,
-        /// `schema.haus`, `package.json`. Such a tree can't hold links.
+        /// `schema.haus`. Such a tree can't hold links.
         files: []const File,
         /// A directory: its files are read as a package directory's are,
         /// without following links. It must have been opened with
@@ -412,8 +406,8 @@ pub const Build = struct {
         return b.readCounted(Io.Dir.cwd(), path, limit);
     }
 
-    /// Reads a file of a package (`package.haus`, `schema.haus`,
-    /// `package.json`), from its directory or its tree.
+    /// Reads a file of a package (`package.haus`, `schema.haus`),
+    /// from its directory or its tree.
     fn readPackageFile(b: *Build, p: *const Pkg, name: []const u8, limit: usize) Error!Read {
         // A value or a built-in package has no files but its texts.
         if (p.origin != .files) return .missing;
@@ -750,7 +744,6 @@ pub const Build = struct {
             .link, .not_regular => return b.fail(.@"package-path", "the package.haus of {s} is a link or not a regular file: it is not read", .{b.quotePath(shown)}),
         };
         try b.setManifest(p, manifest);
-        if (b.options.check_versions) try b.checkVersionBeside(p);
         try b.by_dir.put(b.arena(), dir, p);
         return p;
     }
@@ -822,24 +815,6 @@ pub const Build = struct {
     fn builtInVersion(b: *Build, o: *const official.File) []const u8 {
         const m = parseManifest(b.arena(), o.manifest) orelse return "";
         return m.version;
-    }
-
-    /// The version of a `package.json` beside the manifest, read leniently
-    /// (spec §13.3, "Package versions"): one that can't be read (a link,
-    /// not a regular file, too large, not JSON) is ignored; one whose
-    /// `version` is a string other than the manifest's is `package-version`.
-    fn checkVersionBeside(b: *Build, p: *Pkg) Error!void {
-        const bytes = switch (try b.readPackageFile(p, "package.json", b.options.max_file)) {
-            .bytes => |t| t,
-            else => return,
-        };
-        const j = json.parse(b.arena(), b.gpa, bytes, 512, .{}) catch return;
-        if (j.get("version")) |ver| if (ver == .string) {
-            if (!std.mem.eql(u8, ver.string, p.version)) {
-                if (validSemver(ver.string)) return b.fail(.@"package-version", "the package.haus of {s} says {s}, its package.json {s}", .{ b.quote(p.name), b.quote(p.version), b.quote(ver.string) });
-                return b.fail(.@"package-version", "the package.haus of {s} says {s}, its package.json another version that isn't a valid version", .{ b.quote(p.name), b.quote(p.version) });
-            }
-        };
     }
 
     fn addExplicit(b: *Build, p: *Pkg) Error!void {
@@ -1186,14 +1161,15 @@ test "a package given as embedded files" {
     try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .trees = &.{wrong}, .diagnostic = &d }));
     try testing.expectEqual(Code.@"import-not-found", d.code);
 
-    // The version beside the manifest is checked, as in a directory.
-    const versioned: Tree = .{ .shown = "@acme/orders (embedded)", .source = .{ .files = &.{
+    // No other file of the tree is read.
+    const other: Tree = .{ .shown = "@acme/orders (embedded)", .source = .{ .files = &.{
         .{ .name = "package.haus", .bytes = "{ name: \"@acme/orders\", version: \"1.2.0\" }" },
         .{ .name = "schema.haus", .bytes = "type Order = { id: Int }" },
         .{ .name = "package.json", .bytes = "{ \"version\": \"1.3.0\" }" },
     } } };
-    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .trees = &.{versioned}, .diagnostic = &d }));
-    try testing.expectEqual(Code.@"package-version", d.code);
+    const c = try build(testing.allocator, io, entry, .{ .trees = &.{other} });
+    defer c.deinit();
+    try testing.expectEqualStrings("@acme/orders@1.2.0", (try c.packageList(c.arena()))[0]);
 }
 
 test "packages as values, bundles, a package's rules in its schema, the official packages" {
@@ -1714,7 +1690,7 @@ test "the texts of a build are limited together, whatever they are read from" {
     }
     const manifest = "{ name: \"@acme/ids\", version: \"1.0.0\" }";
     const schema = "type Id = Int";
-    const beside = "{ \"version\": \"1.0.0\" }";
+    const beside = "not read, so not counted";
     const app = "import ./x (X)\nimport @acme/ids (Id)\nimport std/uuid (Uuid)\nimport @haus-fmt/money (Money)\ntype Root = Id";
     const x = "type X = Int";
     try tmp.dir.createDirPath(io, "schemas/ids");
@@ -1730,8 +1706,8 @@ test "the texts of a build are limited together, whatever they are read from" {
     const tree: Tree = .{ .shown = "ids", .source = .{ .files = &.{
         .{ .name = "package.haus", .bytes = manifest }, .{ .name = "package.json", .bytes = beside }, .{ .name = "schema.haus", .bytes = schema },
     } } };
-    const files_size = app.len + x.len + manifest.len + beside.len + schema.len;
-    for ([_]Options{ .{ .packages = &.{dir} }, .{ .folders = &.{folder} }, .{ .trees = &.{tree} }, .{ .values = &.{ &value, &value } } }, [_]usize{ files_size, files_size, files_size, files_size - beside.len }) |given, size| {
+    const size = app.len + x.len + manifest.len + schema.len;
+    for ([_]Options{ .{ .packages = &.{dir} }, .{ .folders = &.{folder} }, .{ .trees = &.{tree} }, .{ .values = &.{ &value, &value } } }) |given| {
         var options = given;
         options.max_total_bytes = size;
         try testing.expectEqual(null, try codeOfBuild(entry, options));

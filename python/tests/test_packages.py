@@ -526,15 +526,12 @@ def test_package_imports_are_lowercase(module: str) -> None:
         assert info.value.code == "unknown-module"
 
 
-def test_names_follow_npm_rules_for_new_names(tmp_path: Path) -> None:
+def test_the_names_of_packages(tmp_path: Path) -> None:
     resolver = FileResolver(tmp_path, [package(tmp_path / "m", "@acme/m1._-x")])
     compile_schema("import @acme/m1._-x@1 (Money)\ntype Root = Money", resolver=resolver)
-    # `~` isn't allowed in new npm names, and `node_modules` is no name.
-    for name in ["@acme/m~1", "@node_modules/money", "@acme/node_modules"]:
-        resolver = FileResolver(tmp_path, [package(tmp_path / name[1:], name)])
-        assert "isn't @org/name" in failure("package-manifest", USE, resolver)
-        assert compile_error(f"import {name} (Money)\ntype Root = Money").code == "unknown-module"
-    compile_error("import @acme/node_modules.x (Money)\ntype Root = Money", "import-not-found")
+    resolver = FileResolver(tmp_path, [package(tmp_path / "m~1", "@acme/m~1")])
+    assert "isn't @org/name" in failure("package-manifest", USE, resolver)
+    compile_error("import @acme/m~1 (Money)\ntype Root = Money", "unknown-module")
 
 
 def compile_error(text: str, code: str | None = None) -> HausSchemaFileError:
@@ -852,43 +849,6 @@ def test_a_major_version_is_compared_as_text(tmp_path: Path) -> None:
         assert "wants major version" in failure("import-version", f"import @acme/money@{major} (Money)", resolver)
 
 
-@pytest.mark.parametrize(
-    ("package_json", "error"),
-    [
-        ('{ "name": "@acme/money", "version": "1.0.0" }', None),
-        ('{ "name": "@acme/money" }', None),  # no version to check
-        ('{ "version": 2 }', None),  # checked only when it is a string
-        ('{ "version": "1.1.0" ', None),  # not JSON: no version
-        ('["1.1.0"]', None),  # not an object: no version
-        ('{ "version": "1.1.0" }', "its package.haus says version 1.0.0, its package.json version 1.1.0"),
-        ('{ "version": "1.0.0+build.5" }', "its package.json version 1.0.0+build.5"),  # compared as text
-        ('{ "version": "1.0.0 do-not-print" }', "a version that isn't a semantic version"),
-    ],
-)
-def test_the_version_of_a_package_json_next_to_the_manifest(
-    tmp_path: Path, package_json: str, error: str | None
-) -> None:
-    """Spec §13.3: a package given explicitly is checked against its package.json too."""
-    money = package(tmp_path / "money", "@acme/money", "1.0.0")
-    write(money / "package.json", package_json)
-    resolver = FileResolver(tmp_path, [money])
-    if error is None:
-        compile_schema(USE, resolver=resolver)
-    else:
-        reason = failure("package-version", USE, resolver)
-        assert error in reason and "do-not-print" not in reason
-
-
-@symlinks
-def test_a_package_json_next_to_the_manifest_that_is_a_link_is_ignored(tmp_path: Path) -> None:
-    """Spec §13.3: outside npm mode (Python has none) it only gives a version, and one that can't be read
-    gives none: the link is not followed, and the package is used."""
-    money = package(tmp_path / "money", "@acme/money", "1.0.0")
-    write(tmp_path / "secret" / "package.json", '{ "version": "9.9.9-do-not-print" }')
-    (money / "package.json").symlink_to(tmp_path / "secret" / "package.json")
-    compile_schema(USE, resolver=FileResolver(tmp_path, [money]))
-
-
 # ── packages given as file trees in code (spec §13.3, `packages.explicit.file-tree`) ──
 
 
@@ -906,7 +866,7 @@ def test_a_package_may_be_a_file_tree(tmp_path: Path) -> None:
         {
             "money/package.haus": '{ name: "@acme/money", version: "1.0.0" }',
             "money/schema.haus": MONEY,
-            "money/package.json": '{ "version": "1.0.0" }',
+            "money/package.json": '{ "version": "1.1.0" }',  # not read
             "geo/package.haus": '{ name: "@acme/geo", version: "2.0.0" }',
             "geo/schema.haus": "import @acme/money@1 (Money)\ntype Fee = Money",
             "README.md": "not a package",
@@ -966,12 +926,8 @@ def test_a_file_tree_package_follows_the_rules_of_a_directory(tmp_path: Path) ->
             "noschema/package.haus": manifest,
             "wrongcase/package.haus": manifest,
             "wrongcase/Schema.haus": MONEY,
-            "version/package.haus": manifest,
-            "version/schema.haus": MONEY,
-            "version/package.json": '{ "version": "1.1.0" }',
-            "lenient/package.haus": manifest,
-            "lenient/schema.haus": MONEY,
-            "lenient/package.json": "not json",
+            "good/package.haus": manifest,
+            "good/schema.haus": MONEY,
             "big/package.haus": manifest,
             "big/schema.haus": MONEY + "// " + "x" * (1024 * 1024),
             "dir/package.haus": manifest,
@@ -987,9 +943,6 @@ def test_a_file_tree_package_follows_the_rules_of_a_directory(tmp_path: Path) ->
         assert info.value.code == "import-not-found"
     assert "has no schema.haus" in failure("import-not-found", USE, FileResolver(tmp_path, [tree / "noschema"]))
     assert "has no schema.haus" in failure("import-not-found", USE, FileResolver(tmp_path, [tree / "wrongcase"]))
-    reason = failure("package-version", USE, FileResolver(tmp_path, [tree / "version"]))
-    assert "1.0.0" in reason and "1.1.0" in reason and str(tmp_path) not in reason
-    compile_schema(USE, resolver=FileResolver(tmp_path, [tree / "lenient"]))
     assert "larger than 1024 KiB" in failure("file-too-large", USE, FileResolver(tmp_path, [tree / "big"]))
     assert "not a regular file" in failure("package-path", USE, FileResolver(tmp_path, [tree / "dir"]))
     reason = failure("package-path", USE, FileResolver(tmp_path, [tree / "imports"]))
@@ -1002,13 +955,12 @@ def test_a_file_tree_package_follows_the_rules_of_a_directory(tmp_path: Path) ->
         {
             "vendor/money/package.haus": '{ name: "@acme/money", version: "1.1.0" }',
             "vendor/money/schema.haus": MONEY,
-            "vendor/geo/package.haus": '{ name: "@acme/geo", version: "1.0.0" }',
+            "vendor/geo/package.haus": '{ name: "@acme/geo", version: "1.0" }',
             "vendor/geo/schema.haus": "type Geo = Int",
-            "vendor/geo/package.json": '{ "version": "1.2.0" }',
         },
     )
-    failure("duplicate-package", USE, FileResolver(tmp_path, [tree / "lenient", newer / "vendor" / "money"]))
-    # In a folder, a subdirectory with another version is skipped, and named by the folder and its own name.
+    failure("duplicate-package", USE, FileResolver(tmp_path, [tree / "good", newer / "vendor" / "money"]))
+    # In a folder, a subdirectory without a valid manifest is skipped, and named by the folder and its own name.
     reason = failure(
         "import-not-found",
         "import @acme/geo (Geo)\ntype Root = Geo",

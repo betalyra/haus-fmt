@@ -16,7 +16,7 @@ import (
 // [fs.FS] (spec §13.3, packages.explicit.file-tree): a Go module can embed
 // a schema package (//go:embed) and give it with [Explicit.PackageFS]. A
 // tree is a package under the rules of a directory: its package.haus and
-// schema.haus, the version check, the limits, exact names, and no links. A
+// schema.haus, the limits, exact names, and no links. A
 // tree that can hold links (os.DirFS) follows none: every name on the way
 // to a file is listed by its directory with that spelling and is a
 // directory, and the file itself is listed as a regular file, then checked

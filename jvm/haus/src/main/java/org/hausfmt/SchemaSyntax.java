@@ -918,7 +918,7 @@ final class SchemaSyntax {
     for (ImportDecl imp : f.imports) {
       if (imp.module.startsWith("@") && !Manifest.isPackageName(packageOf(imp.module))) {
         throw new Fail(imp.pos, ErrorCode.UNKNOWN_MODULE, "unknown module " + SchemaText.quote(imp.module)
-            + ": a package is @org/name, in lowercase letters, digits, -, . and _ (not node_modules)");
+            + ": a package is @org/name, in lowercase letters, digits, -, . and _");
       }
     }
     for (TypeDef d : f.types) {

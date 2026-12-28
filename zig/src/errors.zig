@@ -2,7 +2,7 @@
 
 const std = @import("std");
 
-/// The codes of the catalogue (spec/errors.md), all 120 of them. The tag
+/// The codes of the catalogue (spec/errors.md), all 113 of them. The tag
 /// name is the code: `@tagName(code)`.
 pub const Code = enum {
     // Syntax
@@ -93,15 +93,8 @@ pub const Code = enum {
     @"import-version",
     @"import-cycle",
     @"duplicate-package",
-    @"undeclared-package",
     @"package-manifest",
-    @"package-version",
     @"package-path",
-    @"package-name",
-    @"package-crate",
-    @"package-install-script",
-    @"package-files",
-    @"package-wrapper",
     @"codec-unreachable",
     @"file-too-large",
     @"too-many-files",
@@ -342,7 +335,7 @@ test "the JSON form of an error" {
 }
 
 test "the codes of the catalogue" {
-    try std.testing.expectEqual(120, std.enums.values(Code).len);
+    try std.testing.expectEqual(113, std.enums.values(Code).len);
 }
 
 /// Writes `cp` for a message, as spec §9 item 2 asks of quoted text: control

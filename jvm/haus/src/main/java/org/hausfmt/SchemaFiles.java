@@ -46,8 +46,8 @@ import java.util.jar.JarEntry;
  * network (§9).
  *
  * <p>Every file is read the same way ("Files read", §13.3): the entry file by its real path, the
- * files of relative imports by the path their names walk down to (which has no links), a package's {@code package.haus}, {@code schema.haus} and
- * {@code package.json} by name in the package's real directory, each without following a link at
+ * files of relative imports by the path their names walk down to (which has no links), a package's {@code package.haus} and
+ * {@code schema.haus} by name in the package's real directory, each without following a link at
  * its last name ({@link LinkOption#NOFOLLOW_LINKS}, O_NOFOLLOW on Unix). Java can't open a file
  * without blocking or ask an open channel for its type, so the type is checked just before the
  * open, without following links, and a regular file is opened; after the open the file at the
@@ -70,8 +70,8 @@ import java.util.jar.JarEntry;
  * directory swapped for a link and back again while the file is opened would be followed (the file
  * opened is still checked to be a regular file).
  *
- * <p>The names a build looks up itself ({@code package.haus}, {@code schema.haus}, {@code
- * package.json}) and each name of a relative import match only an entry their directory lists
+ * <p>The names a build looks up itself ({@code package.haus}, {@code schema.haus}) and each name
+ * of a relative import match only an entry their directory lists
  * with that spelling, also on file systems that ignore case; a directory that can't be listed
  * finds no name.
  *
@@ -100,26 +100,24 @@ final class SchemaFiles {
   static final String MANIFEST_FILE = "package.haus";
   /** A schema package's one schema file, next to its manifest. */
   static final String SCHEMA_FILE = "schema.haus";
-  /** The npm wrapper of a package, whose version the manifest's must equal. */
-  static final String PACKAGE_JSON = "package.json";
   /** The extension of schema files, always added to relative imports: ./common is common.schema.haus. */
   static final String EXTENSION = ".schema.haus";
 
   /** The largest package.haus, in bytes (64 KiB). */
   static final int MAX_MANIFEST = 64 << 10;
-  /** The largest schema file and package.json, in bytes (1 MiB). */
+  /** The largest schema file, in bytes (1 MiB). */
   static final int MAX_FILE = 1 << 20;
   /** The most entries a folder of packages may have. */
   static final int MAX_FOLDER_ENTRIES = 4096;
   /**
-   * The most schema files one schema reads, the root included (manifests and package.json don't
+   * The most schema files one schema reads, the root included (manifests don't
    * count). The resolver counts them: files read once, and copies of packages whose imports are
    * resolved again.
    */
   static final int MAX_FILES = 256;
   /**
-   * The most bytes the texts of one build have together (16 MiB): its schema files, manifests and
-   * package.json files, read or given as values.
+   * The most bytes the texts of one build have together (16 MiB): its schema files and
+   * manifests, read or given as values.
    */
   static final int MAX_TEXTS = 16 << 20;
   /** The most entries of the directories that one build lists to look names up in, together. */
@@ -134,8 +132,6 @@ final class SchemaFiles {
     MANIFEST(MAX_MANIFEST),
     /** A package's schema.haus. */
     PACKAGE_SCHEMA(MAX_FILE),
-    /** A package's package.json. */
-    PACKAGE_JSON(MAX_FILE),
     /** A schema file outside packages, read at its real path. */
     SCHEMA(MAX_FILE);
 
@@ -176,8 +172,8 @@ final class SchemaFiles {
 
   /**
    * A package given as classpath resources (spec §13.3, a read-only file tree given by code):
-   * its files are the resources {@code prefix/package.haus}, {@code prefix/schema.haus} and
-   * {@code prefix/package.json} of the class loader. Used for resources that aren't files on disk
+   * its files are the resources {@code prefix/package.haus} and {@code prefix/schema.haus} of the
+   * class loader. Used for resources that aren't files on disk
    * (in a jar); a resource that is a file is read as the directory it is in.
    */
   record Resources(ClassLoader loader, String prefix) {
@@ -235,11 +231,6 @@ final class SchemaFiles {
       this.dir = dir;
       this.manifestText = manifestText;
     }
-  }
-
-  /** The version a package.json gives, if {@code present}. */
-  record Version(String text, boolean present) {
-    static final Version NONE = new Version(null, false);
   }
 
   /** The schema files outside packages opened, by real path: a {@link Source}, or the {@link HausException} opening it gave. */
@@ -452,40 +443,6 @@ final class SchemaFiles {
     } catch (MalformedURLException e) {
       return null;
     }
-  }
-
-  /**
-   * The version the package.json beside the manifest of a package given explicitly (dir is its
-   * real path) gives, if it gives one. Such a package.json only gives a version: one that can't
-   * be read (a link, not a regular file, too large, not JSON) is ignored, and is no error (spec
-   * §13.3, "Package versions").
-   */
-  Version lenientVersion(String dir) {
-    return versionOf(open(join(dir, PACKAGE_JSON), Kind.PACKAGE_JSON));
-  }
-
-  /** {@link #lenientVersion} for a package of classpath resources in a jar: the package.json beside its manifest. */
-  Version lenientVersion(Resources res) {
-    URL manifest = res.url(MANIFEST_FILE);
-    return manifest == null ? Version.NONE : versionOf(readResource(sibling(manifest, PACKAGE_JSON), MAX_FILE));
-  }
-
-  private static Version versionOf(Opened r) {
-    if (r.state() != State.OPENED) {
-      return Version.NONE;
-    }
-    // The core's JSON import: a package.json that it rejects (not UTF-8, not JSON, a key twice)
-    // gives no version.
-    Value doc;
-    try {
-      doc = HausJson.importJson(r.bytes(), Limits.DEFAULT);
-    } catch (HausException e) {
-      doc = null;
-    }
-    if (doc instanceof Value.Record rec && rec.get("version") instanceof Value.Text version) {
-      return new Version(version.value(), true);
-    }
-    return Version.NONE;
   }
 
   /**

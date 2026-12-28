@@ -221,7 +221,7 @@ def test_packages_are_values_and_reading_is_apart_from_compiling(tmp_path: Path)
 
 def test_load_schema_reads_the_schemas_of_the_packages_it_needs(tmp_path: Path) -> None:
     """packages.md §2 (packages.read.lazy): a package that no import reaches and nothing is compared with may have a
-    schema that can't be used; its manifest, and its package.json if it is given by its directory, are checked."""
+    schema that can't be used; its manifest is checked."""
 
     def manifest(name: str) -> str:
         return ACME_MANIFEST.replace("@acme/ids", name)
@@ -242,13 +242,11 @@ def test_load_schema_reads_the_schemas_of_the_packages_it_needs(tmp_path: Path) 
     app.write_text("import @acme/none (X)\ntype Root = X")
     e = error(lambda: load_schema(app, packages=directories))
     assert e.code == "import-not-found" and "@acme/other" in str(e)
-    # What is checked whatever the schema imports: another version, and another package of one name.
+    # What is checked whatever the schema imports: another package of one name.
     app.write_text("type Root = Int")
     load_schema(app, packages=directories)
     write_package(tmp_path / "ids2", ACME_MANIFEST.replace("1.0.0", "1.1.0"), ACME_SCHEMA)
     assert error(lambda: load_schema(app, packages=[*directories, tmp_path / "ids2"])).code == "duplicate-package"
-    (tmp_path / "ids2/package.json").write_text('{ "version": "9.0.0" }')
-    assert error(lambda: load_schema(app, packages=[tmp_path / "ids2"])).code == "package-version"
     write_package(tmp_path / "money", '{ name: "@haus-fmt/money", version: "1.0.0" }', "type Money = Int")
     assert error(lambda: load_schema(app, packages=[tmp_path / "money"])).code == "duplicate-package"
 

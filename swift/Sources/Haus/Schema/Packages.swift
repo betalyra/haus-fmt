@@ -1,8 +1,8 @@
 import Foundation
 
 // Packages as values (spec/packages.md §2, §3). A compile has the packages
-// it is given and the official ones built in, and looks for none: not in
-// `node_modules`, not in global or environment-wide places, never over the
+// it is given and the official ones built in, and looks for none: not where a
+// package manager installs, not in global or environment-wide places, never over the
 // network. Reading a package's directory, a folder of packages or a file tree
 // is the only step that touches files; compiling reads none.
 
@@ -122,9 +122,8 @@ public struct HausPackage: Sendable {
     /// The version of its manifest: `1.0.2`.
     public var version: String { data?.manifest.version ?? "" }
     /// Why a subdirectory of a folder that ``read(folder:)`` read was skipped
-    /// (its manifest can't be read, or its package.json gives another
-    /// version); nil for a package. A skipped one is named when an import
-    /// isn't found.
+    /// (its manifest can't be read or is invalid); nil for a package. A
+    /// skipped one is named when an import isn't found.
     public var skipped: HausError? { skippedEntry?.error }
 
     /// The package as a bundle (spec/packages.md §3): with the bundles of the
@@ -147,9 +146,8 @@ public struct HausPackage: Sendable {
 extension HausPackage {
     /// Reads the package in `directory` (spec/packages.md §2): its
     /// `package.haus` and `schema.haus`, regular files read without
-    /// following links, and the version of a `package.json` beside the manifest, read
-    /// leniently: one that differs is `package-version`. A directory without
-    /// a manifest is `import-not-found`.
+    /// following links. No other file there is read. A directory without a
+    /// manifest is `import-not-found`.
     public static func read(_ directory: String) throws(HausError) -> HausPackage {
         let resolved = try resolve(directory, tree: nil, files: display(directory, tree: nil))
         return try readPackage(resolved, files: display(resolved, tree: nil), origin: .directory(resolved))
@@ -158,8 +156,7 @@ extension HausPackage {
     /// Reads the packages in `folder` (spec/packages.md §2): its
     /// subdirectories (or links to directories) with a `package.haus`, named
     /// by their manifests, whatever the directories are called. A
-    /// subdirectory whose manifest can't be read, or whose package.json gives
-    /// another version, is skipped: a value with ``skipped``, named when an
+    /// subdirectory whose manifest can't be read or is invalid is skipped: a value with ``skipped``, named when an
     /// import isn't found. A folder that can't be read is `import-not-found`,
     /// one with more than ``SchemaFileLimits/maxFolderEntries`` entries
     /// `too-many-files`, and so is one whose packages have more than
@@ -235,7 +232,7 @@ extension HausPackage {
             guard try files.hasManifest(dir) else { continue }
             do throws(HausError) {
                 let resolved = try resolve(dir, tree: tree, files: files)
-                packages.append(try readPackage(resolved, files: files, origin: .folder(resolved), lenient: true))
+                packages.append(try readPackage(resolved, files: files, origin: .folder(resolved)))
             } catch {
                 if error.code == .tooManyFiles { throw error }
                 packages.append(
@@ -245,23 +242,11 @@ extension HausPackage {
         return packages
     }
 
-    /// Reads the package in `dir`, a real path; in a folder (`lenient`) a
-    /// package.json with another version is `package-version` without the
-    /// directory, as the package is skipped.
+    /// Reads the package in `dir`, a real path.
     static func readPackage(
-        _ dir: String, files: SchemaFiles, origin: PackageData.Origin, lenient: Bool = false
+        _ dir: String, files: SchemaFiles, origin: PackageData.Origin
     ) throws(HausError) -> HausPackage {
         let (manifest, manifestText) = try files.manifest(dir)
-        if let version = try lenientVersion(dir, files: files), version != manifest.version {
-            let other =
-                isSemanticVersion(version)
-                ? "the package.json next to it \(quoteFromFile(version))"
-                : "and the version of the package.json next to it isn't a semantic version"
-            throw HausError(
-                .packageVersion,
-                "the package.haus of \(manifest.name) says version \(quoteFromFile(manifest.version)), \(other)"
-                    + (lenient ? "" : " (\(files.show(dir)))"))
-        }
         let path = FilePath.join(dir, PackageFile.schema)
         let schema = try files.schemaText(path, .packageSchema) {
             "\(manifest.name) has no \(PackageFile.schema) next to its manifest (\(files.show(dir)))"
@@ -298,20 +283,6 @@ private func inTree(_ base: String, _ relative: String) throws(HausError) -> Str
         throw HausError(.packagePath, "\(shown(relative)) is not a path inside the package tree")
     }
     return FilePath.join(base, names.joined(separator: "/"))
-}
-
-/// The version of the package.json beside the manifest of a package given
-/// explicitly (`dir` is its real path), if it gives one. Such a package.json
-/// only gives a version: one that can't be read (a link, not a regular file,
-/// too large, not JSON) is ignored, and is no error (spec/packages.md §4),
-/// but for one over a limit of the whole build (`too-many-files`).
-func lenientVersion(_ dir: String, files: SchemaFiles) throws(HausError) -> String? {
-    do throws(HausError) {
-        return try files.packageJSON(FilePath.join(dir, "package.json"))?.version
-    } catch {
-        if error.code == .tooManyFiles { throw error }
-        return nil
-    }
 }
 
 // ── the rules field of draft 0.2 (spec/packages.md §4) ──────────

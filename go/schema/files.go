@@ -1,7 +1,6 @@
 package schema
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,8 +25,8 @@ import (
 // is a regular file, the same one the path named, and read from it, so the
 // file checked is the file read. A schema file outside packages is opened
 // by its real path. Each name a build looks up itself (package.haus,
-// schema.haus, package.json) and each name of a relative import is spelled
-// as its directory lists it; a directory that can't be listed lists nothing.
+// schema.haus) and each name of a relative import is spelled as its
+// directory lists it; a directory that can't be listed lists nothing.
 //
 // Only the entry file and the root option are resolved to real paths
 // (filepath.EvalSymlinks), once, at the start, and package directories, which
@@ -40,16 +39,16 @@ import (
 const (
 	// MaxManifest is the largest package.haus, in bytes (64 KiB).
 	MaxManifest = 64 << 10
-	// MaxFile is the largest schema file and package.json, in bytes (1 MiB).
+	// MaxFile is the largest schema file, in bytes (1 MiB).
 	MaxFile = 1 << 20
 	// MaxFolderEntries is the most entries a folder of packages may have.
 	MaxFolderEntries = 4096
 	// MaxFiles is the most schema files one schema reads, the root included.
 	MaxFiles = 256
-	// MaxTexts is the most bytes that the schema files, manifests and
-	// package.json files of one build have together (16 MiB), read from files
-	// or given as values: of one call of [ReadSources], [ReadPackage] or
-	// [ReadPackages], and of one [Compile].
+	// MaxTexts is the most bytes that the schema files and manifests of one
+	// build have together (16 MiB), read from files or given as values: of
+	// one call of [ReadSources], [ReadPackage] or [ReadPackages], and of one
+	// [Compile].
 	MaxTexts = 16 << 20
 	// MaxEntries is the most entries of the directories that one build lists
 	// to check how names are spelled, together; a folder of packages has its
@@ -93,7 +92,6 @@ type fileKind uint8
 const (
 	kindManifest      fileKind = iota // a package's package.haus: at most 64 KiB
 	kindPackageSchema                 // a package's schema.haus
-	kindPackageJSON                   // the package.json beside a package's manifest
 	kindSchema                        // a schema file outside packages, read at its real path
 )
 
@@ -238,7 +236,6 @@ func inside(dir, path string) bool {
 type fileCache struct {
 	root     string
 	opened   map[string]openResult
-	json     map[string]any // parsed package.json files; nil for one that isn't JSON
 	listings map[string]listing
 	left     budget
 	// full is set when the build has MaxFiles schema files: one it hasn't
@@ -251,7 +248,7 @@ type fileCache struct {
 }
 
 func newFileCache(root string) *fileCache {
-	return &fileCache{root: root, opened: map[string]openResult{}, json: map[string]any{}, listings: map[string]listing{},
+	return &fileCache{root: root, opened: map[string]openResult{}, listings: map[string]listing{},
 		left: newBudget()}
 }
 
@@ -354,32 +351,6 @@ func (c *fileCache) open(at place, name string, kind fileKind) (string, openResu
 func (c *fileCache) keep(key string, r openResult) {
 	c.opened[key] = r
 	c.left.texts -= int64(len(r.text))
-}
-
-// notAPackageJSON is the value of a package.json that isn't valid JSON: it
-// gives no version.
-var notAPackageJSON any = notJSON{}
-
-type notJSON struct{}
-
-// packageJSON reads the package.json in at. present is false if there is
-// none, or it can't be read (a link, not a regular file, too large); the
-// value is notAPackageJSON if it isn't valid JSON. An error says that the
-// build has read or listed too much.
-func (c *fileCache) packageJSON(at place) (value any, present bool, err error) {
-	key, r := c.open(at, "package.json", kindPackageJSON)
-	if r.state != opened {
-		return nil, false, r.over
-	}
-	if v, ok := c.json[key]; ok {
-		return v, true, nil
-	}
-	var v any
-	if !utf8.ValidString(r.text) || json.Unmarshal([]byte(r.text), &v) != nil {
-		v = notAPackageJSON
-	}
-	c.json[key] = v
-	return v, true, nil
 }
 
 // manifest reads and checks the manifest of the package at at.

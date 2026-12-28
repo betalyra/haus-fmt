@@ -1098,7 +1098,7 @@ func check(f *file) (err *synErr) {
 	for _, imp := range f.imports {
 		if strings.HasPrefix(imp.module, "@") && !isPackageName(packageOf(imp.module)) {
 			return failAt(imp.pos, haus.CodeUnknownModule,
-				"unknown module %s: a package is @org/name, in lowercase letters, digits, -, . and _ (not node_modules)", quote(imp.module))
+				"unknown module %s: a package is @org/name, in lowercase letters, digits, -, . and _", quote(imp.module))
 		}
 	}
 	for _, d := range f.types {

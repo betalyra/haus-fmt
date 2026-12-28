@@ -10,7 +10,7 @@ import java.util.Set;
  * rejects it ({@code package-manifest}).
  */
 public final class Manifest {
-  /** The longest package name (npm's limit). */
+  /** The longest package name (spec §13.3). */
   private static final int MAX_NAME = 214;
   /** The scope of the official packages (spec §13.3 {@code name}, packages.md §3): no other package has a name in it. */
   static final String RESERVED_SCOPE = "@haus-fmt/";
@@ -94,7 +94,7 @@ public final class Manifest {
     }
     if (!isPackageName(name.value())) {
       throw invalid(Quoting.forMessage(name.value()) + " is not a package name: @org/name in lowercase, each part "
-          + "starting with a letter or digit, made of a-z, 0-9, -, . and _, and not node_modules, at most "
+          + "starting with a letter or digit, made of a-z, 0-9, -, . and _, at most "
           + MAX_NAME + " characters");
     }
     if (name.value().startsWith(RESERVED_SCOPE) && !OFFICIAL_NAMES.contains(name.value())) {
@@ -112,7 +112,7 @@ public final class Manifest {
   }
 
   /**
-   * Whether name is {@code @org/name} (spec §13.3): npm's rules for scoped names in lowercase.
+   * Whether name is {@code @org/name} in lowercase (spec §13.3).
    * Only ASCII passes, so its length in chars is its length in bytes.
    */
   static boolean isPackageName(String name) {
@@ -124,7 +124,7 @@ public final class Manifest {
   }
 
   private static boolean isNameSegment(String s, int from, int to) {
-    if (from == to || s.startsWith("node_modules", from) && to - from == "node_modules".length()) {
+    if (from == to) {
       return false;
     }
     if (!Scan.isLower(s.charAt(from)) && !Scan.isDigit(s.charAt(from))) {
