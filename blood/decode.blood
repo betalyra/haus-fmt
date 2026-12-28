@@ -47,6 +47,8 @@ pub struct DecodeError {
     pub path: str
     pub message: str
     pub detail: Option<str>
+    /// Where the error is in the JSON text, for an error of the text itself (spec §16).
+    pub position: Option<Position> = .None
 }
 
 pub enum CheckIssue {

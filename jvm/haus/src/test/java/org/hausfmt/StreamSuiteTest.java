@@ -1,6 +1,7 @@
 package org.hausfmt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
@@ -13,16 +14,18 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
 
 /**
  * The stream suite (test-suite/README.md, "Stream suite"): each case of limits.cases.haus whole,
  * one character at a time, and in two pieces split at every byte, and parsed whole where it gives
  * {@code whole}; single documents (document.cases.haus); and streams decoded with a type
- * (typed.schema.haus, typed.cases.haus).
+ * (typed.schema.haus, typed.cases.haus). And the limits suite, limits/cases.haus.
  */
 class StreamSuiteTest {
 
@@ -223,5 +226,91 @@ class StreamSuiteTest {
         assertEquals(want, got);
       });
     });
+  }
+
+  private static final Set<String> LIMIT_FIELDS = Set.of(
+      "do", "text", "result", "line", "column", "maxDepth", "maxNumberLength", "maxExponent", "maxTextLength");
+
+  /** A limit of a case, or {@code otherwise}; {@code Unsupported} is one more than the binding supports. */
+  private static int limit(Value.Record c, String key, int otherwise) {
+    Value v = c.get(key);
+    if (v == null) {
+      return otherwise;
+    }
+    return v instanceof Value.Variant x && x.tag().equals("Unsupported") ? Limits.MAX_SUPPORTED_DEPTH + 1
+        : ((Value.Number) v).toBigInteger().intValueExact();
+  }
+
+  private static List<Value> all(ValueReader<Value> reader) {
+    List<Value> values = new ArrayList<>();
+    try (reader) {
+      for (Value v; (v = reader.read()) != null; ) {
+        values.add(v);
+      }
+    } catch (IOException e) {
+      throw new AssertionError(e);
+    }
+    return values;
+  }
+
+  /** What the {@code do} of a limits case gives, a text that is read in pieces from {@code pieces}. */
+  private static List<Value> limited(String action, byte[] text, List<byte[]> pieces, Limits limits) {
+    switch (action) {
+      case "Parse":
+        return List.of(Haus.parse(text, limits));
+      case "Stream":
+        return all(new StreamReader(new Pieces(pieces), new StreamOptions(limits, false)));
+      case "ReadJson":
+        return List.of(HausJson.fromHausJson(text, limits));
+      case "ImportJson":
+        return List.of(HausJson.importJson(text, limits));
+      case "ReadJsonLines":
+        return all(HausJson.hausJsonLinesReader(new Pieces(pieces), limits));
+      case "Write":
+        return List.of(Schema.parse("type A = Any").type("A").encode(Haus.parse(text), new DecodeOptions(limits)));
+      default:
+        throw new AssertionError("unknown do " + action);
+    }
+  }
+
+  /** Runs a case of limits/cases.haus, whose head says how one is written: limits of its own (spec §7). */
+  private static void limitsCase(Value.Record c) {
+    for (Value.Field field : c.fields()) {
+      assertTrue(LIMIT_FIELDS.contains(field.key()), "unknown field " + field.key());
+    }
+    Value line = c.get("line");
+    Value column = c.get("column");
+    assertEquals(line == null, column == null, "line and column, both or neither");
+    Value.Variant result = (Value.Variant) c.get("result");
+    String want = result.tag().equals("Ok") ? "Ok(" + canonical(((Value.Array) result.get(0)).items()) + ")"
+        : "Err(" + ((Value.Text) result.get(0)).value() + ")" + (line == null ? "" : " at " + line + ":" + column);
+    byte[] text = Suite.textBytes(c.get("text"));
+    splits(text).forEach((how, pieces) -> {
+      String got;
+      try {
+        Limits limits = new Limits(limit(c, "maxDepth", 256), limit(c, "maxNumberLength", 1000),
+            limit(c, "maxExponent", 6144), limit(c, "maxTextLength", 16 * 1024 * 1024));
+        got = "Ok(" + canonical(limited(((Value.Variant) c.get("do")).tag(), text, pieces, limits)) + ")";
+      } catch (HausException e) {
+        got = "Err(" + e.code().code() + ")" + (line == null ? "" : " at " + e.line() + ":" + e.column());
+      }
+      assertEquals(want, got, how);
+    });
+  }
+
+  @TestFactory
+  Stream<DynamicTest> limitsSuite() {
+    List<Value> cases = Haus.parseAll(Suite.bytes(Suite.suite("limits", "cases.haus")));
+    assertTrue(cases.size() > 0, "no cases");
+    return cases.stream().map(c -> dynamicTest(c.toString(), () -> limitsCase((Value.Record) c)));
+  }
+
+  @Test
+  void limitsSuiteRefusesWhatItDoesNotKnow() {
+    for (String c : List.of("{ do: Other, text: \"1\", result: Ok([1]) }",
+        "{ do: Parse, maxDeep: 1, text: \"1\", result: Ok([1]) }")) {
+      AssertionError e = assertThrows(AssertionError.class, () -> limitsCase((Value.Record) Haus.parse(c)));
+      assertTrue(e.getMessage().startsWith("unknown "), e.getMessage());
+    }
   }
 }

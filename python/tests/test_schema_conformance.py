@@ -149,6 +149,7 @@ INVALID = {
     "attribute-version-directive": "expected a value, found '#'",
     "bidi-in-comment": "raw bidirectional control character U+202E in comment",
     "bidi-in-key": "raw bidirectional control character U+2066",
+    "block-quotes-as-key": "expected ':', found '\"'",
     "closed-empty-variant": "a closed variant needs at least one tag",
     "control-in-comment": "raw control character U+0007",
     "control-in-key": "raw control character U+0007",

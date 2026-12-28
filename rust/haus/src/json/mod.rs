@@ -911,6 +911,9 @@ fn line_json<T>(
     let content = if i == 0 { line.strip_prefix('\u{FEFF}').unwrap_or(line) } else { line };
     if content.is_empty() {
         let reason = format!("JSON Lines: line {} is empty (a line holds one JSON text)", i + 1);
+        // After a byte order mark, which is a character of the line.
+        let mark = line.len();
+        let at = Position { offset: mark, column: at.column + usize::from(mark > 0), ..at };
         return Err(SyntaxError::new(ErrorCode::JsonSyntax, reason, at).into());
     }
     if i > 0 && line.starts_with('\u{FEFF}') {

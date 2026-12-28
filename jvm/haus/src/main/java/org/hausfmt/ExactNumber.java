@@ -10,6 +10,8 @@ import java.util.Arrays;
  * (spec/rules.md §9.6).
  */
 final class ExactNumber implements Comparable<ExactNumber> {
+  private static final ExactNumber LEAST = of("-9223372036854775808");
+
   private final boolean negative;
   private final String text;
   /** The significant digits, as characters, from here on, without a point; none for zero. */
@@ -101,6 +103,11 @@ final class ExactNumber implements Comparable<ExactNumber> {
       return null;
     }
     return negative ? -n : n;
+  }
+
+  /** Its value as an element of a set of integers, if it has 64 bits: also -2^63, whose digits don't fit (§6.5); else null. */
+  Long asElement() {
+    return negative && compareTo(LEAST) == 0 ? Long.valueOf(Long.MIN_VALUE) : asLong();
   }
 
   double asDouble() {

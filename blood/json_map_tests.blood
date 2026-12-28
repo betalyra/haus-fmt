@@ -433,3 +433,57 @@ test "from_haus_json_lines validates limits even on empty or BOM-only input" {
         .Err(e) => assert e.code == "unsupported-depth"
     }
 }
+
+/// The error's code, path and, where it has them, line and column.
+priv fn jm_placed<T>(r: Result<T, DecodeError>) -> str {
+    match r {
+        .Ok(_) => "ok"
+        .Err(e) => match e.position {
+            .Some(at) => "${e.code} ${e.path} ${at.line}:${at.column}"
+            .None => "${e.code} ${e.path}"
+        }
+    }
+}
+
+test "an error of JSON text has its line and column (spec §16)" {
+    let lim = Limits.default()
+    let schema = check_schema_bytes("type Root = Array Int32\n")?
+    for (json, want) in [
+        ("", "json-syntax $ 1:1"),
+        ("[1,\n 2", "json-syntax $ 2:3"),
+        ("[1,\n +2]", "json-syntax $ 2:2"),
+        ("\u{FEFF}+", "json-syntax $ 1:2"),
+        ("[\"😀\", \"a", "unterminated-string $ 1:7"),
+        ("[\"é\\x\"]", "invalid-escape $ 1:4"),
+        ("[\"\\u12\"]", "invalid-unicode-escape $ 1:3"),
+        ("[\"\\ud83d\\u12\"]", "invalid-unicode-escape $ 1:9"),
+        ("[\"\\ud800\"]", "unpaired-surrogate $ 1:3"),
+        ("[\"a\u{1}\"]", "control-character $ 1:4"),
+        ("{\"a\": 1,\n\"a\": +}", "duplicate-key $ 2:1"),
+        ("[1, 1e9999]", "exponent-too-large $ 1:5"),
+    ] {
+        assert jm_placed(try import_json_bytes(json, lim)) == want
+        assert jm_placed(try from_haus_json_bytes(json, lim)) == want
+        assert jm_placed(try from_schema_json_bytes(schema, 0, json, lim)) == want
+    }
+    let short = Limits { max_text_length: 5 }
+    assert jm_placed(try import_json_bytes("\u{FEFF}123456", short)) == "text-too-long $ 1:2"
+    // An error of a value has its path only.
+    assert jm_placed(try from_schema_json_bytes(schema, 0, "[1, true]", lim)) == "type-mismatch $[1]"
+}
+
+test "in JSON Lines the line is that of the stream" {
+    let a = "{\"_haus\": 1, \"_value\": \"a\"}"
+    for (text, want) in [
+        ("\n", "json-syntax $[0] 1:1"),
+        ("\u{FEFF}\n", "json-syntax $[0] 1:2"),
+        ("\u{FEFF}[+]", "json-syntax $[0] 1:3"),
+        ("${a}\n\n", "json-syntax $[1] 2:1"),
+        ("${a}\r\n[\"é\", +]\r\n", "json-syntax $[1] 2:7"),
+        ("${a}\n\u{FEFF}${a}\n", "json-syntax $[1] 2:1"),
+        ("${a}\n${a}\n${a}  \n", "text-too-long $[2] 3:1"),
+        ("${a}\n1\n", "haus-json-form $[1]"),
+    ] {
+        assert jm_placed(try from_haus_json_lines(text, Limits { max_text_length: a.len() })) == want
+    }
+}

@@ -15,16 +15,17 @@ let options ?(indent = 2) ?(width = 80) ?(stream = false) () =
 
 (* A node to look at: one level of a value built in code, and Tag({ … }) as
    Tag { … }, the comments in its parentheses moved into the braces (spec
-   §11). *)
+   §11). A comma stands where a brace was: line breaks on both sides of it
+   are no blank line. *)
 let look n =
   match expand n with
   | Args (t, { lead; items = [ (Rec f, g) ] }) ->
       let fields =
         match List.rev f.fields with
         | [] -> f.fields
-        | (last, gl) :: rest -> List.rev ((last, gl @ g) :: rest)
+        | (last, gl) :: rest -> List.rev ((last, gl @ (Comma :: g)) :: rest)
       in
-      let flead = if f.fields = [] then lead @ f.flead @ g else lead @ f.flead in
+      let flead = lead @ (Comma :: f.flead) @ if f.fields = [] then Comma :: g else [] in
       Payload (t, { flead; fields })
   | n -> n
 
@@ -282,7 +283,7 @@ and record p ~ind f =
   else
     container p ~ind "}" f.flead
       (List.map
-         (fun (fd, g) -> { ekey = Some fd.key; moved = fd.before_colon @ fd.after_colon; node = fd.value; gap = g })
+         (fun (fd, g) -> { ekey = Some fd.key; moved = fd.before_colon @ (Comma :: fd.after_colon); node = fd.value; gap = g })
          f.fields)
 
 (* A container after its opening bracket, an entry on each line. *)
@@ -317,19 +318,10 @@ and body p ~ind ~top lead entries =
       let comments, entry_blank = leading !pre in
       let forced () = let f = !force in force := false; f in
       List.iter (fun (c, bl) -> let f = forced () in comment ~blank:(bl || f) c) comments;
-      let moved = List.filter_map (function Comment c -> Some c | _ -> None) e.moved in
+      let moved, _ = leading e.moved in
       if moved <> [] then begin
-        let key_blank =
-          let rec go run = function
-            | Nl :: rest -> run + 1 >= 2 || go (run + 1) rest
-            | Comma :: rest -> go 0 rest
-            | _ -> false
-          in
-          go 0 e.moved
-        in
-        let f = forced () in
-        let bl = entry_blank || key_blank || f in
-        List.iteri (fun j c -> comment ~blank:(j = 0 && bl) c) moved;
+        let bl = forced () || entry_blank in
+        List.iteri (fun j (c, apart) -> comment ~blank:(apart || (j = 0 && bl)) c) moved;
         line ()
       end
       else begin

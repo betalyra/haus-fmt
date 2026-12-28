@@ -92,8 +92,9 @@ export const CLOSE_ARGS = CLOSE_PAREN
 /** 10^0 … 10^22: each exact in binary64 (`Reader.float64`), read from its literal (which rounds correctly; `**` needn't). */
 const POWERS_OF_TEN: readonly number[] = Array.from({ length: 23 }, (_, e) => Number(`1e${e}`))
 
-/** log₁₆ 10: a power of ten 10^e is 16^(e · this). */
-const HEX_PER_DECIMAL = Math.log(10) / Math.log(16)
+/** log₁₆ 10 with 40 decimals: a power of ten 10^e is 16^(e · this). */
+const HEX_PER_DECIMAL = 8304820237218405869675798573723475439662n
+const DECIMALS = 10n ** 40n
 
 /** The hex digit limit of each number limit seen, computed once. */
 const hexDigitLimits = new Map<number, number>()
@@ -102,8 +103,8 @@ const hexDigitLimits = new Map<number, number>()
  * The most hex digits a hex literal may have under the number limit
  * `maxNumberLength` = n (spec §7): the largest h with 16^h ≤ 10^(n−1), so
  * that every integer's decimal form, sign included, fits in n characters.
- * 829 for the default 1000. A float estimate, checked with exact powers
- * where it is near a whole number.
+ * 829 for the default 1000. Worked out with the logarithm: the powers
+ * themselves have no room for a large limit.
  */
 export const maxHexDigits = (maxNumberLength: number): number => {
   if (maxNumberLength === Infinity) return Infinity
@@ -111,14 +112,7 @@ export const maxHexDigits = (maxNumberLength: number): number => {
   const n = Math.floor(maxNumberLength)
   const known = hexDigitLimits.get(n)
   if (known !== undefined) return known
-  const e = n - 1
-  const estimate = e * HEX_PER_DECIMAL
-  let h = Math.floor(estimate)
-  if (Math.abs(estimate - Math.round(estimate)) < 1e-9 * (estimate + 1)) {
-    const ten = 10n ** BigInt(e)
-    while (1n << BigInt(4 * h) > ten) h--
-    while (1n << BigInt(4 * (h + 1)) <= ten) h++
-  }
+  const h = Number((BigInt(n - 1) * HEX_PER_DECIMAL) / DECIMALS)
   hexDigitLimits.set(n, h)
   return h
 }

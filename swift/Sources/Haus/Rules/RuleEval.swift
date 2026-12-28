@@ -103,7 +103,7 @@ struct LookupSet: Sendable {
 
     init(_ elements: [(id: Int32, entry: RuleLiterals.Entry)], _ domain: RuleDomain) {
         // One beyond 64 bits matches no integer (§6.5).
-        integers = domain == .integer ? elements.filter(\.entry.fits).map(\.entry.int).sorted() : []
+        integers = domain == .integer ? elements.compactMap(\.entry.element).sorted() : []
         floats = domain == .float ? elements.map { Double($0.entry.int) }.sorted() : []
         decimals = domain == .decimal ? elements.map(\.entry.decimal).sorted { $0.compare($1) < 0 } : []
         texts = domain == .text ? elements.compactMap(\.entry.text).sorted(by: precedes) : []

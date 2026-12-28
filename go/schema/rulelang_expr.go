@@ -80,6 +80,15 @@ func (l *literals) number(digits string, neg bool) int32 {
 	return i
 }
 
+// element is the value of a literal in a set of integers, if it is one of 64
+// bits: also -2^63, whose digits don't fit before the minus (§6.5).
+func (x *literal) element() (int64, bool) {
+	if x.dec.neg && x.dec.point == 19 && x.dec.digits == "9223372036854775808" {
+		return math.MinInt64, true
+	}
+	return x.i, x.fits
+}
+
 // atMost reports whether a whole literal is at most limit in magnitude.
 func (x *literal) atMost(limit int64) bool {
 	return x.whole && x.fits && x.i <= limit && x.i >= -limit

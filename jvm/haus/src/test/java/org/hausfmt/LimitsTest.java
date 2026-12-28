@@ -70,6 +70,14 @@ class LimitsTest {
     assertTrue(steps[0] > 10, () -> steps[0] + " steps");
   }
 
+  @Test
+  void anExponentLimitCanHaveTenDigits() {
+    Limits largest = Limits.DEFAULT.withMaxExponent(Integer.MAX_VALUE);
+    assertEquals("1e2147483647", ((Value.Number) Haus.parse("1e2147483647", largest)).literal());
+    assertEquals(ErrorCode.EXPONENT_TOO_LARGE, code(() -> Haus.parse("1e2147483648", largest)));
+    assertEquals(ErrorCode.EXPONENT_TOO_LARGE, code(() -> Haus.parse("1e99999999999999999999", largest)));
+  }
+
   /** Arithmetic on the length of a text beyond the default limit is exact, whatever its size (rules.md §6.5). */
   @Test
   void lengthsBeyondTheDefaultTextLimit() {

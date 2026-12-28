@@ -82,7 +82,7 @@ final class TypeRule {
     }
 
     static Literal of(ExactNumber n) {
-      Long integer = n.asLong();
+      Long integer = n.asElement();
       return new Literal(n, integer == null ? 0 : integer, n.asDouble(), null, 0);
     }
 

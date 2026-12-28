@@ -3,11 +3,16 @@ package schema_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	haus "github.com/betalyra/haus-fmt/go"
 	"github.com/betalyra/haus-fmt/go/schema"
@@ -302,6 +307,176 @@ func decodeText(t *testing.T, typ schema.Type, data []byte) (string, error) {
 		out = append(out, enc)
 	}
 	return "Ok " + canonical(t, haus.Must(haus.NewArray(out...))), nil
+}
+
+// limitCase is a case of test-suite/limits/cases.haus, whose head says how
+// one is written: what to do with the text, and limits of its own (spec §7).
+type limitCase struct {
+	do     string
+	text   []byte
+	limits haus.Limits
+	want   string // as outcome gives it
+	placed bool   // whether want has the error's line and column
+}
+
+// toLimitCase reads a case; an unknown field is an error, so that no case
+// is left out silently.
+func toLimitCase(v haus.Value) (limitCase, error) {
+	r, ok := v.(haus.Record)
+	if !ok {
+		return limitCase{}, fmt.Errorf("not a case: %v", v)
+	}
+	var c limitCase
+	var line, column int
+	ints := map[string]*int{
+		"maxDepth": &c.limits.MaxDepth, "maxNumberLength": &c.limits.MaxNumberLength,
+		"maxExponent": &c.limits.MaxExponent, "maxTextLength": &c.limits.MaxTextLength,
+		"line": &line, "column": &column,
+	}
+	for key, x := range r.All() {
+		variant, _ := x.(haus.Variant)
+		switch n := ints[key]; {
+		case key == "do":
+			c.do = variant.Tag().String()
+		case key == "text":
+			c.text = []byte(str(x))
+		case key == "result":
+			args := variant.Args()
+			if len(args) != 1 {
+				return c, fmt.Errorf("not a result: %v", v)
+			}
+			if values, ok := args[0].(haus.Array); ok && variant.Tag().String() == "Ok" {
+				c.want = okOf(values.Items())
+			} else if code, ok := args[0].(haus.String); ok && variant.Tag().String() == "Err" {
+				c.want = "Err " + code.String()
+			}
+		case key == "maxDepth" && variant.Tag().String() == "Unsupported":
+			*n = haus.MaxSupportedDepth + 1
+		case n != nil:
+			i, err := strconv.Atoi(haus.Canonical(x))
+			if err != nil {
+				return c, fmt.Errorf("%s isn't an integer: %v", key, v)
+			}
+			*n = i
+		default:
+			return c, fmt.Errorf("unknown field %s: %v", key, v)
+		}
+	}
+	if c.want == "" || (line == 0) != (column == 0) {
+		return c, fmt.Errorf("not a case: %v", v)
+	}
+	if line > 0 {
+		c.placed = true
+		c.want += fmt.Sprintf(" at %d:%d", line, column)
+	}
+	return c, nil
+}
+
+func okOf(values []haus.Value) string {
+	forms := make([]string, len(values))
+	for i, v := range values {
+		forms[i] = haus.Canonical(v)
+	}
+	return "Ok " + strings.Join(forms, ", ")
+}
+
+// run does what the case says, a text that is read in pieces from r: the
+// values, or the error's code, and its place if the case has one.
+func (c limitCase) run(anything schema.Type, r io.Reader) (string, error) {
+	var values []haus.Value
+	var err error
+	one := func(v haus.Value, e error) { values, err = []haus.Value{v}, e }
+	each := func(items iter.Seq2[haus.Value, error]) {
+		for v, e := range items {
+			if e != nil {
+				err = e
+				return
+			}
+			values = append(values, v)
+		}
+	}
+	switch c.do {
+	case "Parse":
+		one(haus.ParseWith(c.text, c.limits))
+	case "Stream":
+		each(haus.NewStreamReader(r, haus.StreamOptions{Limits: c.limits}).All())
+	case "ReadJson":
+		one(haus.FromHausJSONWith(c.text, c.limits))
+	case "ImportJson":
+		one(haus.ImportJSONWith(c.text, c.limits))
+	case "ReadJsonLines":
+		each(haus.ReadHausJSONLines(r, haus.JSONLinesOptions{Limits: c.limits}))
+	case "Write":
+		v, e := haus.Parse(c.text)
+		if e != nil {
+			return "", e
+		}
+		one(anything.Encode(v, schema.WithLimits(c.limits)))
+	default:
+		return "", fmt.Errorf("unknown do %q", c.do)
+	}
+	if err == nil {
+		return okOf(values), nil
+	}
+	var e *haus.Error
+	if !errors.As(err, &e) {
+		return "", err
+	}
+	if c.placed {
+		return fmt.Sprintf("Err %s at %d:%d", e.Code, e.Line, e.Column), nil
+	}
+	return "Err " + string(e.Code), nil
+}
+
+// TestLimitsSuite runs test-suite/limits/cases.haus, the texts of streams
+// also one byte at a time and in two pieces split at every byte.
+func TestLimitsSuite(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(suite, "..", "limits", "cases.haus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := haus.ParseAll(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d cases", len(values))
+	if len(values) == 0 {
+		t.Fatal("no cases")
+	}
+	anything := mustType(t, mustSchema(t, "type A = Any"), "A")
+	for _, v := range values {
+		c, err := toLimitCase(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readers := []io.Reader{bytes.NewReader(c.text), iotest.OneByteReader(bytes.NewReader(c.text))}
+		for i := range c.text {
+			readers = append(readers, io.MultiReader(bytes.NewReader(c.text[:i]), bytes.NewReader(c.text[i:])))
+		}
+		for i, r := range readers {
+			got, err := c.run(anything, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Errorf("%v, reader %d: got %s, want %s", v, i, got, c.want)
+			}
+		}
+	}
+}
+
+// TestLimitsSuiteUnknown: a case the runner doesn't know is an error.
+func TestLimitsSuiteUnknown(t *testing.T) {
+	if _, err := toLimitCase(mustParse(t, `{ do: Parse, maxDeep: 1, text: "1", result: Ok([1]) }`)); err == nil {
+		t.Error("an unknown field is read")
+	}
+	c, err := toLimitCase(mustParse(t, `{ do: Other, text: "1", result: Ok([1]) }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.run(schema.Type{}, nil); err == nil {
+		t.Errorf("an unknown do gives %s", got)
+	}
 }
 
 // TestInvalidSchemas: every schema in test-suite/schema/invalid is rejected

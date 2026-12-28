@@ -5,7 +5,7 @@ import Testing
 
 /// The shared conformance suite (test-suite/README.md): valid files with
 /// their values, canonical forms and hashes; invalid files with their error
-/// codes; the format suite; the stream suite.
+/// codes; the format suite; the stream suite; the limits suite.
 struct SuiteTests {
     static let validFiles = suite.appendingPathComponent("valid")
     static let invalidFiles = suite.appendingPathComponent("invalid")
@@ -386,5 +386,125 @@ struct StreamSuiteTests {
             got = .error(error.code)
         }
         #expect(got == d.result)
+    }
+}
+
+/// The limits suite, test-suite/limits/cases.haus (spec §7): each case with
+/// limits of its own. The head of the file says how a case is written.
+struct LimitsSuiteTests {
+    enum Action: String { case Parse, Stream, ReadJson, ImportJson, ReadJsonLines, Write }
+
+    struct Case: CustomTestStringConvertible, Sendable {
+        let action: Action
+        let text: [UInt8]
+        let limits: Limits
+        let result: StreamSuiteTests.Outcome
+        /// The error's line and column, when the case gives them.
+        let place: [Int]?
+        let testDescription: String
+    }
+
+    struct NotACase: Error, Equatable {
+        let why: String
+    }
+
+    static func integer(_ v: HausValue) throws(NotACase) -> Int {
+        switch v {
+        case .tag("Unsupported"): return Limits.maxSupportedDepth + 1
+        case .number(let n): if let n: Int = n.integer() { return n }
+        default: break
+        }
+        throw NotACase(why: "not an integer: \(v)")
+    }
+
+    /// A case; anything unknown is an error, so that none is left out silently.
+    static func load(_ v: HausValue) throws(NotACase) -> Case {
+        guard case .record(let fields) = v else { throw NotACase(why: "not a record") }
+        var (action, limits, line, column): (Action?, Limits, Int?, Int?) = (nil, Limits(), nil, nil)
+        for (key, value) in fields {
+            switch key {
+            case "do":
+                guard case .variant(let tag, _) = value, let known = Action(rawValue: tag.description) else {
+                    throw NotACase(why: "unknown do")
+                }
+                action = known
+            case "text", "result": break
+            case "maxDepth": limits.maxDepth = try integer(value)
+            case "maxNumberLength": limits.maxNumberLength = try integer(value)
+            case "maxExponent": limits.maxExponent = try integer(value)
+            case "maxTextLength": limits.maxTextLength = try integer(value)
+            case "line": line = try integer(value)
+            case "column": column = try integer(value)
+            default: throw NotACase(why: "unknown field \(key)")
+            }
+        }
+        guard let action, let result = v["result"], (line == nil) == (column == nil) else {
+            throw NotACase(why: "a field is missing")
+        }
+        return Case(
+            action: action, text: StreamSuiteTests.text(v), limits: limits,
+            result: StreamSuiteTests.outcome(result), place: line.map { [$0, column!] }, testDescription: canonical(v))
+    }
+
+    static let cases: [Case] = {
+        try! parseAll(readText(suite.appendingPathComponent("limits/cases.haus"))).map { try load($0) }
+    }()
+
+    static let anything = try! HausSchema(parsing: "type A = Any").type("A")
+
+    /// What the case's `do` gives, a text that is read in pieces from `pieces`.
+    static func run(_ c: Case, _ pieces: [[UInt8]]) throws(HausError) -> [HausValue] {
+        var values: [HausValue] = []
+        switch c.action {
+        case .Parse: return [try parse(bytes: c.text, limits: c.limits)]
+        case .Stream:
+            var reader = StreamReader(limits: c.limits)
+            for piece in pieces {
+                reader.push(piece)
+                while let v = try reader.next() { values.append(v) }
+            }
+            reader.finish()
+            while let v = try reader.next() { values.append(v) }
+            return values
+        case .ReadJson: return [try fromHausJSON(bytes: c.text, limits: c.limits)]
+        case .ImportJson: return [try importJSON(bytes: c.text, limits: c.limits)]
+        case .ReadJsonLines:
+            var reader = JSONLinesReader(.selfDescribing, limits: c.limits)
+            for piece in pieces {
+                reader.push(piece)
+                while let v = try reader.next() { values.append(v) }
+            }
+            reader.finish()
+            while let v = try reader.next() { values.append(v) }
+            return values
+        case .Write: return [try anything.encode(parse(bytes: c.text), limits: c.limits)]
+        }
+    }
+
+    @Test func hasCases() {
+        #expect(!Self.cases.isEmpty)
+    }
+
+    /// Each case; one read in pieces whole, a byte at a time, and split in two at every byte.
+    @Test(arguments: cases)
+    func limits(_ c: Case) {
+        var splits = [[c.text], c.text.map { [$0] }]
+        splits += (0...c.text.count).map { [Array(c.text[..<$0]), Array(c.text[$0...])] }
+        for pieces in splits {
+            do {
+                #expect(try .values(Self.run(c, pieces)) == c.result, "\(pieces)")
+            } catch {
+                #expect(.error(error.code) == c.result, "\(pieces)")
+                if let want = c.place { #expect(error.position.map { [$0.line, $0.column] } == want, "\(pieces)") }
+            }
+        }
+    }
+
+    @Test(arguments: [
+        (#"{ do: Other, text: "1", result: Ok([1]) }"#, "unknown do"),
+        (#"{ do: Parse, maxDeep: 1, text: "1", result: Ok([1]) }"#, "unknown field maxDeep"),
+    ])
+    func refuses(_ text: String, _ why: String) {
+        #expect(throws: NotACase(why: why)) { try Self.load(parse(text)) }
     }
 }

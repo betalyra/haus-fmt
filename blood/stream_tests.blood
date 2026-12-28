@@ -242,3 +242,127 @@ test "conformance: stream/limits.cases.haus" {
         }
     }
 }
+
+// ── limits/cases.haus: each case with limits of its own (spec §7) ──
+
+/// The text of what was read, or the error's code and its place in the text.
+priv fn limits_outcome(r: Result<Vec<Value>, (str, Option<Position>)>, placed: bool) -> str {
+    match r {
+        .Ok(vs) => "ok ${canonical(.Array(vs.clone()))}"
+        .Err((code, at)) => if placed && at is .Some(p) {
+            "err ${code} ${p.line}:${p.column}"
+        } else {
+            "err ${code}"
+        }
+    }
+}
+
+priv fn haus_error(e: Error) -> (str, Option<Position>) {
+    match e.place {
+        .At { line, column } => (e.code.clone(), .Some(Position { line, column }))
+        .Path(_) | .Nowhere => (e.code.clone(), .None)
+    }
+}
+
+priv fn one_value(move r: Result<Value, DecodeError>) -> Result<Vec<Value>, (str, Option<Position>)> {
+    match r {
+        .Ok(v) => .Ok([v.clone()])
+        .Err(e) => .Err((e.code.clone(), e.position))
+    }
+}
+
+/// Why a case fails, "" if it passes. The head of the file says how a case is
+/// written; what isn't known here fails, so that no case is left out silently.
+priv fn limits_failure(any: CompiledSchema, case: Value) -> str {
+    let .Record(fs) = case else { return "not a record" }
+    let lim = Limits.default()
+    let line: Option<str> = .None
+    let column: Option<str> = .None
+    for f in fs {
+        let n: Option<str> = match f.value {
+            .Number(n) => .Some(n.clone())
+            .Variant { tag: "Unsupported", .. } => .Some("${MAX_SUPPORTED_DEPTH + 1}")
+            _ => .None
+        }
+        let limit: u64 = if n is .Some(text) { std.num.parse_u64(text) ?? 0 } else { 0 }
+        match f.key {
+            "do" | "text" | "result" => ()
+            "maxDepth" if limit > 0 => lim.max_depth = limit
+            "maxNumberLength" if limit > 0 => lim.max_number_length = limit
+            "maxExponent" if limit > 0 => lim.max_exponent = limit
+            "maxTextLength" if limit > 0 => lim.max_text_length = limit
+            "line" if limit > 0 => line = move n
+            "column" if limit > 0 => column = move n
+            _ => return "unknown field ${f.key}"
+        }
+    }
+    let place = match (line, column) {
+        (.Some(l), .Some(c)) => " ${l}:${c}"
+        (.None, .None) => ""
+        _ => return "line and column, both or neither"
+    }
+    let want = match stream_field_get(fs.view_of(), "result") {
+        .Some(.Variant { tag: "Ok", args }) if args.len() == 1 => "ok ${canonical(args[0])}"
+        .Some(.Variant { tag: "Err", args }) if args.len() == 1 => match args[0] {
+            .String(code) => "err ${code}${place}"
+            _ => return "not a result"
+        }
+        _ => return "not a result"
+    }
+    let .Some(.String(text)) = stream_field_get(fs.view_of(), "text") else { return "no text" }
+    let .Some(.Variant { tag: action, .. }) = stream_field_get(fs.view_of(), "do") else { return "no do" }
+    let data: [u8] = text
+    let results: Vec<Result<Vec<Value>, (str, Option<Position>)>> = []
+    match action {
+        "Parse" => results.push(match try parse_bytes_with(data, lim) {
+            .Ok(v) => .Ok([v.clone()])
+            .Err(e) => .Err(haus_error(e))
+        })
+        "Stream" => {
+            let ones = Vec.filled<u64>(data.len(), 1)
+            let ways: Vec<Vec<u64>> = [[data.len()], move ones]
+            for cut in 0..=data.len() {
+                ways.push([cut, data.len() - cut])
+            }
+            for sizes in ways {
+                let (values, error) = run_stream_chunks(data, sizes.view_of(), lim, false)
+                results.push(match error {
+                    .None => .Ok(values.clone())
+                    .Some(e) => .Err(haus_error(e))
+                })
+            }
+        }
+        "ReadJson" => results.push(one_value(try from_haus_json_bytes(data, lim)))
+        "ImportJson" => results.push(one_value(try import_json_bytes(data, lim)))
+        "ReadJsonLines" => results.push(match try from_haus_json_lines(data, lim) {
+            .Ok(vs) => .Ok(vs.clone())
+            .Err(e) => .Err((e.code.clone(), e.position))
+        })
+        "Write" => match try parse_bytes(data) {
+            .Ok(v) => results.push(one_value(try encode_decoded(any, 0, .Any(move v), false, lim)))
+            .Err(e) => return "the text doesn't parse: ${e.message}"
+        }
+        _ => return "unknown do ${action}"
+    }
+    for r in results {
+        let got = limits_outcome(r, !place.is_empty())
+        if got != want {
+            return "${canonical(case)}: ${got}"
+        }
+    }
+    ""
+}
+
+test "conformance: limits/cases.haus" {
+    let any = check_schema_bytes("type A = Any\n")?
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/limits/cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        assert cases.len() > 0
+        for case in cases {
+            assert limits_failure(any, case) == ""
+        }
+    }
+    assert limits_failure(any, parse("{ do: Other, text: \"1\", result: Ok([1]) }")?) == "unknown do Other"
+    assert limits_failure(any, parse("{ do: Parse, maxDeep: 1, text: \"1\", result: Ok([1]) }")?) == "unknown field maxDeep"
+}

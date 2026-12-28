@@ -1,5 +1,12 @@
 namespace haus
 
+/// A place in a text: the line and the column in code points, both from 1 (spec §8).
+@derive(Copy, Eq)
+pub struct Position {
+    pub line: u64
+    pub column: u64
+}
+
 @derive(Eq)
 pub enum Place {
     At { line: u64, column: u64 }

@@ -227,6 +227,84 @@ let stream_document () =
       check "stream-document" name ok (fun () -> match got with Ok v -> Canonical.canonical v | Error e -> Error.to_string e))
     (cases "stream/document.cases.haus")
 
+(* ── limits: each case with limits of its own (spec §7), the head of the file says how one is written ── *)
+let limit_fields = [ "do"; "text"; "result"; "line"; "column"; "maxDepth"; "maxNumberLength"; "maxExponent"; "maxTextLength" ]
+
+(* What the case's `do` gives for each way of cutting the text into pieces (one, but for Stream), the values or the
+   code and place of the error; None for JSON, which this binding doesn't have. *)
+let limited anything c =
+  (match c with
+  | Value.Record (fs, _) ->
+      List.iter (fun (k, _) -> if not (List.mem k limit_fields) then failwith ("unknown field " ^ k)) fs
+  | _ -> failwith "not a record");
+  let text = str c "text" in
+  let limits () =
+    let max_depth =
+      match field c "maxDepth" with
+      | Some (Value.Variant ("Unsupported", [], _)) -> Some (Limits.max_supported_depth + 1)
+      | _ -> int_field c "maxDepth"
+    in
+    Limits.make ?max_depth ?max_number_length:(int_field c "maxNumberLength") ?max_exponent:(int_field c "maxExponent")
+      ?max_text_length:(int_field c "maxTextLength") ()
+  in
+  let outcome f =
+    match f () with
+    | vs -> Ok vs
+    | exception Error.Haus_error e -> Error (e.code, e.place)
+    | exception Decode.Failed e -> Error (e.code, Error.Path e.path)
+  in
+  match field c "do" with
+  | Some (Value.Variant ("Parse", [], _)) -> Some [ outcome (fun () -> [ Parser.parse ~limits:(limits ()) text ]) ]
+  | Some (Value.Variant ("Stream", [], _)) ->
+      let read parts () =
+        match read_parts ~limits:(limits ()) ~strict:false parts with
+        | vs, None -> vs
+        | _, Some e -> raise (Error.Haus_error e)
+      in
+      Some (List.map (fun parts -> outcome (read parts)) (splits text))
+  | Some (Value.Variant ("Write", [], _)) ->
+      let value = Parser.parse text in
+      Some [ outcome (fun () -> [ Decode.encode ~limits:(limits ()) anything (Any value) ]) ]
+  | Some (Value.Variant (("ReadJson" | "ImportJson" | "ReadJsonLines"), [], _)) -> None
+  | _ -> failwith "unknown do"
+
+let limits () =
+  let anything = Option.get (Packages.find (Packages.compile (Packages.Text "type A = Any")) "A") in
+  let run = ref 0 in
+  List.iteri
+    (fun i c ->
+      let matches got =
+        match (field c "result", got) with
+        | Some (Value.Variant ("Ok", [ Value.Array (want, _) ], _)), Ok vs -> same_values want vs
+        | Some (Value.Variant ("Err", [ Value.String want ], _)), Error (code, place) -> (
+            code = want
+            &&
+            match (int_field c "line", int_field c "column") with
+            | None, None -> true
+            | Some l, Some col -> place = Error.At (l, col)
+            | _ -> false)
+        | _ -> false
+      in
+      let shown = function
+        | Ok vs -> String.concat "," (List.map Canonical.canonical vs)
+        | Error (code, Error.At (l, c)) -> Printf.sprintf "%s at %d:%d" code l c
+        | Error (code, _) -> code
+      in
+      Option.iter
+        (fun got ->
+          incr run;
+          check "limits"
+            (Printf.sprintf "#%d %s" i (Canonical.canonical c))
+            (got <> [] && List.for_all matches got)
+            (fun () -> String.concat " | " (List.map shown got)))
+        (limited anything c))
+    (cases "limits/cases.haus");
+  check "limits" "has cases" (!run > 0) (fun () -> "none ran");
+  let refuses text = match limited anything (Parser.parse text) with _ -> false | exception Failure _ -> true in
+  List.iter
+    (fun text -> check "limits" text (refuses text) (fun () -> "read as a case"))
+    [ {|{ do: Other, text: "1", result: Ok([1]) }|}; {|{ do: Parse, maxDeep: 1, text: "1", result: Ok([1]) }|} ]
+
 let () =
   valid ();
   invalid ();
@@ -234,6 +312,7 @@ let () =
   equality ();
   stream_limits ();
   stream_document ();
+  limits ();
   Format_suite.run ~root ~check;
   Schema_suite.run ~root ~check;
   Package_suite.run ~root ~check;

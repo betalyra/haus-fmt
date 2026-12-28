@@ -252,3 +252,10 @@ def test_writers_write_each_place_a_shared_part_is_in() -> None:
     # An emoji is one character, also where a language stores it as two units.
     within = Array((String("😀😀😀"), Bytes(b"a"), Variant("Abc"), Record({"abc": String("")})))
     assert haus.stringify(within, style="minimised") == '["😀😀😀",x"61",Abc,{abc:""}]'
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_invalid_utf8_comes_before_the_errors_of_a_text(stream: bool) -> None:
+    with pytest.raises(haus.HausSyntaxError) as e:
+        haus.format(b'"\\q",\xff', stream=stream)
+    assert e.value.code == "invalid-utf8"

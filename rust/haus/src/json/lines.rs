@@ -144,7 +144,12 @@ impl<R: BufRead, T, F: Fn(usize, &str, &Limits) -> Result<T, Error>> Iterator fo
         if self.done {
             return None;
         }
-        let result = match self.line() {
+        // The limits are checked whatever the input holds, nothing too (spec §7.3).
+        let supported = match self.limits.unsupported() {
+            Some(reason) if self.index == 0 => Err(SyntaxError::at("", 0, ErrorCode::UnsupportedDepth, reason).into()),
+            _ => Ok(()),
+        };
+        let result = match supported.and_then(|()| self.line()) {
             Ok(None) => {
                 self.done = true;
                 return None;

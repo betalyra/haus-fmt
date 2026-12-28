@@ -292,8 +292,8 @@ impl Encoder {
     }
 
     /// A [`Value`] that exists (an `Any`), if it nests within the depth
-    /// limit here, counted with its length. Its parts keep the limits they
-    /// were built with (spec §7).
+    /// limit here and its numbers are within the number limits (spec §15),
+    /// counted with its length: it can have been built with larger ones.
     pub fn value(self, v: &Value) -> R {
         self.check(v)?;
         Ok(v.clone())
@@ -308,7 +308,27 @@ impl Encoder {
             _ => self.depth,
         };
         self.fits(at, v.depth())?;
-        self.count(v.written())
+        self.count(v.written())?;
+        self.numbers(vec![v])
+    }
+
+    /// Whether the numbers in `values` are within the number limits. After
+    /// their length is counted, which bounds how many there are: a value can
+    /// hold the same part many times.
+    fn numbers(self, mut values: Vec<&Value>) -> Result<(), EncodeError> {
+        if self.limits.max_number_length == usize::MAX && self.limits.max_exponent == u64::MAX {
+            return Ok(());
+        }
+        // A list of what is left rather than recursion, for any depth.
+        while let Some(v) = values.pop() {
+            match v {
+                Value::Number(n) => check_number(n, &self.limits)?,
+                Value::Array(items) | Value::Variant { args: items, .. } => values.extend(items.as_slice()),
+                Value::Record(r) => values.extend(r.values()),
+                Value::String(_) | Value::Bytes(_) => {}
+            }
+        }
+        Ok(())
     }
 
     /// Whether a value `depth` levels deep fits inside `at` containers.
@@ -324,6 +344,7 @@ impl Encoder {
     pub(crate) fn check_unknown(self, u: &Unknown) -> Result<(), EncodeError> {
         self.fits(self.depth, args_depth(&u.args))?;
         self.count(u.tag.len() as u64 + u.args.iter().map(Value::written).sum::<u64>())?;
+        self.numbers(u.args.iter().collect())?;
         match u.args.as_slice() {
             // `Tag { … }` and a bare tag have no parentheses.
             [] | [Value::Record(_)] => Ok(()),

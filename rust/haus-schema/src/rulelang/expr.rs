@@ -548,7 +548,7 @@ impl<'a> Exprs<'a> {
             }
             Expr::InSet(a, set) => {
                 let elements = set.iter().map(|l| match (k(*a), l) {
-                    (Kind::Int, Lit::Num(n)) if n.fraction.is_none() => Some(match n.as_i64() {
+                    (Kind::Int, Lit::Num(n)) if n.fraction.is_none() => Some(match n.as_element() {
                         Some(n) => Operand::Int(n),
                         // It equals no integer.
                         None => self.builder.number(&n.text()),

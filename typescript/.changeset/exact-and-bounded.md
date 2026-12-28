@@ -10,3 +10,5 @@ Integers in rules are exact in three places where they were rounded: a default b
 `@haus-fmt/effect` does work for the fields a record has, not for each field of its schema, in its own steps of decoding and encoding.
 
 Invalid UTF-8 in a stream is `invalid-utf8` in browsers and Deno too, a `package.json` that isn't UTF-8 is ignored like one that isn't JSON, and a message shows at most 256 characters of a path.
+
+`x mod m` is exact for every modulus up to 2^53, and so are integers just below it. A hex number is read with any `maxNumberLength`: a very large one threw a RangeError.

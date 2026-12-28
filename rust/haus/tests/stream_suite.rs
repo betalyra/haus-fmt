@@ -5,10 +5,11 @@
 //! test-suite/stream/document.cases.haus: single documents (spec §6), read as
 //! `from_str::<Value>`. Typed streams (typed.cases.haus) need a schema: they
 //! are in haus-schema/tests/stream_suite.rs.
+//! And the limits suite, test-suite/limits/cases.haus (spec §7).
 //! `HAUS_STREAM_SUITE` names another directory holding the suite's files.
 
 use haus::stream::{Options, Reader};
-use haus::{Value, canonical, equals};
+use haus::{Encode, Encoder, Limits, MAX_SUPPORTED_DEPTH, Value, canonical, equals};
 use std::path::PathBuf;
 
 /// The values read, or the code of the error.
@@ -67,7 +68,11 @@ fn case(v: &Value) -> Case {
 
 /// The error's code, with its place if the case gives one.
 fn error_of(c: &Case, e: haus::SyntaxError) -> String {
-    match &c.result {
+    error_like(&c.result, &e)
+}
+
+fn error_like(want: &Outcome, e: &haus::SyntaxError) -> String {
+    match want {
         Err(want) if want.contains(" at ") => format!("{} at {}:{}", e.code, e.line, e.column),
         _ => e.code.to_string(),
     }
@@ -207,4 +212,111 @@ fn single_documents() {
         })
         .collect();
     assert!(failures.is_empty(), "{} of {} cases failed:\n{}", failures.len(), cases.len(), failures.join("\n"));
+}
+
+/// A case of test-suite/limits/cases.haus, whose head says how one is written.
+struct LimitCase {
+    action: String,
+    limits: Limits,
+    text: String,
+    want: Outcome,
+}
+
+/// A case, or why it isn't one: a case is never left out silently.
+fn limit_case(v: &Value) -> Result<LimitCase, String> {
+    let Value::Record(fields) = v else { return Err("not a record".into()) };
+    let (mut limits, mut action, mut text, mut want) = (Limits::default(), None, None, None);
+    let (mut line, mut column) = (None, None);
+    for (key, value) in fields.iter() {
+        match (key.as_str(), value) {
+            ("do", Value::Variant { tag, args }) if args.is_empty() => action = Some(tag.to_string()),
+            ("text", Value::String(s)) => text = Some(s.to_string()),
+            ("result", v) => want = outcome(v),
+            ("maxDepth", Value::Variant { tag, .. }) if tag == "Unsupported" => {
+                limits.max_depth = MAX_SUPPORTED_DEPTH + 1
+            }
+            ("maxDepth", Value::Number(n)) => limits.max_depth = n.parse().unwrap(),
+            ("maxNumberLength", Value::Number(n)) => limits.max_number_length = n.parse().unwrap(),
+            ("maxExponent", Value::Number(n)) => limits.max_exponent = n.parse().unwrap(),
+            ("maxTextLength", Value::Number(n)) => limits.max_text_length = n.parse().unwrap(),
+            ("line", Value::Number(n)) => line = Some(n),
+            ("column", Value::Number(n)) => column = Some(n),
+            _ => return Err(format!("unknown field {key}")),
+        }
+    }
+    let want = match (want.ok_or("no result")?, line, column) {
+        (Err(code), Some(line), Some(column)) => Err(format!("{code} at {line}:{column}")),
+        (want, None, None) => want,
+        _ => return Err("line and column are of an error, both or neither".into()),
+    };
+    Ok(LimitCase { action: action.ok_or("no do")?, limits, text: text.ok_or("no text")?, want })
+}
+
+/// What the case's `do` gives, for each way of cutting the text into pieces
+/// (one, but for `Stream`).
+fn limited(LimitCase { action, limits, text, want }: &LimitCase) -> Vec<(String, Outcome)> {
+    let failed = |e: haus::Error| match &e {
+        haus::Error::Syntax(e) => error_like(want, e),
+        _ => e.code().map_or_else(|| e.to_string(), |c| c.to_string()),
+    };
+    let once = |got: Result<Value, haus::Error>| vec![("whole".to_owned(), got.map(|v| vec![v]).map_err(failed))];
+    match action.as_str() {
+        "Parse" => once(haus::parse_one_with(text, limits).map_err(haus::Error::from)),
+        "Stream" => splits(text.as_bytes())
+            .into_iter()
+            .map(|(how, chunks)| {
+                let mut reader = Reader::new(Options { limits: *limits, ..Options::default() });
+                let read = chunks
+                    .into_iter()
+                    .map(|chunk| reader.push(chunk))
+                    .collect::<Result<Vec<_>, _>>()
+                    .and_then(|values| Ok(values.into_iter().flatten().chain(reader.finish()?).collect()));
+                (how, read.map_err(|e| error_like(want, &e)))
+            })
+            .collect(),
+        "ReadJson" => once(haus::json::from_haus_json_with(text, limits)),
+        "ImportJson" => once(haus::json::import_json_with(text, limits)),
+        "ReadJsonLines" => {
+            let read = haus::json::haus_values(text.as_bytes(), *limits).collect::<Result<_, _>>();
+            vec![("whole".to_owned(), read.map_err(failed))]
+        }
+        "Write" => {
+            let value = haus::from_str::<Value>(text).unwrap();
+            once(value.encode_with(Encoder::new(limits)).map_err(haus::Error::Encode))
+        }
+        other => panic!("unknown do: {other}"),
+    }
+}
+
+/// test-suite/limits/cases.haus: each case with limits of its own (spec §7).
+#[test]
+fn limits_suite() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-suite/limits/cases.haus");
+    let cases = haus::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(!cases.is_empty(), "no cases in limits/cases.haus");
+    let mut failures = Vec::new();
+    for v in &cases {
+        let c = limit_case(v).unwrap_or_else(|why| panic!("not a case, {why}: {}", canonical(v)));
+        for (how, got) in limited(&c) {
+            if !same(&got, &c.want) {
+                let shown = got.map(|vs| vs.iter().map(canonical).collect::<Vec<_>>());
+                failures.push(format!("{}, {how}: {shown:?}", canonical(v)));
+            }
+        }
+    }
+    println!("{} limits cases", cases.len());
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn limits_suite_refuses_an_unknown_field() {
+    let case = haus::from_str::<Value>(r#"{ do: Parse, maxDeep: 1, text: "1", result: Ok([1]) }"#).unwrap();
+    assert_eq!(limit_case(&case).err().as_deref(), Some("unknown field maxDeep"));
+}
+
+#[test]
+#[should_panic(expected = "unknown do: Other")]
+fn limits_suite_refuses_an_unknown_do() {
+    let case = haus::from_str::<Value>(r#"{ do: Other, text: "1", result: Ok([1]) }"#).unwrap();
+    limited(&limit_case(&case).unwrap());
 }
