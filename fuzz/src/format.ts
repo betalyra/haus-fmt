@@ -736,10 +736,10 @@ export async function run(argv: readonly string[]): Promise<number> {
   const batch = Number(args.batch)
   outDir = String(args.out)
   claimFolder(outDir)
-  // `--runners rust,go,zig`: only these external formatters and writers (TypeScript and Lean always run).
+  // `--runners rust,go,zig`: only these external formatters and writers. Lean and TypeScript always run, named or not.
   if (typeof args.runners === "string") {
     const names = args.runners.split(",")
-    const all = new Set([...FORMATTERS, ...WRITERS].map((x) => x.name))
+    const all = new Set(["lean", "typescript", ...[...FORMATTERS, ...WRITERS].map((x) => x.name)])
     const unknown = names.filter((n) => !all.has(n))
     if (unknown.length > 0) throw new Error(`unknown runner ${unknown.join(", ")} (${[...all].join(", ")})`)
     FORMATTERS = FORMATTERS.filter((f) => names.includes(f.name))

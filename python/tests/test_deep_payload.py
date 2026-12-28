@@ -26,6 +26,9 @@ RATIO = 8
 gives 15 and more."""
 TRIES = 8
 """How many times the two are timed; the best of each counts."""
+ROUNDS = 3
+"""How often that is done again, with values made anew, before it is a failure: a busy machine, or where the values
+happen to lie in memory, can slow one of them down each time. Copying at each level does so in every round."""
 FLOOR = 500e-6
 """The least time that counts for the shallow value, in seconds: where an operation shares its parts, or is native, the
 levels themselves are most of the time."""
@@ -83,7 +86,17 @@ def seconds(f: Callable[[], object]) -> float:
 
 def assert_same_time(n: Nesting, make: Callable[[int], T], run: Callable[[T], object]) -> None:
     """`run` on `make(deep)` takes at most `RATIO` times what it takes on `make(1)`."""
-    shallow, deep = make(1), make(n.deep)
+    rounds = [timed(make(1), make(n.deep), run)]
+    while rounds[-1][0] >= RATIO and len(rounds) < ROUNDS:
+        rounds.append(timed(make(1), make(n.deep), run))
+    ratio, few, many = rounds[-1]
+    if ratio >= RATIO:
+        pytest.fail(f"at 200 levels it takes {ratio:.1f} times as long ({few * 1000:.2f} ms, {many * 1000:.2f} ms)")
+    print(f"{ratio:.2f} ({few * 1000:.2f}, {many * 1000:.2f})")
+
+
+def timed(shallow: T, deep: T, run: Callable[[T], object]) -> tuple[float, float, float]:
+    """How many times longer `run` takes on `deep`, and the best time of each."""
     few = many = float("inf")
     ratio = 0.0
     collecting = gc.isenabled()
@@ -95,12 +108,11 @@ def assert_same_time(n: Nesting, make: Callable[[int], T], run: Callable[[T], ob
             many = min(many, seconds(lambda: run(deep)))
             ratio = many / max(few, FLOOR)
             if i > 0 and ratio < RATIO:
-                print(f"{ratio:.2f} ({few * 1000:.2f}, {many * 1000:.2f})")
-                return
+                break
     finally:
         if collecting:
             gc.enable()
-    pytest.fail(f"at 200 levels it takes {ratio:.1f} times as long ({few * 1000:.2f} ms, {many * 1000:.2f} ms)")
+    return ratio, few, many
 
 
 def streamed(text: str) -> None:
