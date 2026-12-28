@@ -357,6 +357,24 @@ test "schema JSON: an unlisted field of a closed record is unknown-field, of an 
     }
 }
 
+test "schema JSON: an error in a Secret is at the secret, no key of its value named" {
+    let schema = check_schema_text("type M = { k: Secret (Map Int32), n?: Secret { v: Secret (Array Int32) } }")?
+    let cases: Vec<(str, str)> = [
+        ("{\"k\": {\"hunter2\": \"x\"}}", "$.k"),
+        ("{\"k\": {}, \"n\": {\"v\": [1, true]}}", "$.n"),
+    ]
+    for (text, place) in cases {
+        let bs = std.bytes.of_str(text)
+        match try from_schema_json_bytes(schema, schema.find("M") ?? 0, bs.view_of(), Limits.default()) {
+            .Ok(_) => assert false
+            .Err(e) => {
+                assert e.code == "invalid-secret"
+                assert e.path == place
+            }
+        }
+    }
+}
+
 test "a schema text has at most 1 MiB" {
     let text = std.bytes.Bytes.with_capacity(1048577)
     text.push_str("type A = Int //")
