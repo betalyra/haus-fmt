@@ -1,0 +1,96 @@
+// The limits of spec §7, each case with limits of its own: what the other
+// suites, which run with the default ones, can't see.
+//
+// - `do`: `Parse` (one haus value), `Stream` (a stream reader), `ReadJson` (self-describing JSON, §16.2),
+//   `ImportJson` (§16.1), `ReadJsonLines` (self-describing JSON Lines), or `Write`: `text` is parsed with the default
+//   limits, and the value encoded as an `Any` with those of the case (§15).
+// - `maxDepth`, `maxNumberLength`, `maxExponent`, `maxTextLength`: the limits; the default where not given.
+//   `maxDepth: Unsupported` is one more than the binding supports (§7.3).
+// - `result`: `Ok([values])`, compared as values (§2), or `Err("code")`.
+// - `line` and `column`, in an `Err` case of a text: the error's place (§8).
+//
+// A binding without JSON, or whose streams have no limits of their own, leaves out those cases.
+
+// ── a depth that isn't supported is refused, whatever the input holds, nothing too ──
+{ do: Parse, maxDepth: Unsupported, text: "1", result: Err("unsupported-depth") },
+{ do: Stream, maxDepth: Unsupported, text: "", result: Err("unsupported-depth") },
+{ do: ReadJson, maxDepth: Unsupported, text: "{\"_haus\": 1, \"_value\": \"a\"}", result: Err("unsupported-depth") },
+{ do: ImportJson, maxDepth: Unsupported, text: "\"a\"", result: Err("unsupported-depth") },
+{ do: ReadJsonLines, maxDepth: Unsupported, text: "", result: Err("unsupported-depth") },
+{ do: Write, maxDepth: Unsupported, text: "1", result: Err("unsupported-depth") },
+{ do: Stream, maxDepth: Unsupported, text: "\u{FEFF}", result: Err("unsupported-depth") },
+{ do: ReadJsonLines, maxDepth: Unsupported, text: "\u{FEFF}", result: Err("unsupported-depth") },
+{ do: ReadJsonLines, maxDepth: Unsupported, text: "\n", result: Err("unsupported-depth") },
+
+// ── the depth: `Tag { … }` is one level, an empty container is one too ──
+{ do: Parse, maxDepth: 2, text: "[[1]]", result: Ok([[[1]]]) },
+{ do: Stream, maxDepth: 2, text: "[[1]]", result: Ok([[[1]]]) },
+{ do: Write, maxDepth: 2, text: "[[1]]", result: Ok([[[1]]]) },
+{ do: Parse, maxDepth: 2, text: "T { a: [1] }", result: Ok([T { a: [1] }]) },
+{ do: Stream, maxDepth: 2, text: "T { a: [1] }", result: Ok([T { a: [1] }]) },
+{ do: Write, maxDepth: 2, text: "T { a: [1] }", result: Ok([T { a: [1] }]) },
+{ do: Parse, maxDepth: 2, text: "T({ a: [1] })", result: Err("nesting-too-deep"), line: 1, column: 8 },
+{ do: Write, maxDepth: 2, text: "T({ a: [1] })", result: Ok([T({ a: [1] })]) },
+{ do: Parse, maxDepth: 2, text: "[[[]]]", result: Err("nesting-too-deep"), line: 1, column: 3 },
+{ do: Stream, maxDepth: 2, text: "[[[]]]", result: Err("nesting-too-deep"), line: 1, column: 3 },
+{ do: Write, maxDepth: 2, text: "[[[]]]", result: Err("nesting-too-deep") },
+{ do: Parse, maxDepth: 2, text: "[T {}]", result: Ok([[T {}]]) },
+{ do: Stream, maxDepth: 2, text: "[T {}]", result: Ok([[T {}]]) },
+{ do: Write, maxDepth: 2, text: "[T {}]", result: Ok([[T {}]]) },
+{ do: Parse, maxDepth: 2, text: "[[T {}]]", result: Err("nesting-too-deep"), line: 1, column: 5 },
+{ do: Stream, maxDepth: 2, text: "[[T {}]]", result: Err("nesting-too-deep"), line: 1, column: 5 },
+{ do: Write, maxDepth: 2, text: "[[T {}]]", result: Err("nesting-too-deep") },
+{ do: ReadJson, maxDepth: 2, text: "{\"_haus\": 1, \"_value\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": []}}]}}", result: Ok([T { a: [] }]) },
+{ do: ReadJson, maxDepth: 2, text: "{\"_haus\": 1, \"_value\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": [[]]}}]}}", result: Err("nesting-too-deep") },
+// a level takes at most four of the JSON's, the envelope and a number one more each: these 10 are 2 of the value
+{ do: ReadJson, maxDepth: 2, text: "{\"_haus\": 1, \"_value\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_num\": \"1\"}}}]}}}]}}", result: Ok([T { a: T { a: 1 } }]) },
+{ do: ReadJson, maxDepth: 2, text: "{\"_haus\": 1, \"_value\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_num\": \"1\"}}}]}}}]}}}]}}", result: Err("nesting-too-deep") },
+{ do: ReadJsonLines, maxDepth: 2, text: "{\"_haus\": 1, \"_value\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_num\": \"1\"}}}]}}}]}}", result: Ok([T { a: T { a: 1 } }]) },
+{ do: ReadJsonLines, maxDepth: 2, text: "{\"_haus\": 1, \"_value\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_tag\": \"T\", \"_args\": [{\"_rec\": {\"a\": {\"_num\": \"1\"}}}]}}}]}}}]}}", result: Err("nesting-too-deep") },
+{ do: ImportJson, maxDepth: 2, text: "{\"a\": []}", result: Ok([{ a: [] }]) },
+{ do: ImportJson, maxDepth: 2, text: "{\"a\": [[]]}", result: Err("nesting-too-deep") },
+
+// ── numbers: an `Any` is checked again when it is written, wherever it holds them ──
+{ do: Parse, maxNumberLength: 2, text: "[1, 22]", result: Ok([[1, 22]]) },
+{ do: Parse, maxNumberLength: 1, text: "[1,22]", result: Err("number-too-long"), line: 1, column: 4 },
+{ do: Parse, maxExponent: 7, text: "T { a: 1e-7 }", result: Ok([T { a: 1e-7 }]) },
+{ do: Parse, maxExponent: 6, text: "T { a: 1e-7 }", result: Err("exponent-too-large"), line: 1, column: 8 },
+{ do: Stream, maxNumberLength: 2, text: "[1, 22]", result: Ok([[1, 22]]) },
+{ do: Stream, maxNumberLength: 1, text: "[1,22]", result: Err("number-too-long"), line: 1, column: 4 },
+{ do: Stream, maxExponent: 7, text: "T { a: 1e-7 }", result: Ok([T { a: 1e-7 }]) },
+{ do: Stream, maxExponent: 6, text: "T { a: 1e-7 }", result: Err("exponent-too-large"), line: 1, column: 8 },
+{ do: Write, maxNumberLength: 2, text: "[1, 22]", result: Ok([[1, 22]]) },
+{ do: Write, maxNumberLength: 1, text: "[1, 22]", result: Err("number-too-long") },
+{ do: Write, maxExponent: 7, text: "T { a: 1e-7 }", result: Ok([T { a: 1e-7 }]) },
+{ do: Write, maxExponent: 6, text: "T { a: 1e-7 }", result: Err("exponent-too-large") },
+{ do: ReadJson, maxNumberLength: 1, text: "{\"_haus\": 1, \"_value\": {\"_num\": \"22\"}}", result: Err("number-too-long") },
+{ do: ImportJson, maxExponent: 6, text: "[1e7]", result: Err("exponent-too-large") },
+// an exponent is limited as it is written, wherever the point stands
+{ do: Write, text: "[0.0000000001e-6144, 123456e6144]", result: Ok([[0.0000000001e-6144, 123456e6144]]) },
+// the largest limits that 32 bits hold are limits like any other
+{ do: Parse, maxNumberLength: 2147483647, text: "0xff", result: Ok([255]) },
+{ do: Parse, maxExponent: 2147483647, text: "[1e2147483648]", result: Err("exponent-too-large"), line: 1, column: 2 },
+// (a value with the exponent 2147483647 can't be in this file: it is over the default limit)
+
+// ── the text: every character counts as it is written, a byte order mark at the start doesn't ──
+{ do: Parse, maxTextLength: 8, text: "\"\"\"\r\n\"\"\"", result: Ok([""]) },
+{ do: Parse, maxTextLength: 7, text: "\"\"\"\r\n\"\"\"", result: Err("text-too-long"), line: 1, column: 1 },
+{ do: Stream, maxTextLength: 8, text: "\"\"\"\r\n\"\"\"", result: Ok([""]) },
+{ do: Stream, maxTextLength: 7, text: "\"\"\"\r\n\"\"\"", result: Err("text-too-long"), line: 1, column: 1 },
+{ do: Parse, maxTextLength: 8, text: "\"😀\" // é", result: Ok(["😀"]) },
+{ do: Parse, maxTextLength: 7, text: "\"😀\" // é", result: Err("text-too-long"), line: 1, column: 1 },
+{ do: Stream, maxTextLength: 8, text: "\"😀\" // é", result: Ok(["😀"]) },
+{ do: Stream, maxTextLength: 7, text: "\"😀\" // é", result: Err("text-too-long"), line: 1, column: 1 },
+{ do: Parse, maxTextLength: 2, text: "\u{FEFF}1 ", result: Ok([1]) },
+{ do: Parse, maxTextLength: 1, text: "\u{FEFF}1 ", result: Err("text-too-long"), line: 1, column: 2 },
+{ do: Stream, maxTextLength: 2, text: "\u{FEFF}1 ", result: Ok([1]) },
+{ do: Stream, maxTextLength: 1, text: "\u{FEFF}1 ", result: Err("text-too-long"), line: 1, column: 2 },
+{ do: Write, maxTextLength: 8, text: "[\"ab\"]", result: Ok([["ab"]]) },
+{ do: Write, maxTextLength: 5, text: "[\"ab\"]", result: Err("text-too-long") },
+{ do: ImportJson, maxTextLength: 7, text: "[true] ", result: Ok([[True]]) },
+{ do: ImportJson, maxTextLength: 6, text: "[true] ", result: Err("text-too-long"), line: 1, column: 1 },
+{ do: ImportJson, maxTextLength: 5, text: "\u{FEFF}123456", result: Err("text-too-long"), line: 1, column: 2 },
+
+// ── JSON Lines: the mark is a character of the first line, for the places of errors ──
+{ do: ReadJsonLines, text: "\u{FEFF}\n", result: Err("json-syntax"), line: 1, column: 2 },
+{ do: ReadJsonLines, text: "\n", result: Err("json-syntax"), line: 1, column: 1 },

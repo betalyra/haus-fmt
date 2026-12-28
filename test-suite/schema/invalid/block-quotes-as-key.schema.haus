@@ -1,0 +1,2 @@
+// `"""` opens no block string where a key stands: it is the key `""` and then a stray quote (spec §14).
+type A = { """: Int }

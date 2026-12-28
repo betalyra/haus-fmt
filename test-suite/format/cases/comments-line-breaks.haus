@@ -1,0 +1,21 @@
+// Line breaks on both sides of a brace, or of a colon, make no blank line
+// where the comments beside them move; a blank line between two of them
+// stays (spec §11).
+[
+  A(//
+{
+a: 1}),
+  B(//
+
+{a: 1}),
+  C({a: 1 //x
+}
+/*c*/),
+  {a: 0, d: //x
+
+/*y*/ 1},
+  {a: 0, d
+:
+//x
+1},
+]
