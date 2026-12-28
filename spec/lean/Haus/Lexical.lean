@@ -227,4 +227,12 @@ def msgText (s : String) : String := String.ofList (quoteBody s)
 
 #guard msgText "a\x1bb" = "a\\u{1B}b"
 
+/-- What a message shows of a path from the input: escaped, and at most 256 characters, cut as `quoteBody` cuts at 40 (§9.2). -/
+def msgPath (s : String) : String :=
+  let shown := s.toList.map shownChar
+  String.ofList (if shown.flatten.length ≤ 256 then shown.flatten else keepPieces 255 shown ++ ['…'])
+
+#guard (msgPath ("".pushn 'a' 300)).length = 256
+#guard msgPath ("".pushn 'a' 256) = "".pushn 'a' 256
+
 end Haus
