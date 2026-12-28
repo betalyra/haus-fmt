@@ -6,9 +6,12 @@
  * there. `Person { type: Engineer }` and `Person { type: Designer }` both feed
  * the shape of `Person.type`, which then prints as `< Engineer | Designer >`.
  */
-import { quoteText } from "./chars.js"
+import { BARE_KEY, overBytes, quoteText } from "./chars.js"
 import { formatShownPath } from "./errors.js"
+import { escaped } from "./format.js"
 import { Result } from "./result.js"
+import { MAX_SCHEMA_BYTES } from "./schema-file.js"
+import { checkStdTime, isStdTimeType, STD_TIME_TYPES, type StdTimeType } from "./std-time.js"
 import type { HRecord, Value } from "./value.js"
 
 export class Shape {
@@ -47,6 +50,8 @@ export class VariantShape {
   readonly arities = new Set<number>()
   /** Some occurrence had no payload. */
   bare = false
+  /** For a std/time or std/uuid tag, whether every occurrence had one valid string argument. */
+  validStd = true
 }
 
 /** The shape that currently holds `shape`'s information (after merges). */
@@ -102,6 +107,7 @@ const union = (x: Shape, y: Shape): Shape => {
       }
       va.count += vb.count
       va.bare ||= vb.bare
+      va.validStd &&= vb.validStd
       for (const n of vb.arities) va.arities.add(n)
       if (vb.record) {
         if (va.record) mergeRecords(va.record, vb.record, pending)
@@ -139,10 +145,44 @@ export interface Inference {
   readonly shapeOf: WeakMap<Value, Shape>
 }
 
-/** Tags that nest in themselves without making a type recursive (`Some(Some(1))`). */
-const NOT_RECURSIVE = new Set(["None", "Some", "True", "False"])
+/** Tags that nest in themselves without making a type recursive (`Some(Some(1))`, `Ok(Ok(1))`). */
+const NOT_RECURSIVE = new Set(["None", "Some", "True", "False", "Ok", "Err"])
 
-export function infer(values: readonly Value[]): Inference {
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const isStdTag = (tag: string): boolean => tag === "Uuid" || isStdTimeType(tag)
+const isValidStd = (tag: string, text: string): boolean =>
+  tag === "Uuid" ? UUID_PATTERN.test(text) : checkStdTime(tag as StdTimeType, text) === undefined
+
+const matchesKind = (s: Shape, kind: Value["kind"]): boolean => {
+  switch (kind) {
+    case "string": return s.strings > 0
+    case "bytes": return s.bytes > 0
+    case "number": return s.numbers > 0
+    case "array": return s.arrays > 0
+    case "record": return s.records !== undefined
+    case "variant": return s.variants.size > 0
+  }
+}
+
+/** Whether merging an inner record `r` at `position` into `outer` avoids an immediate kind conflict (linear in `r`'s fields). */
+const recordCompatible = (outer: Shape, position: Shape, r: HRecord): boolean => {
+  const rs = outer.records
+  if (!rs) return true
+  for (const [key, val] of r.fields) {
+    const entry = rs.fields.get(key)
+    if (!entry) continue
+    const t = resolve(entry.shape)
+    if (t === position) {
+      if (val.kind !== "record") return false
+    } else if (t.occurrences > 0 && !matchesKind(t, val.kind)) {
+      return false
+    }
+  }
+  return true
+}
+
+export function infer(values: readonly Value[], options: { readonly exclude?: ReadonlySet<Value> } = {}): Inference {
+  const exclude = options.exclude
   const shapeOf = new WeakMap<Value, Shape>()
   const root = new Shape()
   // The shapes of the variants and records we are inside, by tag and by key
@@ -160,6 +200,7 @@ export function infer(values: readonly Value[]): Inference {
   const addRecord = (rs: RecordShape, r: HRecord) => {
     rs.count++
     for (const [key, value] of r.fields) {
+      if (exclude?.has(value)) continue
       let entry = rs.fields.get(key)
       if (!entry) rs.fields.set(key, (entry = { shape: new Shape(), count: 0 }))
       entry.count++
@@ -168,12 +209,14 @@ export function infer(values: readonly Value[]): Inference {
   }
 
   const add = (position: Shape, v: Value) => {
+    if (exclude?.has(v)) return
     let shape = resolve(position)
-    const signature = v.kind === "record" && v.fields.size > 0 ? [...v.fields.keys()].sort().join(",") : undefined
-    const outer =
+    const signature = v.kind === "record" && v.fields.size > 0 ? JSON.stringify([...v.fields.keys()].sort()) : undefined
+    const candidate =
       v.kind === "variant" && !NOT_RECURSIVE.has(v.tag) ? enclosing(openTags, v.tag)
       : signature !== undefined ? enclosing(openRecords, signature)
       : undefined
+    const outer = candidate !== undefined && (v.kind !== "record" || recordCompatible(resolve(candidate), shape, v)) ? candidate : undefined
     if (outer) shape = union(outer, shape)
     shape.occurrences++
     shapeOf.set(v, shape)
@@ -205,6 +248,9 @@ export function infer(values: readonly Value[]): Inference {
         vs.count++
         push(openTags, v.tag, shape)
         const [first] = v.args
+        if (isStdTag(v.tag)) {
+          vs.validStd &&= v.args.length === 1 && first?.kind === "string" && isValidStd(v.tag, first.value)
+        }
         if (v.args.length === 0) vs.bare = true
         // `Some({ … })` wraps a value (a record here), it has no fields of its own.
         else if (v.args.length === 1 && first?.kind === "record" && v.tag !== "Some") {
@@ -257,17 +303,17 @@ export function printShape(shape: Shape, options: PrintOptions = {}): string {
   return [body, ...definitions.map(([name, text]) => `type ${name} = ${text}`)].join("\n\n")
 }
 
-/** The type of `shape`, plus one definition per recursive type it uses (`type Comment = …`). */
+/** The type of `shape`, plus one definition per recursive type it uses (`type Comment = …`), and any standard modules it references. */
 function printWithDefinitions(shape: Shape, options: PrintOptions) {
   const width = options.width ?? 80
   const s = resolve(shape)
   const names = recursiveNames(resolve(options.context ?? s))
   const printer = new ShapePrinter(width, names)
-  const body = placeNotes(printer.shape(s, ""))
+  const body = placeNotes(printer.shape(s, "", 0))
   // Definitions of the recursive types `s` uses, in the order they are reached.
   const used = [...reachable(s)].filter((x) => names.has(x))
   const definitions = used.map((def) => [names.get(def)!, placeNotes(printer.definition(def, ""))] as const)
-  return { body, definitions }
+  return { body, definitions, stdTime: printer.stdTime, usesUuid: printer.usesUuid }
 }
 
 /**
@@ -335,6 +381,9 @@ const unseen = (note: string) => `Any${NOTE_OPEN}${note}${NOTE_CLOSE}`
 const NO_ELEMENT = "no element seen: replace Any with the element type"
 const ONLY_NONE = "only None seen: replace Any with the type in Some"
 const NO_VALUE = "no value seen: replace Any with its type"
+const TOO_DEEP = "nesting deeper than 128 levels: name an inner type, or use Any"
+/** Maximum nesting of `(`, `{`, `<` in a schema type expression (spec §14). */
+const MAX_TYPE_NESTING = 128
 
 /** The payload forms a tag (as shown, `quoteText`) was seen with: `A`, `A { … }`, `A(2 values)`. */
 const formsOf = (tag: string, v: VariantShape): string[] => [
@@ -384,7 +433,7 @@ const reachable = (root: Shape): Set<Shape> => {
  * (`Comment`), or `Node` when they have several tags or none.
  * Depth-first with an explicit stack; each shape is visited once.
  */
-export function recursiveNames(root: Shape): Map<Shape, string> {
+export function recursiveNames(root: Shape, extraReserved?: Iterable<string>): Map<Shape, string> {
   const state = new Map<Shape, "open" | "done">()
   // The targets of back edges: every cycle contains one, so printing these
   // by name breaks every cycle.
@@ -410,7 +459,7 @@ export function recursiveNames(root: Shape): Map<Shape, string> {
     }
   }
   const names = new Map<Shape, string>()
-  const used = reserved()
+  const used = reserved(extraReserved)
   for (const s of recursive) {
     const tags = [...s.variants.keys()]
     const onlyVariants = !s.strings && !s.bytes && !s.numbers && !s.arrays && !s.records
@@ -437,11 +486,16 @@ const PRELUDE_MAYBE = new Set(["None", "Some"])
 export const isMaybeShape = (shape: Shape): boolean =>
   [...shape.variants].every(([tag, v]) =>
     PRELUDE_MAYBE.has(tag) && !v.record && (tag === "None" ? v.positional.length === 0 : !v.bare && v.positional.length === 1))
-/** Names a recursive type must not take: built-in types and the names `inferSchema` uses. */
-const reserved = () => new Set(["String", "Int", "Decimal", "Array", "Maybe", "Bool", "Stream", "Root", "Item", ...PRELUDE_STRING_TAGS])
 
-/** Prelude scalars: a tag wrapping one string, printed by name (`Date`, not `< Date String >`). */
-const PRELUDE_STRING_TAGS = new Set(["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration"])
+/** Prelude and standard-module type names a recursive type must not take (spec §13, §14). */
+const PRELUDE_NAMES = [
+  "String", "Bytes", "Int", "Int8", "Int16", "Int32", "Int64",
+  "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64", "Decimal",
+  "Bool", "Maybe", "Result", "Array", "Map", "Any", "Secret", "Stream",
+  ...STD_TIME_TYPES, "Uuid", "Root", "Item",
+] as const
+
+const reserved = (extra?: Iterable<string>) => new Set<string>([...PRELUDE_NAMES, ...(extra ?? [])])
 
 /** A shape that only ever held strings. */
 const onlyStrings = (shape: Shape | undefined) => {
@@ -462,6 +516,8 @@ const onlyStrings = (shape: Shape | undefined) => {
  */
 class ShapePrinter {
   private readonly flatCache = new Map<object, string | null>()
+  readonly stdTime = new Set<StdTimeType>()
+  usesUuid = false
 
   constructor(
     private readonly width: number,
@@ -469,14 +525,32 @@ class ShapePrinter {
     private readonly names: ReadonlyMap<Shape, string> = new Map(),
   ) {}
 
-  /** The body of a recursive type's definition (where `shape` itself would print its name). */
-  definition(shape: Shape, ind: string): string {
-    const flat = this.parts(shape, null)
-    if (flat !== null && ind.length + flat.length <= this.width) return flat
-    return this.parts(shape, ind)!
+  /** Whether printing `shape` inside `Array …`, `Maybe …`, or a positional arg wraps it in `( … )`, adding one nesting level. */
+  private wrapsInParens(shape: Shape): boolean {
+    const s = resolve(shape)
+    if (this.names.has(s) || kindCount(s) > 1 || s.occurrences === 0) return false
+    if (s.arrays > 0) return true
+    if (s.variants.size > 0 && isMaybeShape(s)) return true
+    return false
   }
 
-  private flat(key: object, build: () => string | null): string | null {
+  /** Whether `flatCache` is safe at `depth`: a flat string of length `<= width` can nest at most `width / 2` levels. */
+  private canCacheFlat(depth: number): boolean {
+    return depth + Math.ceil(this.width / 2) <= MAX_TYPE_NESTING
+  }
+
+  /** The body of a recursive type's definition (where `shape` itself would print its name). */
+  definition(shape: Shape, ind: string): string {
+    const flat = this.parts(shape, null, 0)
+    if (flat !== null && ind.length + flat.length <= this.width) return flat
+    return this.parts(shape, ind, 0)!
+  }
+
+  private flat(key: object, depth: number, build: () => string | null): string | null {
+    if (!this.canCacheFlat(depth)) {
+      const out = build()
+      return out !== null && (out.length > this.width || out.includes(NOTE_OPEN)) ? null : out
+    }
     let out = this.flatCache.get(key)
     if (out === undefined) {
       out = build()
@@ -487,17 +561,17 @@ class ShapePrinter {
     return out
   }
 
-  shape(s: Shape, ind: string): string
-  shape(s: Shape, ind: string | null): string | null
-  shape(shape: Shape, ind: string | null): string | null {
+  shape(s: Shape, ind: string, depth?: number): string
+  shape(s: Shape, ind: string | null, depth?: number): string | null
+  shape(shape: Shape, ind: string | null, depth = 0): string | null {
     const s = resolve(shape)
     const name = this.names.get(s)
     if (name !== undefined) return name
-    if (ind === null) return this.flat(s, () => this.parts(s, null))
-    return this.parts(s, ind)!
+    if (ind === null) return this.flat(s, depth, () => this.parts(s, null, depth))
+    return this.parts(s, ind, depth)!
   }
 
-  private parts(s: Shape, ind: string | null): string | null {
+  private parts(s: Shape, ind: string | null, depth: number): string | null {
     // Several kinds here: a schema has no untagged unions, so `Any`, with a note.
     if (kindCount(s) > 1) return `Any${NOTE_OPEN}${mixedNote(s)}${NOTE_CLOSE}`
     const parts: string[] = []
@@ -505,17 +579,26 @@ class ShapePrinter {
     if (s.bytes) parts.push("Bytes")
     if (s.numbers) parts.push(s.decimal ? "Decimal" : "Int")
     if (s.arrays) {
-      const element = s.element && resolve(s.element).occurrences > 0 ? this.shape(s.element, ind) : unseen(NO_ELEMENT)
+      const elem = s.element && resolve(s.element)
+      let element: string | null
+      if (!elem || elem.occurrences === 0) {
+        element = unseen(NO_ELEMENT)
+      } else if (this.wrapsInParens(elem)) {
+        element = depth >= MAX_TYPE_NESTING ? unseen(TOO_DEEP) : this.shape(elem, ind, depth + 1)
+      } else {
+        element = this.shape(elem, ind, depth)
+      }
       if (element === null) return null
       parts.push(`Array ${paren(element)}`)
     }
     if (s.records) {
-      const r = this.record(s.records, ind, 0)
+      if (depth >= MAX_TYPE_NESTING) return unseen(TOO_DEEP)
+      const r = this.record(s.records, ind, 0, depth + 1)
       if (r === null) return null
       parts.push(r)
     }
     if (s.variants.size) {
-      const v = this.variants(s, ind)
+      const v = this.variants(s, ind, depth)
       if (v === null) return null
       parts.push(v)
     }
@@ -523,16 +606,16 @@ class ShapePrinter {
   }
 
   /** `used`: columns already taken on the first line (e.g. by a tag before the `{`). */
-  private record(rs: RecordShape, ind: string | null, used: number): string | null {
+  private record(rs: RecordShape, ind: string | null, used: number, depth: number): string | null {
     if (rs.fields.size === 0) return "{}"
     const field = (key: string, entry: { shape: Shape; count: number }, at: string | null) => {
-      const type = this.shape(entry.shape, at)
+      const type = this.shape(entry.shape, at, depth)
       if (type === null) return null
       // Missing from some records: an optional field (`key?: T`), never a Maybe.
       const optional = entry.count < rs.count ? "?" : ""
-      return `${/^[a-z_][A-Za-z0-9_]*$/.test(key) ? key : JSON.stringify(key)}${optional}: ${type}`
+      return `${BARE_KEY.test(key) ? key : escaped(key)}${optional}: ${type}`
     }
-    const flat = this.flat(rs, () => {
+    const flat = this.flat(rs, depth, () => {
       const fields: string[] = []
       let length = 0
       for (const [k, e] of rs.fields) {
@@ -547,7 +630,7 @@ class ShapePrinter {
     return `{\n${[...rs.fields].map(([k, e]) => `${inner}${field(k, e, inner)},\n`).join("")}${ind}}`
   }
 
-  private variants(s: Shape, ind: string | null): string | null {
+  private variants(s: Shape, ind: string | null, depth: number): string | null {
     const variants = s.variants
     const tags = [...variants.keys()]
     const allBare = [...variants.values()].every((v) => v.bare && !v.record && v.positional.length === 0)
@@ -555,27 +638,41 @@ class ShapePrinter {
     if (isMaybeShape(s)) {
       const some = variants.get("Some")?.positional[0]
       if (!some) return `Maybe ${unseen(ONLY_NONE)}`
-      const inner = this.shape(some, ind)
+      const inner = this.wrapsInParens(some)
+        ? depth >= MAX_TYPE_NESTING ? unseen(TOO_DEEP) : this.shape(some, ind, depth + 1)
+        : this.shape(some, ind, depth)
       return inner === null ? null : `Maybe ${paren(inner)}`
     }
     if (tags.length === 1) {
       const [tag] = tags as [string]
       const v = variants.get(tag)!
       const positionalOnly = !v.bare && !v.record
-      if (positionalOnly && PRELUDE_STRING_TAGS.has(tag) && v.positional.length === 1 && onlyStrings(v.positional[0])) return tag
+      if (positionalOnly && isStdTag(tag) && v.positional.length === 1 && onlyStrings(v.positional[0]) && v.validStd) {
+        if (tag === "Uuid") this.usesUuid = true
+        else this.stdTime.add(tag as StdTimeType)
+        return tag
+      }
     }
+    if (depth >= MAX_TYPE_NESTING) return unseen(TOO_DEEP)
+    const innerDepth = depth + 1
     const renderCase = (tag: string, v: VariantShape, at: string | null): string | null => {
       const payloads: string[] = []
       if (v.record) {
-        // The record follows the tag on the same line: leave room for "| Tag ".
-        const r = this.record(v.record, at, tag.length + 3)
-        if (r === null) return null
-        payloads.push(`${tag} ${r}`)
+        if (innerDepth >= MAX_TYPE_NESTING) {
+          payloads.push(`${tag} ${unseen(TOO_DEEP)}`)
+        } else {
+          // The record follows the tag on the same line: leave room for "| Tag ".
+          const r = this.record(v.record, at, tag.length + 3, innerDepth + 1)
+          if (r === null) return null
+          payloads.push(`${tag} ${r}`)
+        }
       }
       if (v.positional.length) {
         const args: string[] = []
         for (const p of v.positional) {
-          const a = this.shape(p, at)
+          const a = this.wrapsInParens(p)
+            ? innerDepth >= MAX_TYPE_NESTING ? unseen(TOO_DEEP) : this.shape(p, at, innerDepth + 1)
+            : this.shape(p, at, innerDepth)
           if (a === null) return null
           args.push(paren(a))
         }
@@ -590,7 +687,7 @@ class ShapePrinter {
     const kept = [...variants].filter(([, v]) => formsOf("", v).length <= 1)
     const left = [...variants].filter(([, v]) => formsOf("", v).length > 1)
     const note = left.length === 0 ? "" : left.map(([t, v]) => `${NOTE_OPEN}${conflictNote(t, v)}${NOTE_CLOSE}`).join("")
-    const flat = this.flat(variants, () => {
+    const flat = this.flat(variants, depth, () => {
       if (note) return null
       const cases: string[] = []
       let length = 0
@@ -633,7 +730,7 @@ const paren = (t: string) => {
  * array never seen with an element, a `Maybe` only seen as `None`).
  */
 export interface InferenceProblem {
-  readonly kind: "mixed-kinds" | "tag-forms" | "no-element" | "only-none" | "no-value"
+  readonly kind: "mixed-kinds" | "tag-forms" | "no-element" | "only-none" | "no-value" | "too-deep" | "too-large"
   /**
    * Where, in the error path syntax (spec §15) with `[*]` for any element: `$.rows[*]`. Shown to a person, so
    * each key is cut at 40 characters, marked with `…` (spec §14, schema.check.shown-paths).
@@ -681,18 +778,25 @@ const problemsOf = (inference: Inference): { readonly problems: InferenceProblem
     if (problems.length >= MAX_INFERENCE_PROBLEMS) more++
     else problems.push({ kind, path: pathText(at), message: message() })
   }
+  const root = resolve(inference.root)
+  const names = recursiveNames(root)
+  const wraps = (shape: Shape): boolean => {
+    const s = resolve(shape)
+    if (names.has(s) || kindCount(s) > 1 || s.occurrences === 0) return false
+    return s.arrays > 0 || (s.variants.size > 0 && isMaybeShape(s))
+  }
   const seen = new Set<Shape>()
   const step = (up: At | undefined, s: At["step"]): At => ({ up, step: s })
-  const queue: [Shape, At | undefined][] = [[resolve(inference.root), inference.documents > 1 ? step(undefined, ANY) : undefined]]
-  const visit = (shape: Shape, at: At) => {
+  const queue: [Shape, At | undefined, number][] = [[root, inference.documents > 1 ? step(undefined, ANY) : undefined, 0]]
+  const visit = (shape: Shape, at: At, depth: number) => {
     const s = resolve(shape)
-    if (!seen.has(s)) queue.push([s, at])
+    if (!seen.has(s)) queue.push([s, at, names.has(s) ? 0 : depth])
   }
-  const fields = (rs: RecordShape | undefined, at: At | undefined) => {
-    if (rs) for (const [key, e] of rs.fields) visit(e.shape, step(at, key))
+  const fields = (rs: RecordShape | undefined, at: At | undefined, depth: number) => {
+    if (rs) for (const [key, e] of rs.fields) visit(e.shape, step(at, key), depth)
   }
   for (let i = 0; i < queue.length; i++) {
-    const [s, at] = queue[i]!
+    const [s, at, depth] = queue[i]!
     if (seen.has(s)) continue
     seen.add(s)
     if (kindCount(s) > 1) {
@@ -708,17 +812,50 @@ const problemsOf = (inference: Inference): { readonly problems: InferenceProblem
     }
     if (s.arrays) {
       const element = s.element && resolve(s.element)
-      if (element && element.occurrences > 0) visit(element, step(at, ANY))
-      else problem("no-element", step(at, ANY), () => "no element seen: add data where this array has one, or write the element type")
+      if (element && element.occurrences > 0) {
+        if (wraps(element) && depth >= MAX_TYPE_NESTING) {
+          problem("too-deep", step(at, ANY), () => "types nested deeper than 128 levels: name an inner type, or use Any")
+        } else {
+          visit(element, step(at, ANY), wraps(element) ? depth + 1 : depth)
+        }
+      } else {
+        problem("no-element", step(at, ANY), () => "no element seen: add data where this array has one, or write the element type")
+      }
     }
-    fields(s.records, at)
+    if (s.records) {
+      if (depth >= MAX_TYPE_NESTING) {
+        problem("too-deep", at, () => "types nested deeper than 128 levels: name an inner type, or use Any")
+      } else {
+        fields(s.records, at, depth + 1)
+      }
+    }
     if (s.variants.size === 0) continue
     if (isMaybeShape(s)) {
       const some = s.variants.get("Some")?.positional[0]
-      if (some) visit(some, step(at, 0))
-      else problem("only-none", at, () => "only None seen: add data with Some(…) here, or write the type")
+      if (some) {
+        if (wraps(some) && depth >= MAX_TYPE_NESTING) {
+          problem("too-deep", step(at, 0), () => "types nested deeper than 128 levels: name an inner type, or use Any")
+        } else {
+          visit(some, step(at, 0), wraps(some) ? depth + 1 : depth)
+        }
+      } else {
+        problem("only-none", at, () => "only None seen: add data with Some(…) here, or write the type")
+      }
       continue
     }
+    const tags = [...s.variants.keys()]
+    if (tags.length === 1) {
+      const [tag] = tags as [string]
+      const v = s.variants.get(tag)!
+      if (!v.bare && !v.record && isStdTag(tag) && v.positional.length === 1 && onlyStrings(v.positional[0]) && v.validStd) {
+        continue
+      }
+    }
+    if (depth >= MAX_TYPE_NESTING) {
+      problem("too-deep", at, () => "types nested deeper than 128 levels: name an inner type, or use Any")
+      continue
+    }
+    const innerDepth = depth + 1
     for (const [tag, v] of s.variants) {
       const shown = quoteText(tag)
       const forms = formsOf(shown, v)
@@ -726,8 +863,20 @@ const problemsOf = (inference: Inference): { readonly problems: InferenceProblem
         problem("tag-forms", at, () => `${shown} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}; a variant lists a tag once, with one payload: use one form, or a tag for each`)
         continue
       }
-      fields(v.record, at)
-      v.positional.forEach((p, i) => visit(p, step(at, i)))
+      if (v.record) {
+        if (innerDepth >= MAX_TYPE_NESTING) {
+          problem("too-deep", at, () => "types nested deeper than 128 levels: name an inner type, or use Any")
+        } else {
+          fields(v.record, at, innerDepth + 1)
+        }
+      }
+      v.positional.forEach((p, idx) => {
+        if (wraps(p) && innerDepth >= MAX_TYPE_NESTING) {
+          problem("too-deep", step(at, idx), () => "types nested deeper than 128 levels: name an inner type, or use Any")
+        } else {
+          visit(p, step(at, idx), wraps(p) ? innerDepth + 1 : innerDepth)
+        }
+      })
     }
   }
   return { problems, more }
@@ -763,15 +912,36 @@ export function inferSchema(values: readonly Value[], options: InferOptions = {}
     const { problems, more } = problemsOf(inference)
     if (problems.length > 0) return Result.fail(new HausInferenceError(problems, more))
   }
-  return Result.succeed(printSchema(inference, options))
+  const text = printSchema(inference, options)
+  if (overBytes(text, MAX_SCHEMA_BYTES)) {
+    if (!options.allowAny) {
+      return Result.fail(new HausInferenceError([{ kind: "too-large", path: "$", message: "the inferred schema is larger than 1 MiB: split it into smaller types or use a Map" }]))
+    }
+    return Result.succeed(tooLargeSchema(inference.documents))
+  }
+  return Result.succeed(text)
+}
+
+const schemaHeader = (documents: number): string =>
+  `// Inferred from ${documents} value${documents === 1 ? "" : "s"}. Review before use:\n// optional fields, Int vs Decimal and open vs closed variants are guesses.\n\n`
+
+const tooLargeSchema = (documents: number): string => {
+  const note = "Any  // inferred schema is larger than 1 MiB: split it into smaller types or use a Map"
+  return documents !== 1
+    ? `${schemaHeader(documents)}type Item =\n  ${note}\n\ntype Root = Stream Item\n`
+    : `${schemaHeader(documents)}type Root =\n  ${note}\n`
 }
 
 const printSchema = ({ root, documents }: Inference, options: PrintOptions): string => {
-  const { body, definitions } = printWithDefinitions(root, options)
-  const header = `// Inferred from ${documents} value${documents === 1 ? "" : "s"}. Review before use:\n// optional fields, Int vs Decimal and open vs closed variants are guesses.\n\n`
+  const { body, definitions, stdTime, usesUuid } = printWithDefinitions(root, options)
+  const imports: string[] = []
+  const times = STD_TIME_TYPES.filter((t) => stdTime.has(t))
+  if (times.length > 0) imports.push(`import std/time (${times.join(", ")})`)
+  if (usesUuid) imports.push("import std/uuid (Uuid)")
+  const header = schemaHeader(documents) + (imports.length > 0 ? `${imports.join("\n")}\n\n` : "")
   const type = (name: string, text: string) => `type ${name} =\n  ${text.replaceAll("\n", "\n  ")}\n`
   const defs = definitions.map(([name, text]) => "\n" + type(name, text)).join("")
-  return documents > 1
+  return documents !== 1
     ? `${header}${type("Item", body)}${defs}\ntype Root = Stream Item\n`
     : `${header}${type("Root", body)}${defs}`
 }

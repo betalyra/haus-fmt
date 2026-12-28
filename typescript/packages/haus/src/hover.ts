@@ -18,7 +18,7 @@
 import { quoteText } from "./chars.js"
 import { checkData, describeType } from "./check.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
-import { infer, printShape, type Inference } from "./infer.js"
+import { infer, printShape, resolve, type Inference } from "./infer.js"
 import type { Definition, SchemaFile, Type } from "./schema-file.js"
 import type { Value } from "./value.js"
 
@@ -39,8 +39,7 @@ export function hoverContext(text: string, schema?: { readonly file: SchemaFile;
 
 /** Like `hoverContext`, for values already parsed with locations. */
 export function contextOf(values: readonly Value[], schema?: { readonly file: SchemaFile; readonly type: string }): HoverContext {
-  const inference = infer(values)
-  if (!schema) return { values, inference }
+  if (!schema) return { values, inference: infer(values) }
   const schemaTypes = new Map<Value, Type>()
   const secrets = new Set<Value>()
   checkData(schema.file, schema.type, values, {
@@ -50,7 +49,8 @@ export function contextOf(values: readonly Value[], schema?: { readonly file: Sc
       if (secret) secrets.add(v)
     },
   })
-  return { values, inference, schemaTypes, secrets }
+  // Never feed secret values into inference: an unlisted sibling could otherwise merge with them and reveal their tags.
+  return { values, inference: infer(values, { exclude: secrets }), schemaTypes, secrets }
 }
 
 export interface HoverInfo {
@@ -151,8 +151,10 @@ export function hoverAt(ctx: HoverContext, offset: number, options: { readonly w
     const hit = find(top, offset, ctx.secrets)
     if (!hit) continue
     // A secret shows only its schema type: no inferred type (it may list tags of the data) and no note on the value.
-    const shape = hit.secret ? undefined : ctx.inference.shapeOf.get(hit.value)
+    // When a schema type exists, omit inferred type so nothing outside the schema is exposed.
     const type = ctx.schemaTypes?.get(hit.value)
+    const rawShape = hit.secret || type !== undefined ? undefined : ctx.inference.shapeOf.get(hit.value)
+    const shape = rawShape ? resolve(rawShape) : undefined
     const n = hit.secret ? undefined : note(hit.value)
     return {
       start: hit.span[0],
