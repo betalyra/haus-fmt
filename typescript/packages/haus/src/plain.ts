@@ -61,7 +61,9 @@ function variantMode(shape: Shape): VariantMode {
 // ── types ────────────────────────────────────────────────────
 
 const KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/
-const prop = (k: string) => (KEY.test(k) ? k : JSON.stringify(k))
+const TS_ESCAPE = /[\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+const prop = (k: string) =>
+  KEY.test(k) ? k : JSON.stringify(k).replace(TS_ESCAPE, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
 
 class TypePrinter {
   private readonly names: ReadonlyMap<Shape, string>
@@ -111,7 +113,11 @@ class TypePrinter {
           if (v.bare) cases.push(`{ ${t} }`)
           // A payload with a field `_tag` is nested, so the field can't replace the tag.
           if (v.record) cases.push(v.record.fields.has("_tag") ? `{ ${t}; readonly value: { ${this.fields(v.record).join("; ")} } }` : `{ ${[t, ...this.fields(v.record)].join("; ")} }`)
-          if (v.positional.length) cases.push(`{ ${t}; readonly values: readonly [${v.positional.map((p) => this.type(p)).join(", ")}] }`)
+          if (v.arities.size > 0) {
+            for (const n of [...v.arities].sort((a, b) => a - b)) {
+              cases.push(`{ ${t}; readonly values: readonly [${v.positional.slice(0, n).map((p) => this.type(p)).join(", ")}] }`)
+            }
+          }
         }
         return cases.join(" | ")
       }
@@ -123,7 +129,7 @@ class TypePrinter {
 export function plainDeclarations(text: string, fileName = "value.haus"): string {
   const values = parseAll(text)
   const { root } = infer(values)
-  const names = recursiveNames(resolve(root))
+  const names = recursiveNames(resolve(root), ["ReadonlyArray", "Uint8Array"])
   const printer = new TypePrinter(names)
   const doc = (body: string) => `/**\n * ${body.replaceAll("*/", "*\\/").split("\n").join("\n * ")}\n */\n`
   const schema = (s: Shape) => "```haus-schema\n" + printShape(s, { context: root }) + "\n```"
