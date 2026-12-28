@@ -23,7 +23,7 @@ time, and how values compare.
 <!-- rule: time.timezone.form -->
 Each type is a tag around one string, and its rule says which strings: a
 strict subset of RFC 3339, RFC 9557 and ISO 8601 durations, close to what
-JavaScript's Temporal and java.time parse. Each type's `by` names what it is
+date libraries such as JavaScript's Temporal and java.time parse. Each type's `by` names what it is
 built on, and its `ok` and `bad` examples show the edges.
 
 | Type | Built on | Example |
@@ -123,7 +123,8 @@ same time:
   type with seconds. `.250` and `.25` are the same fraction, and `.0` or
   `.000` the same as none (`12:00:00.000` is `12:00:00`, `PT1.50S` is
   `PT1.5S`, `PT0.0S` is `PT0S`). They are accepted because common writers
-  produce them (JavaScript's `toISOString` always writes three digits).
+  produce them (such as JavaScript's `toISOString`, which always writes three
+  digits).
   <!-- rule: time.values.offset-kept -->
 - **Offsets:** `…T14:30:00+01:00` and `…T13:30:00Z` are the same instant.
   The offset also says which local time was meant, so it isn't just a
@@ -133,8 +134,8 @@ same time:
   `…T13:30:00Z` and `…T13:30:00+00:00` are the same std/time value: one
   offset, one instant. As haus values (spec §2) they are different strings,
   with different canonical forms and hashes (above). Both are accepted
-  because common writers produce `+00:00` (Python's `isoformat`); `-00:00`
-  is not (RFC 3339 gives it another meaning).
+  because common writers, such as Python's `isoformat`, produce `+00:00`;
+  `-00:00` is not (RFC 3339 gives it another meaning).
 - Every other value has exactly one spelling: numbers have no leading zeros,
   letters and separators have one case, a duration leaves out components
   that are zero, and the zero duration is `PT0S`, without a sign.
@@ -171,9 +172,10 @@ runs the schema's rules through every binding's engine.
 <!-- rule: time.host.native-opt-in -->
 Every binding accepts the same values: the whole range of the rules, in every
 type. How a program holds them is the binding's choice (spec §13.4).
-JavaScript's Temporal, Go's `time.Time` and `java.time` hold the whole range.
-Python's `datetime` and .NET's `DateTime` start at the year 1, and an offset
-can move an instant across the ends of the range (`0001-01-01T00:00:00+01:00`
-is in the year `0000` in UTC). A binding for such a language keeps the value
+Some native types, such as JavaScript's Temporal, Go's `time.Time` and
+`java.time`, hold the whole range. Others, such as Python's `datetime` and
+.NET's `DateTime`, start at the year 1, and an offset can move an instant
+across the ends of the range (`0001-01-01T00:00:00+01:00` is in the year
+`0000` in UTC). A binding for such a language keeps the value
 another way by default, such as the checked text, and offers the native type
 as an opt-in codec that rejects what it can't hold.

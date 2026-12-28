@@ -32,7 +32,7 @@ Bindings also give each error as JSON, so tools and agents can act on it:
 
 **Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [schema-too-large](#schema-too-large), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread), [rule-invalid](#rule-invalid), [rule-too-large](#rule-too-large), [rule-example](#rule-example)
 
-**Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [undeclared-package](#undeclared-package), [package-manifest](#package-manifest), [package-version](#package-version), [package-path](#package-path), [package-name](#package-name), [package-crate](#package-crate), [package-install-script](#package-install-script), [package-files](#package-files), [package-wrapper](#package-wrapper), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
+**Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [package-manifest](#package-manifest), [package-path](#package-path), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
 
 **Decoding and encoding:** [type-mismatch](#type-mismatch), [not-an-integer](#not-an-integer), [out-of-range](#out-of-range), [missing-field](#missing-field), [unknown-field](#unknown-field), [unknown-tag](#unknown-tag), [wrong-payload](#wrong-payload), [invalid-time](#invalid-time), [invalid-secret](#invalid-secret), [rule-rejected](#rule-rejected), [codec-rejected](#codec-rejected), [cannot-encode](#cannot-encode), [cyclic-value](#cyclic-value), [value-changed](#value-changed), [step-budget](#step-budget)
 
@@ -822,7 +822,7 @@ For example: `bad Date("2024-02-29")`, a date the rule accepts.
 
 ## unknown-module
 
-*Imports.* An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that breaks npm's rules (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf).
+*Imports.* An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that isn't valid (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf).
 
 **Reported at:** The import, at its `import`. *(Informative, §8.)*
 
@@ -923,21 +923,11 @@ For example: a.schema.haus imports ./b, and b.schema.haus imports ./a.
 
 For example: @acme/ids 1.4.0 given as the bundle of @acme/orders and 1.2.0 in the folder of packages schemas/.
 
-**Fix:** Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in. On npm, a library declares the libraries of the schema packages its schema imports as `peerDependencies`.
-
-## undeclared-package
-
-*Imports.* A schema package imports a package its wrapper doesn't declare: the `schema.haus` imports a package that the `package.json`, `Cargo.toml` or `pyproject.toml` it is published with doesn't list as a dependency, so a project installing it wouldn't get that package. Reported by package checks such as `haus package check`. A build never reports it: every package a schema imports is one given to the build (packages.md), and an import of a package that wasn't given is `import-not-found`.
-
-**Reported at:** No place in text: the message names the package and the wrapper. *(Informative, §8.)*
-
-For example: schema.haus imports @haus-fmt/money, the package.json next to it doesn't depend on it.
-
-**Fix:** Declare the package as a dependency in the wrapper.
+**Fix:** Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in.
 
 ## package-manifest
 
-*Imports.* A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or has the part `node_modules`, or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
+*Imports.* A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
 
 **Reported at:** The import that reaches the package; the message names the manifest. A package given by its directory: no place. *(Informative, §8.)*
 
@@ -945,19 +935,9 @@ For example: a package.haus with { name: "@Acme/Orders", version: "1" }.
 
 **Fix:** Write `{ name: "@org/name", version: "1.2.0" }`, in lowercase, with a full version.
 
-## package-version
-
-*Imports.* A package's `package.haus` has another version than the package manager gives the package (the `version` of its `package.json`, its Cargo version). A check implementations SHOULD make (packages.md §4), also for a package given explicitly by its directory that has a `package.json` next to its manifest. A subdirectory of a folder of packages with such a version is skipped instead, like one with a broken manifest, and named when an import isn't found; a `package.json` beside a package given by its directory that can't be read is ignored, by every implementation.
-
-**Reported at:** The import that reaches the package; the message names both versions. *(Informative, §8.)*
-
-For example: package.haus says 1.2.0, the package.json next to it 1.3.0.
-
-**Fix:** Release both with the same version: change them together.
-
 ## package-path
 
-*Imports.* A schema package refers to a file it may not: its `schema.haus` imports a file (`import ./x`) instead of a package; its `package.haus` or `schema.haus` is a symbolic link or not a regular file; or a file outside any package imports a file in a package's directory (`import ./node_modules/x/y`). The file is not read.
+*Imports.* A schema package refers to a file it may not: its `schema.haus` imports a file (`import ./x`) instead of a package; its `package.haus` or `schema.haus` is a symbolic link or not a regular file; or a file outside any package imports a file in a package's directory (`import ./vendor/orders/schema`). The file is not read.
 
 **Reported at:** The import that reaches the file; the message names the file. *(Informative, §8.)*
 
@@ -965,63 +945,13 @@ For example: a package whose schema.haus has import ../../.env (T).
 
 **Fix:** A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too.
 
-## package-name
-
-*Imports.* A package manager's name for a schema package differs from its manifest's: the `name` of the `package.json` it is published with isn't the `name` of its `package.haus`. Imports name a package by its manifest's name, so a package published under another name would be given to builds under a name its imports don't use (§13.3). Reported by package checks such as `haus package check`.
-
-**Reported at:** No place in text: the message names the package and its files. *(Informative, §8.)*
-
-For example: package.haus names @acme/orders, the package.json next to it @acme/order.
-
-**Fix:** Publish the package under its manifest's name: make the `name` of `package.json` the same.
-
-## package-crate
-
-*Imports.* A schema package's crate can't be named by the code generated for crates that use its types: its `links` is missing or isn't its library's name (`[lib] name`), or a crate depends on a schema package's crate under another name (`package = …`). Generated code names a schema package's crate by its `links`, which is its library's name. Reported by package checks such as `haus package check`.
-
-**Reported at:** No place in text: the message names the crate. *(Informative, §8.)*
-
-For example: a Cargo.toml with links = "money" and [lib] name = "haus_money".
-
-**Fix:** Set `links` to the library's name in `[package]`, and depend on schema package crates under their own names.
-
-## package-install-script
-
-*Imports.* A schema package runs code when it is installed: an npm `preinstall`, `install` or `postinstall` script, or a `binding.gyp`, for which npm runs node-gyp. A schema package is data and MUST NOT need code to install (§13.3).
-
-**Reported at:** No place in text: the message names the package and the script. *(Informative, §8.)*
-
-For example: a package.json with "scripts": { "postinstall": "node setup.js" }.
-
-**Fix:** Remove the script: a schema package is its manifest and its schema (its rules are in the schema), and needs nothing run.
-
-## package-files
-
-*Imports.* A package manager's configuration doesn't ship a file of the schema package: `package.haus` or `schema.haus`. Read from the configuration (`files` of `package.json`, `include` of `Cargo.toml`, a wheel's build configuration), without packing anything.
-
-**Reported at:** No place in text: the message names the package and the file. *(Informative, §8.)*
-
-For example: a package.json with "files": ["schema.haus"], without package.haus.
-
-**Fix:** List `package.haus` and `schema.haus` in what the package manager ships.
-
-## package-wrapper
-
-*Imports.* A package manager's file of a schema package can't be read as one: a `package.json` that isn't a JSON object or has no `name`, a `Cargo.toml` or `pyproject.toml` that isn't valid TOML, a `Cargo.toml` without `[package]`. Reported by package checks such as `haus package check`.
-
-**Reported at:** No place in text: the message names the file. *(Informative, §8.)*
-
-For example: a Cargo.toml with [package without its closing bracket.
-
-**Fix:** Fix the file so that its package manager can read it.
-
 ## codec-unreachable
 
 *Imports.* A codec's type occurs where this binding can't apply the codec, such as the payload of a record case whose fields sit beside its tag in the host value. Decoding there with the default host type would silently differ from the other bindings (§13.4).
 
 **Reported at:** The place of the codec's type in the schema, or in the value (§15). *(Informative, §8.)*
 
-For example: a codec for ./app#Rec, the payload of the record case Box (TypeScript Effect).
+For example: a codec for ./app#Rec, the payload of the record case Box, whose fields sit beside its tag.
 
 **Fix:** Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs.
 
@@ -1232,7 +1162,7 @@ For example: const a = { children: [] }; a.children.push(a); encode(Tree, a).
 
 ## value-changed
 
-*Decoding and encoding.* A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose length differs from the one recorded when it was built (§7.2). A value used as it was built never has this error. A binding whose values are plain data, which records no length (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `text-too-long` there (§11, "Plain-data values").
+*Decoding and encoding.* A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose length differs from the one recorded when it was built (§7.2). A value used as it was built never has this error. A binding whose values are plain data, which records no length (such as in Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `text-too-long` there (§11, "Plain-data values").
 
 **Reported at:** `$`: the value given to the writer, the canonical form or the hash; `$[i]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$[0]`). From `equals` or `compare`: `$`, and the message says which operand.
 
