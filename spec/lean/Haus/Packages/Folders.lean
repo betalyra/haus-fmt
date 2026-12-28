@@ -83,10 +83,6 @@ theorem RI.pure {x : M α} {v : Option α} (h : Pure env x v) :
 theorem RI.countFile {what : String} : Triple env (RI env T₀) (countFile what) (fun _ => RI env T₀) (fun _ => True) :=
   RI.step fun _ => Triple.mono countFile_atA (fun _ h => h) (fun _ _ h => ⟨h.1, by rw [h.2]; rfl⟩) (fun _ h => h)
 
-theorem RI.checkVersion {m : Manifest} {npm : Option NpmInfo} {owner : String} :
-    Triple env (RI env T₀) (checkVersion env.config m npm owner) (fun _ => RI env T₀) (fun _ => True) :=
-  RI.step fun _ => Triple.mono checkVersion_atA (fun _ h => h) (fun _ _ h => ⟨h.1.1, by rw [h.1.2]⟩) (fun _ h => h)
-
 theorem RI.checkNoFiles {m : Manifest} {sc : Scanned} :
     Triple env (RI env T₀) (checkNoFiles m sc) (fun _ => RI env T₀) (fun _ => True) :=
   RI.step fun _ => Triple.mono checkNoFiles_atA (fun _ h => h) (fun _ _ h => ⟨h.1.1, by rw [h.1.2]⟩) (fun _ h => h)
@@ -183,7 +179,7 @@ theorem load_reach {w : Walk} : ∀ n T, Reach env.view T₀ T →
     split
     · exact Triple.pure fun _ h => h
     · exact Triple.fail fun _ _ => True.intro
-    refine Triple.bind_modify' (fun s h => ⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩) ?_
+    refine Triple.bind_modify' (fun s h => ⟨⟨h.1.manifests⟩, h.2⟩) ?_
     apply Triple.bind_cfg
     refine Triple.bind RI.countFile fun _ => ?_
     refine Triple.bind (RI.pure Pure.openFile) fun bytes => Triple.pre_and fun hb => ?_
@@ -195,7 +191,7 @@ theorem load_reach {w : Walk} : ∀ n T, Reach env.view T₀ T →
       exact Triple.bind (resolveImport_reach (fun T h => load_reach n T h)
         fun T' hres => Reach.tail hT ⟨.app p, sc.imports, ⟨bytes, sc, hb, hsc, rfl, rfl⟩, imp, hmem, hres⟩)
         fun _ => Triple.pure fun _ h => h
-    · exact RI.finish hT (fun s h => ⟨h.manifests, h.npm⟩) fun _ => rfl
+    · exact RI.finish hT (fun s h => ⟨h.manifests⟩) fun _ => rfl
   | n + 1, .copy dir, hT => by
     unfold load
     apply Triple.bind_get'; intro s₀ _
@@ -203,15 +199,13 @@ theorem load_reach {w : Walk} : ∀ n T, Reach env.view T₀ T →
     · apply Triple.bind_get'; intro s₁ _
       exact Triple.pure fun _ h => h
     · exact Triple.fail fun _ _ => True.intro
-    refine Triple.bind_modify' (fun s h => ⟨⟨h.1.manifests, h.1.npm⟩, h.2⟩) ?_
+    refine Triple.bind_modify' (fun s h => ⟨⟨h.1.manifests⟩, h.2⟩) ?_
     apply Triple.bind_cfg
     refine Triple.bind (RI.pure Pure.manifestOf) fun mo => Triple.pre_and fun hm => ?_
     cases mo with
     | none => exact Triple.fail fun _ _ => True.intro
     | some m =>
     dsimp only
-    refine Triple.bind (RI.pure Pure.copyNpm) fun npm => Triple.pre_and fun hnpm => ?_
-    refine Triple.bind RI.checkVersion fun _ => ?_
     refine Triple.bind RI.countFile fun _ => ?_
     refine Triple.bind (RI.pure Pure.openPackageFile) fun bo => Triple.pre_and fun hbo => ?_
     cases bo with
@@ -231,7 +225,7 @@ theorem load_reach {w : Walk} : ∀ n T, Reach env.view T₀ T →
       · exact Triple.pure fun _ h => h
       · exact Triple.pure fun _ h => h
     · refine Triple.bind RI.classify fun i => ?_
-      refine Triple.bind_modify (RI env T₀) (fun s h => ⟨⟨h.1.manifests, h.1.npm⟩, fun T' hT' => ?_⟩)
+      refine Triple.bind_modify (RI env T₀) (fun s h => ⟨⟨h.1.manifests⟩, fun T' hT' => ?_⟩)
         (Triple.pure fun _ h => h)
       rcases mem_addNew_iff.mp hT' with h' | rfl
       · exact h.2 T' h'
@@ -251,7 +245,7 @@ theorem Local.imports {V : View} {P : Target → Prop} {T : Target} {importer : 
     rw [h2] at h2'; cases h2'
     exact h3
   | copy d =>
-    obtain ⟨m, -, bs, sc, h1, -, -, h4, h5, -, h7⟩ := hl
+    obtain ⟨m, bs, sc, h1, h4, h5, -, h7⟩ := hl
     obtain ⟨m', bs', sc', h1', h4', h5', rfl, rfl⟩ := hs
     rw [h1] at h1'; cases h1'
     rw [h4] at h4'; cases h4'
@@ -295,7 +289,6 @@ the same packages given by their directory.
 structure Wider (V V' : View) : Prop where
   tree : V'.tree = V.tree
   limits : V'.limits = V.limits
-  checkVersions : V'.checkVersions = V.checkVersions
   base : V'.base = V.base
   given : ∀ g ∈ V.given, g ∈ V'.given
   byDir : ∀ g ∈ V'.given, g.byDir = true → g ∈ V.given
@@ -394,7 +387,7 @@ theorem Local.scan {V : View} {P : Target → Prop} {T : Target} (h : Local V P 
   cases T with
   | file p => obtain ⟨bs, sc, h1, h2, -⟩ := h; exact ⟨_, _, bs, sc, h1, h2, rfl, rfl⟩
   | copy d =>
-    obtain ⟨m, -, bs, sc, h1, -, -, h4, h5, -⟩ := h
+    obtain ⟨m, bs, sc, h1, h4, h5, -⟩ := h
     exact ⟨_, _, m, bs, sc, h1, h4, h5, rfl, rfl⟩
 
 /-- An import of a package that resolves names a finished copy of a package with that name. -/
@@ -480,7 +473,7 @@ theorem load_wider {env env' : Env} {w w' : Walk} {T₀ : Target} {n n' : Nat} {
       cases T₀ with
       | file p => exact hret.1
       | copy d =>
-        obtain ⟨m, -, -, -, h1, -⟩ := hg.local_ _ hret.1
+        obtain ⟨m, -, -, h1, -⟩ := hg.local_ _ hret.1
         exact ⟨d, hret.1, m, m, h1, h1, rfl⟩
     | @tail T T' _ hl ih =>
       obtain ⟨hT', hQ⟩ := ih
@@ -555,14 +548,12 @@ def PkgEntry (V : View) (d : Path) (g : Given) : Prop :=
     g = { dir := real, shown := showPath d, name := m.name, byDir := true }
 
 /--
-The package of the entry `n` of a folder whose real path is `real`:
-a valid manifest, and (when versions are checked) no other version in a
-`package.json` beside it (§13.3). Shown by `real`'s last name and `n`.
+The package of the entry `n` of a folder whose real path is `real`: a
+directory with a valid manifest (§13.3). Shown by `real`'s last name and `n`.
 -/
 def FolderAt (V : View) (real : Path) (n : String) (g : Given) : Prop :=
   ∃ sub m, V.tree.realPath (real ++ [n]) = .ok sub ∧ V.tree.isDir sub = true ∧
     (V.tree.childKind? sub "package.haus").isSome = true ∧ manifestV V sub = some (some m) ∧
-    VersionOk V m (lenientNpmV V sub) ∧
     g = { dir := sub, shown := showPath (real.getLast?.toList ++ [n]), name := m.name, byDir := false }
 
 /-- A package in the folder `f`. -/
@@ -585,8 +576,8 @@ theorem PkgEntry.unique {V : View} {d : Path} {g g' : Given} (h : PkgEntry V d g
 
 theorem FolderAt.unique {V : View} {real : Path} {n : String} {g g' : Given} (h : FolderAt V real n g)
     (h' : FolderAt V real n g') : g' = g := by
-  obtain ⟨r, m, h1, -, -, h2, -, rfl⟩ := h
-  obtain ⟨r', m', h1', -, -, h2', -, rfl⟩ := h'
+  obtain ⟨r, m, h1, -, -, h2, rfl⟩ := h
+  obtain ⟨r', m', h1', -, -, h2', rfl⟩ := h'
   rw [h1] at h1'; cases h1'
   rw [h2] at h2'; cases h2'
   rfl
@@ -618,7 +609,6 @@ theorem givenPackages_ok {env : Env} {κ : Core} :
         · rename_i m
           have hent : PkgEntry env.view d { dir := r, shown := showPath d, name := m.name, byDir := true } :=
             ⟨r, m, hr, hm, rfl⟩
-          refine Triple.bind (Triple.mono givenVersion_iff (fun _ h => h) (fun _ _ h => h.1) (fun _ _ => True.intro)) fun _ => ?_
           refine Triple.pure fun s hs => ⟨hs, fun g hg => ?_, pre ++ [d], by rw [← hpre]; simp, fun d' hd' g hg => ?_⟩
           · rcases List.mem_append.mp hg with hg | hg
             · exact hsound g hg
@@ -712,7 +702,7 @@ theorem givenPackages_ok {env : Env} {κ : Core} :
                 cases h : env.tree.childKind? sub "package.haus" <;> simp_all
               · rename_i hkeep
                 refine Triple.bind (Triple.tryCatch (R := fun s => At env κ s ∧ ((∀ m,
-                    manifestV env.view sub = some (some m) → ¬VersionOk env.view m (lenientNpmV env.view sub)) ∨ s.refused.isSome))
+                    manifestV env.view sub ≠ some (some m)) ∨ s.refused.isSome))
                   (Q := fun p s => At env κ s ∧ ((∀ g ∈ p.2.1, (g.byDir = true ∧ ∃ d ∈ env.config.mode.packages,
                       PkgEntry env.view d g) ∨ (g.byDir = false ∧ ∃ f ∈ env.config.mode.folders, FolderEntry env.view f g)) ∧
                     (∀ d ∈ env.config.mode.packages, ∀ g, PkgEntry env.view d g → g ∈ p.2.1) ∧
@@ -730,11 +720,8 @@ theorem givenPackages_ok {env : Env} {κ : Core} :
                     fun mo => Triple.pre_and fun hm => ?_
                   split
                   · rename_i m
-                    refine Triple.bind (Triple.mono givenVersion_iff (fun _ h => h) (fun _ _ h => h)
-                      (fun _ h => ⟨h.1, h.2.imp (fun h m' hm' => by rw [hm] at hm'; cases hm'; exact h) id⟩))
-                      fun _ => Triple.pre_and fun hv => ?_
                     have hown : FolderAt env.view r n ⟨sub, showPath (r.getLast?.toList ++ [n]), m.name, false⟩ :=
-                      ⟨sub, m, hsub, hdir, hk, hm, hv, rfl⟩
+                      ⟨sub, m, hsub, hdir, hk, hm, rfl⟩
                     refine Triple.pure fun s hs => ⟨hs, step _ (fun g hg => by rw [hown.unique hg]; simp)
                       (fun _ h => List.mem_append_left _ h) (fun g hg hgb => ?_)⟩
                     rcases List.mem_append.mp hg with hg | hg
@@ -751,15 +738,15 @@ theorem givenPackages_ok {env : Env} {κ : Core} :
                     rw [hm] at hm'
                     cases hm'
                     exact absurd rfl (hnone m)
-                · refine Triple.bind (R := fun _ s => At env κ s ∧ ∀ m, manifestV env.view sub = some (some m) →
-                      ¬VersionOk env.view m (lenientNpmV env.view sub)) (Triple.mono Triple.endIfRefused (fun _ h => h)
+                · refine Triple.bind (R := fun _ s => At env κ s ∧ ∀ m, manifestV env.view sub ≠ some (some m))
+                    (Triple.mono Triple.endIfRefused (fun _ h => h)
                     (fun _ s h => ⟨h.1.1, h.1.2.resolve_right h.2⟩) fun _ _ => True.intro) fun _ => ?_
                   refine Triple.pure fun s hs => ⟨hs.1, step bn.1 (fun g hg => ?_) (fun _ h => h)
                     (fun g _ h => absurd ‹_› h)⟩
-                  obtain ⟨sub', m, hsub', -, -, hm', hv, -⟩ := hg
+                  obtain ⟨sub', m, hsub', -, -, hm', -⟩ := hg
                   rw [Env.view_tree, hsub] at hsub'
                   cases hsub'
-                  exact absurd hv (hs.2 m hm')
+                  exact absurd hm' (hs.2 m)
             · refine Triple.pure fun s hs =>
                   ⟨hs, step bn.1 (fun g hg => ?_) (fun _ h => h) (fun g _ h => absurd ‹_› h)⟩
               obtain ⟨sub', m, hsub', -⟩ := hg
@@ -799,13 +786,11 @@ theorem PkgEntry.congr {V V' : View} (ht : V'.tree = V.tree) (hl : V'.limits = V
   obtain ⟨r, m, h1, h2, h3⟩ := h
   exact ⟨r, m, by rw [ht]; exact h1, by rw [manifestV_congr ht hl]; exact h2, h3⟩
 
-theorem FolderEntry.congr {V V' : View} (ht : V'.tree = V.tree) (hl : V'.limits = V.limits)
-    (hc : V'.checkVersions = V.checkVersions) {f : Path} {g : Given}
+theorem FolderEntry.congr {V V' : View} (ht : V'.tree = V.tree) (hl : V'.limits = V.limits) {f : Path} {g : Given}
     (h : FolderEntry V f g) : FolderEntry V' f g := by
-  obtain ⟨r, n, h1, h2, sub, m, h3, h4, h5, h6, h7, h8⟩ := h
-  have hn : lenientNpmV V' sub = lenientNpmV V sub := by unfold lenientNpmV packageJsonV; rw [ht, hl]
+  obtain ⟨r, n, h1, h2, sub, m, h3, h4, h5, h6, h7⟩ := h
   exact ⟨r, n, by rw [ht]; exact h1, by rw [ht]; exact h2, sub, m, by rw [ht]; exact h3, by rw [ht]; exact h4,
-    by rw [ht]; exact h5, by rw [manifestV_congr ht hl]; exact h6, by unfold VersionOk; rw [hn, hc]; exact h7, h8⟩
+    by rw [ht]; exact h5, by rw [manifestV_congr ht hl]; exact h6, h7⟩
 
 /-! ## Two whole runs -/
 
@@ -890,7 +875,6 @@ structure MoreFolders (c c' : Config) : Prop where
   packages : c'.mode.packages = c.mode.packages
   folders : ∀ f ∈ c.mode.folders, f ∈ c'.mode.folders
   limits : c'.limits = c.limits
-  checkVersions : c'.checkVersions = c.checkVersions
   root : c'.root = c.root
 
 /-- Two successful runs, the second with more folders, make the same packages, with the same versions. -/
@@ -914,8 +898,7 @@ theorem runIn_folders {t : Tree} {c c' : Config} {root : Path} {w w' : Walk} (hm
   have p2 : ∀ d x, PkgEntry ({ tree := t, config := c' } : Env).view d x →
       PkgEntry ({ tree := t, config := c } : Env).view d x := fun _ _ he => he.congr (by rfl) hm.limits.symm
   have f1 : ∀ f x, FolderEntry ({ tree := t, config := c } : Env).view f x →
-      FolderEntry ({ tree := t, config := c' } : Env).view f x := fun _ _ he =>
-    he.congr (by rfl) hm.limits hm.checkVersions
+      FolderEntry ({ tree := t, config := c' } : Env).view f x := fun _ _ he => he.congr (by rfl) hm.limits
   have hgw : ∀ x ∈ g, x ∈ g' := fun x hx => by
     rcases hok.sound x hx with ⟨-, d, hd, he⟩ | ⟨-, f, hf, he⟩
     · exact hok'.pkgs d (by rw [hm.packages]; exact hd) x (p1 d x he)
@@ -937,8 +920,7 @@ theorem runIn_folders {t : Tree} {c c' : Config} {root : Path} {w w' : Walk} (hm
     (V' := ({ tree := t, config := c', given := g', broken := b' } : Env).view) rfl hm.limits hgw hbw hres hres'
   have hw : Wider { tree := t, config := c, given := e.2, broken := b, base : Env }.view
       { tree := t, config := c', given := e'.2, broken := b', base : Env }.view :=
-    { tree := rfl, limits := hm.limits,
-      checkVersions := hm.checkVersions, base := rfl, given := hgE, byDir := hbE }
+    { tree := rfl, limits := hm.limits, base := rfl, given := hgE, byDir := hbE }
   rw [hT] at hl'
   exact load_wider hw (Tr.of_view htr₂ rfl rfl) (hcore₂.trans hcore) (Tr.of_view htr₂' rfl rfl) (hcore₂'.trans hcore')
     hl hl'
@@ -961,7 +943,7 @@ def Config.addFolders (c : Config) (fs : List Path) : Config :=
   { c with mode := { c.mode with folders := c.mode.folders ++ fs } }
 
 theorem moreFolders_add (c : Config) (fs : List Path) : MoreFolders c (c.addFolders fs) :=
-  ⟨rfl, fun _ h => List.mem_append_left _ h, rfl, rfl, rfl⟩
+  ⟨rfl, fun _ h => List.mem_append_left _ h, rfl, rfl⟩
 
 /--
 **Adding folders never changes a successful result** (R6, F2): with the

@@ -1,6 +1,5 @@
 import Haus.Packages.Fs
 import Haus.Packages.SchemaFile
-import Haus.Json.Text
 import Haus.Packages.Official
 
 /-!
@@ -19,8 +18,8 @@ the same model, and the bytes of a file it doesn't open can't matter (R7,
 
 **How packages are found** (`Mode`). Packages are given explicitly, by their
 directory (`packages`) or as a folder whose subdirectories with a
-`package.haus` are packages (`folders`; packages.md §2: no implementation
-searches `node_modules`). Explicit packages are read first, once: a given
+`package.haus` are packages (`folders`); nothing is searched for
+(packages.md §2). Explicit packages are read first, once: a given
 directory without a valid manifest is an error at the start; a folder's
 subdirectory whose manifest can't be read is skipped, and named when an
 import isn't found (security review Q5). An import `@org/name` from a file:
@@ -74,10 +73,10 @@ cycles are errors, a class is final when it is made, and two copies are one
 package exactly when §13.3 says so ("byte for byte the same, and whose
 imports reach the same packages").
 
-**Each file is read at most once** (`St.files`, `St.copies`, `St.manifests`,
-`St.npm`), so the diamond of 2^24 paths reads 49 files. `openFile` also
-keeps the paths it opened, and doesn't open one twice: the caches are kept
-by kind, and one file can be of two kinds (a root that is a `package.json`).
+**Each file is read at most once** (`St.files`, `St.copies`, `St.manifests`),
+so the diamond of 2^24 paths reads 49 files. `openFile` also keeps the paths
+it opened, and doesn't open one twice: the caches are kept by kind, and one
+file can be of two kinds (a root that is a `package.haus`).
 
 **The limits** (§13.3, "Files and limits") are checked before the work they
 guard. A schema file is counted before it is opened (`countFile`: at most 256,
@@ -105,10 +104,9 @@ structure Mode where
 structure Limits where
   manifest : Nat := 64 * 1024
   schemaFile : Nat := 1024 * 1024
-  packageJson : Nat := 1024 * 1024
   folderEntries : Nat := 4096
   files : Nat := 256
-  /-- All the texts of a build together: schema files, manifests and `package.json` files, those built in left out. -/
+  /-- All the texts of a build together: schema files and manifests, those built in left out. -/
   texts : Nat := 16 * 1024 * 1024
   /-- The entries of all directories listed to check how names are spelled, together; a folder of packages has its own limit. -/
   dirEntries : Nat := 1024 * 1024
@@ -117,8 +115,6 @@ structure Limits where
 structure Config where
   mode : Mode
   limits : Limits := {}
-  /-- Whether the SHOULD check of "Package versions" (§13.3) is made. -/
-  checkVersions : Bool := true
   /--
   The build's `root` option (§13.3, "The root"): a directory that contains
   the entry file. Without it, the root is the directory of the entry file's
@@ -147,12 +143,6 @@ structure Manifest where
   name : String
   version : String
   bytes : List UInt8
-  deriving Repr, Inhabited
-
-/-- What a package's `package.json` says, for the version check (§13.3). -/
-structure NpmInfo where
-  /-- Its `version`, if it is a string. -/
-  version : Option String
   deriving Repr, Inhabited
 
 /-- A package given explicitly. -/
@@ -268,8 +258,6 @@ structure St where
   /-- The text or directory over a limit of the whole build, which was not read or listed: the build ends there. -/
   refused : Option (Counted × Nat) := none
   manifests : List (Path × Manifest) := []
-  /-- `package.json` files read, by real path, and what they say (`none`: not valid JSON). -/
-  npm : List (Path × Option NpmInfo) := []
   classes : Classes := .empty
   /-- Schema files loaded, the root included. -/
   count : Nat := 0
@@ -303,8 +291,8 @@ def cfg : M Config := ask (·.config)
 /--
 Counts `n` bytes or entries for `i`, once, before `i` is read or listed. When
 the build would have more than the limit together, it is `too-many-files`
-and the build ends (`refused`): no lenient step goes on after it
-(`endIfRefused`).
+and the build ends (`refused`): a folder's subdirectory isn't skipped
+after it (`endIfRefused`).
 -/
 def count (i : Counted) (n : Nat) : M Unit := do
   let s ← get
@@ -420,28 +408,6 @@ def manifestOf (dir : Path) (shown : String) : M (Option Manifest) := do
       | .error e => throw e
     modify fun s => { s with manifests := (dir, m) :: s.manifests }
     pure (some m)
-
-/-- What a `package.json`'s text says; `none` if it isn't valid JSON. -/
-def parseNpm (bytes : List UInt8) : Option NpmInfo :=
-  match utf8 bytes with
-  | none => none
-  | some t =>
-    match JSON.parse {} t with
-    | .ok (.obj ms) =>
-      some { version := match ms.lookup "version" with | some (.str v) => some v | _ => none }
-    | .ok _ => some { version := none }
-    | .error _ => none
-
-/-- A package's own `package.json` (in `dir`, a real path), read once, under the rule of its other files. -/
-def packageJsonOf (dir : Path) (owner : String) : M (Option NpmInfo) := do
-  let p := dir ++ ["package.json"]
-  if let some r := (← get).npm.lookup p then return r
-  match ← openPackageFile dir "package.json" (← cfg).limits.packageJson .fileTooLarge owner with
-  | none => pure none
-  | some bytes =>
-    let r := parseNpm bytes
-    modify fun s => { s with npm := (p, r) :: s.npm }
-    pure r
 
 /-! ## Finding packages -/
 
@@ -707,33 +673,6 @@ def classify (c : Class) : M Nat := do
   | .ok (i, cs) => modify fun st => { st with classes := cs }; pure i
   | .error e => throw e
 
-/--
-A package's own `package.json`, read leniently: one that can't be read (a
-symbolic link, not a regular file, too large) is ignored, as one that isn't
-JSON is (§13.3, "Package versions": beside a package, it only catches a
-version that differs). Over the limit of all the build's texts, it ends the
-build as any file does.
--/
-def lenientNpm (dir : Path) (owner : String) : M (Option NpmInfo) :=
-  tryCatch (packageJsonOf dir owner) fun e => do
-    endIfRefused e
-    pure none
-
-/--
-A copy's `package.json`: the version its package manager gives it, read
-leniently when versions are checked (§13.3, "Package versions").
--/
-def copyNpm (config : Config) (dir : Path) (owner : String) : M (Option NpmInfo) :=
-  if config.checkVersions then lenientNpm dir owner else pure none
-
-/-- The SHOULD check of "Package versions" (§13.3): the `package.json`'s version is the manifest's. -/
-def checkVersion (config : Config) (m : Manifest) (npm : Option NpmInfo) (owner : String) : M Unit := do
-  if config.checkVersions then
-    if let some v := npm.bind (·.version) then
-      if v != m.version then
-        let shown := if isSemver v then quote v else "a version that isn't a semantic version"
-        fail .packageVersion s!"the package.haus of {owner} says version {quote m.version}, its package.json {shown}"
-
 /-- An import of a file. -/
 def Import.isFile (i : Import) : Bool := i.module matches .file _
 
@@ -771,8 +710,6 @@ def load (w : Walk) : Nat → Target → M Loaded
     let some m ← manifestOf dir (showPath dir)
       | fail .importNotFound s!"{showPath dir} has no package.haus"
     let owner := s!"{m.name} ({showPath dir})"
-    let npm ← copyNpm config dir owner
-    checkVersion config m npm owner
     countFile s!"the schema.haus of {owner}"
     let some bytes ← openPackageFile dir "schema.haus" config.limits.schemaFile .fileTooLarge owner
       | fail .importNotFound s!"{owner} has no schema.haus"
@@ -790,18 +727,8 @@ def load (w : Walk) : Nat → Target → M Loaded
 /-! ## The explicit packages, and the whole -/
 
 /--
-The version check of a package given (§13.3, packages.md §2), when versions
-are checked: its `package.json`, read leniently, gives no other version than
-its manifest `m`. If it does, a folder's subdirectory is skipped, and a package
-given by its directory is an error, whether an import reaches it or not.
--/
-def givenVersion (config : Config) (m : Manifest) (sub : Path) (shown : String) : M Unit := do
-  if config.checkVersions then checkVersion config m (← lenientNpm sub shown) shown
-
-/--
 Reads the manifests of the packages given explicitly (§13.3), at the start.
-A subdirectory of a folder whose manifest can't be read or breaks the rules,
-or (when versions are checked) whose `package.json` gives another version,
+A subdirectory of a folder whose manifest can't be read or breaks the rules
 is skipped, not rejected: it is named in `broken`, by the last name of the
 folder's real path and its own (`schemas/broken`), however the folder was given.
 The entries of a folder have their own limit; those of its subdirectories,
@@ -817,7 +744,6 @@ def givenPackages : M (List Given × List String) := do
       | .error _ => fail .importNotFound s!"the package directory {showPath d} given doesn't exist"
     let some m ← manifestOf real (showPath d)
       | fail .importNotFound s!"the package directory {showPath d} given has no package.haus"
-    givenVersion config m real (showPath d)
     given := given ++ [{ dir := real, shown := showPath d, name := m.name, byDir := true }]
   for f in config.mode.folders do
     let real ← match ← look (·.realPath f) with
@@ -834,7 +760,6 @@ def givenPackages : M (List Given × List String) := do
       if (← look (·.childKind? sub "package.haus")).isNone then continue
       try
         if let some m ← manifestOf sub shown then
-          givenVersion config m sub shown
           given := given ++ [{ dir := sub, shown, name := m.name, byDir := false }]
       catch e =>
         endIfRefused e

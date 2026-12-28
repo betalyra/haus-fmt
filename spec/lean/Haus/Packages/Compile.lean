@@ -67,7 +67,7 @@ def schemaUnits (tree : Tree) (base : Path) (o : Outcome) : Except Err (Array Co
   let apps := o.reads.eraseDups.filter fun p =>
     p.getLast?.any (·.endsWith ".schema.haus") && !classes.any fun c => c.dir.isPrefixOf p
   -- An entry file whose name doesn't end in `.schema.haus` is read before every other.
-  let apps := match o.reads.find? fun p => !(p.getLast?.any fun n => n == "package.haus" || n == "package.json") with
+  let apps := match o.reads.find? fun p => !(p.getLast?.any (· == "package.haus")) with
     | some p => if classes.any (fun c => c.dir.isPrefixOf p) then apps else p :: apps.filter (· != p)
     | none => apps
   let number (m : Module) (importer : Option Path) : Compiled.Target :=

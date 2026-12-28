@@ -5,26 +5,23 @@ import Haus.Canonical
 # The package suite (`test-suite/packages/cases.haus`, `rules.haus`)
 
 Each `Case` (format in `test-suite/README.md`, "Package suite") becomes a
-`Tree`, with no real file system: `File`, `Package`, `Npm`, `Link`, `Fifo`
-(an `Entry.other`) and `Large` (a file of spaces) map to entries (parent
+`Tree`, with no real file system: `File`, `Package`, `Link`, `Fifo` (an
+`Entry.other`) and `Large` (a file of spaces) map to entries (parent
 directories made as needed), the tree's root being the adapter's empty
 temporary directory. The tree has no permissions: a case with a `Mode` entry
 is marked `unmodelled`, and `haus-ref --packages` skips it. The case's
-`rootDir` is the build's `root` option, its mode is `Explicit`, and its
-`ecosystem` is `core` or `cargo`.
-`Package(dir, name, version, schema)`
-writes `dir/package.haus` as the record `{ name, version }` in canonical
-form, and `Npm(dir, {…})` writes `dir/package.json` with each dependency
-list as an object from the names to `"*"`.
+`rootDir` is the build's `root` option, and its mode is `Explicit`.
+`Package(dir, name, version, schema)` writes `dir/package.haus` as the record
+`{ name, version }` in canonical form, and `dir/schema.haus`.
 
 `check` compiles a case (`Haus.Packages.compile`: the built-in official
 packages, the resolver, and for every package reached, no `rules` field in
 its manifest and the rules of its `schema.haus` loaded) and compares it with
 `expect`: the packages on `Ok`; on `Err`, the code, and the message must
 contain each of `mentions` and none of `hides`. It also checks two things the
-suite can't see: every file read is a `package.haus`, `schema.haus`,
-`package.json` or a file whose real path ends in `.schema.haus` (R7's read
-set), and no file is read twice (§13.3).
+suite can't see: every file read is a `package.haus`, a `schema.haus` or a
+file whose real path ends in `.schema.haus` (R7's read set), and no file is
+read twice (§13.3).
 -/
 
 namespace Haus.Packages.Suite
@@ -41,12 +38,9 @@ structure Case where
   tree : Tree
   root : Path
   mode : Mode
-  should : Bool
   expect : Expect
   /-- The build's `root` option (`rootDir`), if given. -/
   rootDir : Option Path := none
-  /-- `core` or `cargo`: which implementations run the case. -/
-  ecosystem : String := "core"
   /-- Why the reference doesn't run the case (`unmodelled`), if it doesn't: it has a `Mode` entry. -/
   unmodelled : Option String := none
   deriving Inhabited
@@ -77,13 +71,6 @@ def put (es : List (Path × Entry)) (p : Path) (e : Entry) : D (List (Path × En
     | some _ => throw s!"{showPath q} is not a directory"
   return (es.filter (·.1 != p)) ++ [(p, e)]
 
-def packageJson (fs : List (String × Value)) : D String := do
-  let mut ms : List (String × JSON) := []
-  for (k, v) in fs do
-    if k == "name" || k == "version" then ms := ms ++ [(k, .str (← str v))]
-    else ms := ms ++ [(k, .obj ((← strs (some v)).map fun n => (n, .str "*")))]
-  return String.ofList (JSON.write (.obj ms))
-
 def addFile (es : List (Path × Entry)) : Value → D (List (Path × Entry))
   | .variant "File" [.str p, .str text] => put es (splitPath p) (.file (bytesOf text))
   | .variant "Link" [.str p, .str target] => put es (splitPath p) (.link target)
@@ -91,8 +78,6 @@ def addFile (es : List (Path × Entry)) : Value → D (List (Path × Entry))
     let manifest := String.ofList (Canonical.canonical (.record [("name", .str name), ("version", .str version)]))
     let es ← put es (splitPath dir ++ ["package.haus"]) (.file (bytesOf manifest))
     put es (splitPath dir ++ ["schema.haus"]) (.file (bytesOf schema))
-  | .variant "Npm" [.str dir, .record fs] => do
-    put es (splitPath dir ++ ["package.json"]) (.file (bytesOf (← packageJson fs)))
   -- A FIFO: neither a directory, a regular file nor a link (`Entry.other`).
   | .variant "Fifo" [.str p] => put es (splitPath p) .other
   -- A file of `n` spaces.
@@ -107,7 +92,7 @@ def addFile (es : List (Path × Entry)) : Value → D (List (Path × Entry))
 /-- Whether a list of files has a `Mode` entry. -/
 def hasMode (files : List Value) : Bool := files.any fun | .variant "Mode" _ => true | _ => false
 
-/-- A case's mode: `Explicit` only (packages.md §2: no implementation searches `node_modules`). -/
+/-- A case's mode: `Explicit` only (packages.md §2: no implementation searches for packages). -/
 def mode : Value → D Mode
   | .variant "Explicit" [.record fs] => do
     pure { packages := (← strs (field fs "packages")).map splitPath,
@@ -130,8 +115,6 @@ def decode : Value → D Case
     let some e := field fs "expect" | .error s!"{name}: no expect"
     let tree ← files.foldlM addFile []
     let mode ← mode m
-    let some (.str ecosystem) := field fs "ecosystem" | .error s!"{name}: no ecosystem"
-    if ecosystem ∉ ["core", "cargo"] then .error s!"{name}: ecosystem {ecosystem}, not core or cargo"
     let os ← match field fs "os" with
       | none => pure none
       | some (.str "unix") => pure (some "unix")
@@ -149,8 +132,7 @@ def decode : Value → D Case
       | some (.str d) => pure (some (splitPath d))
       | some v => .error s!"{name}: rootDir {repr v}, not a string"
     pure { name, tree := ⟨tree⟩, root := splitPath root, mode,
-           should := field fs "should" == some (.variant "True" []),
-           expect := ← expect e, rootDir, ecosystem, unmodelled }
+           expect := ← expect e, rootDir, unmodelled }
   | v => .error s!"not a case: {repr v}"
 
 def contains (s part : String) : Bool := (s.splitOn part).length > 1
@@ -159,10 +141,10 @@ def showResult : Except Err (List String) → String
   | .ok ps => s!"Ok {ps}"
   | .error e => s!"Err {e.code}: {e.message}"
 
-/-- A read the resolver may make (R7): a package's three files, or a schema file. -/
+/-- A read the resolver may make (R7): a package's two files, or a schema file. -/
 def allowedRead (p : Path) : Bool :=
   match p.getLast? with
-  | some n => n == "package.haus" || n == "schema.haus" || n == "package.json" || n.endsWith ".schema.haus"
+  | some n => n == "package.haus" || n == "schema.haus" || n.endsWith ".schema.haus"
   | none => false
 
 /-- Runs a case: `none` if it passes, else why not. Also the outcome, for printing. -/
@@ -256,22 +238,20 @@ private def notText : List UInt8 := List.replicate x.length 255
 #guard (twoFiles x { dirEntries := 3 }).1 == "ok []" && twoFiles notText { dirEntries := 2 } == ("too-many-files", 1)
 #guard (twoFiles x { dirEntries := 3 } [(["app", "sub", "y"], .other)]).1 == "too-many-files"
 
-/-- `app` importing `@acme/common` from the folder `vendor`, where its `package.json` gives another version: the code, and what is over the limit. -/
+/-- `app` importing `@acme/common` from the folder `vendor`: the code, and what is over the limit. -/
 private def inFolder (limits : Limits) (over : String := "") : String :=
-  match [app "import @acme/common@1 (Address)\ntype Root = Address", common,
-      .variant "Npm" [.str "vendor/common", .record [("version", .str "2.0.0")]]].foldlM addFile [] with
+  match [app "import @acme/common@1 (Address)\ntype Root = Address", common].foldlM addFile [] with
   | .error e => e
   | .ok es => match (resolveIn ⟨es⟩ { mode := { folders := [["vendor"]] }, limits } ["app", "app.schema.haus"]).result with
     | .ok ps => s!"ok {ps}"
     | .error e => if over.isEmpty || contains e.message over then e.code.name else e.message
 
--- No lenient step goes on over a limit of the whole build: the manifest (37 bytes) and its `package.json` (19) end it, as the entry file does.
-#guard inFolder {} == "import-not-found"
+-- A folder's subdirectory isn't skipped over a limit of the whole build: its manifest (37 bytes) ends it, as the entry file does.
+#guard inFolder {} == "ok [@acme/common@1.0.0]"
 #guard inFolder { texts := 36 } "with vendor/common/package.haus" == "too-many-files"
-#guard inFolder { texts := 37 + 18 } "with vendor/common/package.json" == "too-many-files"
-#guard inFolder { texts := 37 + 19 } "with app/app.schema.haus" == "too-many-files"
--- The folder has its own limit; its subdirectory, of three entries, counts.
-#guard inFolder { dirEntries := 3 } == "import-not-found" && inFolder { dirEntries := 2 } "with vendor/common" == "too-many-files"
+#guard inFolder { texts := 37 } "with app/app.schema.haus" == "too-many-files"
+-- The folder has its own limit; its subdirectory, of two entries, counts.
+#guard inFolder { dirEntries := 2 } == "ok [@acme/common@1.0.0]" && inFolder { dirEntries := 1 } "with vendor/common" == "too-many-files"
 -- What is built in counts nothing.
 #guard match (compile ⟨[(["a.schema.haus"], .file (bytesOf "import @haus-fmt/net (Ip)\ntype A = Ip"))]⟩ { mode := {}, limits := { texts := 37, dirEntries := 0 } } ["a.schema.haus"]).result with
   | .ok ps => ps.length == 1

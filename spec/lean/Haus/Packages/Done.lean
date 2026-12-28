@@ -7,10 +7,9 @@ import Haus.Packages.Closed
 
 `Local V P T`: loading the target `T` passes every check of its own, as a
 property of the tree alone (`Haus.Packages.Steps`): its file is a regular
-file within the limit that scans, a copy has a valid manifest, a version
-its `package.json` agrees with, a `schema.haus` and no file imports; and
-each of its imports resolves, every target it loads has `P` and defines
-the types imported (`ImpOk`).
+file within the limit that scans, a copy has a valid manifest, a
+`schema.haus` and no file imports; and each of its imports resolves, every
+target it loads has `P` and defines the types imported (`ImpOk`).
 
 `Good V δ κ` holds of every state of a successful run (`load_good`): every
 target finished (`St.finished`, in the order the run finished them) is
@@ -65,19 +64,11 @@ theorem CandOk.mono {V : View} {P P' : Target → Prop} {imp : Import} {name : S
   obtain ⟨m, h1, h2, h3, h4, h5⟩ := h
   exact ⟨m, h1, h2, h3, hP _ h4, h5⟩
 
-/-- What a copy's `package.json` gives when versions are checked, read leniently (`lenientNpmV`). -/
-def npmOf (V : View) (dir : Path) : Option (Option NpmInfo) :=
-  if V.checkVersions = true then some (lenientNpmV V dir) else some none
-
-/-- The SHOULD check of "Package versions" (§13.3) passes. -/
-def VersionOk (V : View) (m : Manifest) (npm : Option NpmInfo) : Prop :=
-  V.checkVersions = true → ∀ v, npm.bind (·.version) = some v → v = m.version
-
 /-- Loading `T` passes every check of its own, and its imports resolve to targets with `P`. -/
 def Local (V : View) (P : Target → Prop) : Target → Prop
   | .file p => ∃ bs sc, fileBytes V.tree p V.limits.schemaFile = some bs ∧ decodeV bs = some sc ∧
       ∀ imp ∈ sc.imports, ImpOk V P (.app p) imp
-  | .copy d => ∃ m npm bs sc, manifestV V d = some (some m) ∧ npmOf V d = some npm ∧ VersionOk V m npm ∧
+  | .copy d => ∃ m bs sc, manifestV V d = some (some m) ∧
       pkgFile V.tree d "schema.haus" V.limits.schemaFile = some (some bs) ∧ decodeV bs = some sc ∧
       sc.imports.find? Import.isFile = none ∧ ∀ imp ∈ sc.imports, ImpOk V P (.pkg d m.name) imp
 
@@ -106,8 +97,8 @@ theorem Local.mono {V : View} {P P' : Target → Prop} {T : Target} (h : Local V
     obtain ⟨bs, sc, h1, h2, h3⟩ := h
     exact ⟨bs, sc, h1, h2, fun imp hi => (h3 imp hi).mono hP⟩
   | copy d =>
-    obtain ⟨m, npm, bs, sc, h1, h2, h3, h4, h5, h6, h7⟩ := h
-    exact ⟨m, npm, bs, sc, h1, h2, h3, h4, h5, h6, fun imp hi => (h7 imp hi).mono hP⟩
+    obtain ⟨m, bs, sc, h1, h2, h3, h4, h5⟩ := h
+    exact ⟨m, bs, sc, h1, h2, h3, h4, fun imp hi => (h5 imp hi).mono hP⟩
 
 /-! ## The state of a run -/
 
@@ -462,11 +453,10 @@ theorem Pure.atB {x : M α} {a : α} {κ : Core} {E : St → Prop} (h : Pure env
     (fun s h => hE s h.1 (h.2.resolve_left fun h => nomatch h))
 
 theorem modify_at {κ κ' : Core} {g : St → St} {f : Unit → M β} {Q : β → St → Prop} {E : St → Prop}
-    (hg : ∀ s, (g s).core = κ' ∨ s.core ≠ κ) (hm : ∀ s, (g s).manifests = s.manifests ∧ (g s).npm = s.npm)
+    (hg : ∀ s, (g s).core = κ' ∨ s.core ≠ κ) (hm : ∀ s, (g s).manifests = s.manifests)
     (h : Triple env (At env κ') (f ()) Q E) : Triple env (At env κ) (modify g >>= f) Q E := by
   refine Triple.bind_modify (At env κ') (fun s hs => ?_) h
-  obtain ⟨h2, h3⟩ := hm s
-  refine ⟨⟨by rw [h2]; exact hs.1.manifests, by rw [h3]; exact hs.1.npm⟩, ?_⟩
+  refine ⟨⟨by rw [hm s]; exact hs.1.manifests⟩, ?_⟩
   rcases hg s with h1 | h1
   · exact h1
   · exact absurd hs.2 h1
@@ -480,7 +470,7 @@ theorem countFile_atA {κ : Core} {what : String} :
   dsimp only
   split
   · exact Triple.bind_fail fun _ _ => True.intro
-  · refine Triple.modify fun s ⟨h1, h2⟩ => ⟨⟨h1.manifests, h1.npm⟩, ?_⟩
+  · refine Triple.modify fun s ⟨h1, h2⟩ => ⟨⟨h1.manifests⟩, ?_⟩
     subst h2; rfl
 
 theorem countFile_atB {κ : Core} {what : String} {E : St → Prop} (hle : κ.count + 1 ≤ env.config.limits.files) :
@@ -494,7 +484,7 @@ theorem countFile_atB {κ : Core} {what : String} {E : St → Prop} (hle : κ.co
   · rename_i hgt
     rw [show s₀.count = κ.count from congrArg Core.count hc] at hgt
     omega
-  · refine Triple.modify fun s ⟨h1, h2⟩ => ⟨⟨h1.manifests, h1.npm⟩, ?_⟩
+  · refine Triple.modify fun s ⟨h1, h2⟩ => ⟨⟨h1.manifests⟩, ?_⟩
     subst h2; rfl
 
 theorem classify_at {κ : Core} {c : Class} :
@@ -509,7 +499,7 @@ theorem classify_at {κ : Core} {c : Class} :
   split
   · rename_i i cs ha
     refine Triple.bind_modify (fun s => Tr env.view s ∧ ∃ cs', addClass c κ.classes = .ok (i, cs') ∧
-      s.core = { κ with classes := cs' }) (fun s ⟨h1, h2⟩ => ⟨⟨h1.manifests, h1.npm⟩, cs, ha, ?_⟩)
+      s.core = { κ with classes := cs' }) (fun s ⟨h1, h2⟩ => ⟨⟨h1.manifests⟩, cs, ha, ?_⟩)
       (Triple.pure fun _ h => h)
     subst h2; rfl
   · rename_i e ha
@@ -519,75 +509,6 @@ end Steps
 
 section Checks
 variable {env : Env} {κ : Core}
-
-theorem Pure.copyNpm {dir : Path} {owner : String} : Pure env (copyNpm env.config dir owner) (npmOf env.view dir) := by
-  unfold Haus.Packages.copyNpm npmOf
-  exact Pure.ite2 (fun _ => Pure.lenientNpm) (fun _ => Pure.ret)
-
-theorem checkVersion_atA {m : Manifest} {npm : Option NpmInfo} {owner : String} :
-    Triple env (At env κ) (checkVersion env.config m npm owner)
-      (fun _ s => At env κ s ∧ VersionOk env.view m npm) (fun _ => True) := by
-  unfold checkVersion VersionOk
-  split
-  · rename_i hc
-    split
-    · rename_i v hv
-      split
-      · exact Triple.fail fun _ _ => True.intro
-      · rename_i hne
-        exact Triple.pure fun s hs => ⟨hs, fun _ v' hv' => by rw [hv] at hv'; cases hv'; simpa using hne⟩
-    · rename_i hv
-      exact Triple.pure fun s hs => ⟨hs, fun _ v' hv' => absurd hv' (hv v')⟩
-  · rename_i hc
-    exact Triple.pure fun s hs => ⟨hs, fun h => absurd h hc⟩
-
-/-- `checkVersion` passes exactly when the version is OK. -/
-theorem checkVersion_iff {m : Manifest} {npm : Option NpmInfo} {owner : String} :
-    Triple env (At env κ) (checkVersion env.config m npm owner)
-      (fun _ s => At env κ s ∧ VersionOk env.view m npm) (fun s => At env κ s ∧ ¬VersionOk env.view m npm) := by
-  unfold checkVersion VersionOk
-  split
-  · rename_i hc
-    split
-    · rename_i v hv
-      split
-      · rename_i hne
-        exact Triple.fail fun _ hs => ⟨hs, fun h => by simp [h hc v hv] at hne⟩
-      · rename_i hne
-        exact Triple.pure fun s hs => ⟨hs, fun _ v' hv' => by rw [hv] at hv'; cases hv'; simpa using hne⟩
-    · rename_i hv
-      exact Triple.pure fun s hs => ⟨hs, fun _ v' hv' => absurd hv' (hv v')⟩
-  · rename_i hc
-    exact Triple.pure fun s hs => ⟨hs, fun h => absurd h hc⟩
-
-/-- The version check of a package given passes exactly when its version is OK, in a build within its limits. -/
-theorem givenVersion_iff {m : Manifest} {sub : Path} {shown : String} :
-    Triple env (At env κ) (givenVersion env.config m sub shown)
-      (fun _ s => At env κ s ∧ VersionOk env.view m (lenientNpmV env.view sub))
-      (fun s => At env κ s ∧ (¬VersionOk env.view m (lenientNpmV env.view sub) ∨ s.refused.isSome)) := by
-  unfold givenVersion
-  split
-  · refine Triple.bind (Triple.mono (Pure.lenientNpm (env := env) (dir := sub) (owner := shown) κ) (fun _ h => h)
-      (fun _ _ h => h) (fun _ h => ⟨h.1, Or.inr (h.2.resolve_left fun h => nomatch h)⟩)) fun npm => Triple.pre_and fun hn => ?_
-    obtain rfl := Option.some.inj hn
-    exact Triple.mono checkVersion_iff (fun _ h => h) (fun _ _ h => h) (fun _ h => ⟨h.1, Or.inl h.2⟩)
-  · rename_i hc
-    exact Triple.pure fun s hs => ⟨hs, fun h => absurd h hc⟩
-
-theorem checkVersion_atB {m : Manifest} {npm : Option NpmInfo} {owner : String} {E : St → Prop}
-    (h : VersionOk env.view m npm) :
-    Triple env (At env κ) (checkVersion env.config m npm owner) (fun _ => At env κ) E := by
-  unfold checkVersion
-  split
-  · rename_i hc
-    split
-    · rename_i v hv
-      split
-      · rename_i hne
-        exact absurd (h hc v hv) (by simpa using hne)
-      · exact Triple.pure fun _ h => h
-    · exact Triple.pure fun _ h => h
-  · exact Triple.pure fun _ h => h
 
 theorem checkNoFiles_atA {m : Manifest} {sc : Scanned} :
     Triple env (At env κ) (checkNoFiles m sc)
@@ -790,7 +711,7 @@ theorem load_good : ∀ (n : Nat), LoadOk env (load w n)
       · exact Triple.fail fun _ _ => True.intro
       rename_i hnone
       obtain ⟨hg1, hgr1⟩ := hg.markFile hnone
-      refine modify_at (κ' := κ.markFile p) (fun s => ?_) (fun s => ⟨rfl, rfl⟩) ?_
+      refine modify_at (κ' := κ.markFile p) (fun s => ?_) (fun _ => rfl) ?_
       · by_cases e : s.core = κ
         · left; rw [← e]; rfl
         · right; exact e
@@ -825,7 +746,7 @@ theorem load_good : ∀ (n : Nat), LoadOk env (load w n)
         have hts := typesV_file (V := env.view) hb hsc
         obtain ⟨hg3, hgr3, hfin⟩ := hg'.finishFile hstart hts (Or.inr ⟨bytes, sc, hb, hsc, fun i hi =>
           hcs i (hpre ▸ (w.perm _).mem_iff.mpr hi)⟩)
-        refine modify_at (κ' := κ'.finishFile p sc.types) (fun s => ?_) (fun s => ⟨rfl, rfl⟩) ?_
+        refine modify_at (κ' := κ'.finishFile p sc.types) (fun s => ?_) (fun _ => rfl) ?_
         · by_cases e : s.core = κ'
           · left; rw [← e]; rfl
           · right; exact e
@@ -852,7 +773,7 @@ theorem load_good : ∀ (n : Nat), LoadOk env (load w n)
       · exact Triple.fail fun _ _ => True.intro
       rename_i hnone
       obtain ⟨hg1, hgr1⟩ := hg.markCopy hnone
-      refine modify_at (κ' := κ.markCopy dir) (fun s => ?_) (fun s => ⟨rfl, rfl⟩) ?_
+      refine modify_at (κ' := κ.markCopy dir) (fun s => ?_) (fun _ => rfl) ?_
       · by_cases e : s.core = κ
         · left; rw [← e]; rfl
         · right; exact e
@@ -862,8 +783,6 @@ theorem load_good : ∀ (n : Nat), LoadOk env (load w n)
       | none => exact Triple.fail fun _ _ => True.intro
       | some m =>
       dsimp only
-      refine Triple.bind (Pure.atA Pure.copyNpm) fun npm => Triple.pre_and fun hnpm => ?_
-      refine Triple.bind checkVersion_atA fun _ => Triple.pre_and fun hver => ?_
       refine Triple.bind countFile_atA fun _ => ?_
       obtain ⟨hg2, hgr2⟩ := hg1.countUp
       refine Triple.bind (Pure.atA Pure.openPackageFile) fun bo => Triple.pre_and fun hbo => ?_
@@ -906,11 +825,11 @@ theorem load_good : ∀ (n : Nat), LoadOk env (load w n)
           hgr'.started _ (by rw [startedOf_countUp]; exact mem_startedOf_markCopy.mpr (Or.inl rfl))
         have hcorr : Corr env.view dir (Class.mk m.name m.version m.bytes bytes targets sc.types dir) :=
           ⟨m, bytes, sc, hm, hbo, hsc, rfl, rfl, rfl, rfl, rfl⟩
-        have hloc : NewLocal env.view κ' (.copy dir) := Or.inr ⟨m, npm, bytes, sc, hm, hnpm, hver, hbo, hsc, hnf,
+        have hloc : NewLocal env.view κ' (.copy dir) := Or.inr ⟨m, bytes, sc, hm, hbo, hsc, hnf,
           fun i hi => hcs i (hpre ▸ (w.perm _).mem_iff.mpr hi)⟩
         refine Triple.bind (Triple.mono classify_at (fun _ h => h) (fun _ _ h => h) (fun _ _ => True.intro)) fun i => ?_
         refine Triple.bind_modify (fun s => Tr env.view s ∧ ∃ cs, addClass _ κ'.classes = .ok (i, cs) ∧
-          s.core = κ'.finishCopy dir cs i) (fun s ⟨h1, cs, ha, h2⟩ => ⟨⟨h1.manifests, h1.npm⟩, cs, ha, ?_⟩) ?_
+          s.core = κ'.finishCopy dir cs i) (fun s ⟨h1, cs, ha, h2⟩ => ⟨⟨h1.manifests⟩, cs, ha, ?_⟩) ?_
         · obtain ⟨e1, e2, e3, e4, e5⟩ := Core.mk.inj (h2 : (⟨s.files, s.copies, s.classes, s.count, s.finished⟩ : Core) =
             ⟨κ'.files, κ'.copies, cs, κ'.count, κ'.finished⟩)
           simp only [St.core, Core.finishCopy, e1, e2, e3, e4, e5]
@@ -932,7 +851,6 @@ theorem givenPackages_at {κ : Core} : Triple env (At env κ) givenPackages (fun
   · intro d rest b _
     repeat (first
       | with_reducible refine (Triple.bind (Pure.keep Pure.manifestOf) fun _ => ?_)
-      | with_reducible refine (Triple.bind (Triple.mono givenVersion_iff (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h.1)) fun _ => ?_)
       | tstep)
   · dsimp only
     refine Triple.bind (Triple.forIn (fun _ _ => At env κ) ?_ fun _ _ h => h) fun _ => ?_
@@ -944,8 +862,6 @@ theorem givenPackages_at {κ : Core} : Triple env (At env κ) givenPackages (fun
         | with_reducible refine (Triple.bind endIfRefused_spec fun _ => ?_)
         | refine (Triple.bind (R := fun _ => At env κ) (Triple.tryCatch (R := At env κ) ?_ fun _ => ?_) fun _ => ?_)
         | with_reducible refine (Triple.bind (Pure.keep Pure.manifestOf) fun _ => ?_)
-        | with_reducible refine (Triple.bind (Triple.mono givenVersion_iff (fun _ h => h) (fun _ _ h => h.1)
-            (fun _ h => h.1)) fun _ => ?_)
         | tstep)
     · tdone
 

@@ -496,7 +496,7 @@ theorem load_sim (hr : Ref env.view fin) : ∀ n, LoadSim env w fin n (load w n)
         exact absurd (hl (.file p) hts) (Nat.lt_irrefl _)
       rename_i hnone
       obtain ⟨hb1, hl1⟩ := hb.markFile hnone hT
-      refine modify_at (κ' := κ.markFile p) (fun s => ?_) (fun s => ⟨rfl, rfl⟩) ?_
+      refine modify_at (κ' := κ.markFile p) (fun s => ?_) (fun _ => rfl) ?_
       · by_cases e : s.core = κ
         · left; rw [← e]; rfl
         · right; exact e
@@ -528,7 +528,7 @@ theorem load_sim (hr : Ref env.view fin) : ∀ n, LoadSim env w fin n (load w n)
         generalize s₀.core = κ' at *
         have hts := typesV_file (V := env.view) hbs hsc
         obtain ⟨hb3, hl3⟩ := hb'.finishFile hts
-        refine modify_at (κ' := κ'.finishFile p sc.types) (fun s => ?_) (fun s => ⟨rfl, rfl⟩) ?_
+        refine modify_at (κ' := κ'.finishFile p sc.types) (fun s => ?_) (fun _ => rfl) ?_
         · by_cases e : s.core = κ'
           · left; rw [← e]; rfl
           · right; exact e
@@ -541,7 +541,7 @@ theorem load_sim (hr : Ref env.view fin) : ∀ n, LoadSim env w fin n (load w n)
           · exact absurd rfl hne
           · exact h''
     | copy dir =>
-      obtain ⟨m, npm, bytes, sc, hm, hnpm, hver, hbo, hsc, hnf, himps⟩ := hloc
+      obtain ⟨m, bytes, sc, hm, hbo, hsc, hnf, himps⟩ := hloc
       unfold load
       apply Triple.bind_getCore; intro s₀ hc _
       rw [show s₀.copies = κ.copies from congrArg Core.copies hc]
@@ -561,7 +561,7 @@ theorem load_sim (hr : Ref env.view fin) : ∀ n, LoadSim env w fin n (load w n)
       · rename_i hk; exact absurd (hl (.copy dir) hk) (Nat.lt_irrefl _)
       rename_i hnone
       obtain ⟨hb1, hl1⟩ := hb.markCopy hnone hT
-      refine modify_at (κ' := κ.markCopy dir) (fun s => ?_) (fun s => ⟨rfl, rfl⟩) ?_
+      refine modify_at (κ' := κ.markCopy dir) (fun s => ?_) (fun _ => rfl) ?_
       · by_cases e : s.core = κ
         · left; rw [← e]; rfl
         · right; exact e
@@ -569,9 +569,6 @@ theorem load_sim (hr : Ref env.view fin) : ∀ n, LoadSim env w fin n (load w n)
       refine Triple.bind (Pure.atV Pure.manifestOf hm hb1.started) fun mo => Triple.pre_and fun e => ?_
       subst e
       dsimp only
-      refine Triple.bind (Pure.atV Pure.copyNpm hnpm hb1.started) fun npm' => Triple.pre_and fun e => ?_
-      subst npm'
-      refine Triple.bind (checkVersion_atB hver) fun _ => ?_
       refine Triple.bind (countFile_atB (hb1.count_lt hr)) fun _ => ?_
       have hb2 := hb1.countUp
       refine Triple.bind (Pure.atV Pure.openPackageFile hbo hb2.started) fun bo => Triple.pre_and fun e => ?_
@@ -638,7 +635,7 @@ theorem load_sim (hr : Ref env.view fin) : ∀ n, LoadSim env w fin n (load w n)
         refine Triple.bind (Triple.mono classify_at (fun _ h => h) (fun _ _ h => h)
           (fun _ h => by rw [ha] at h; cases h)) fun i' => ?_
         refine Triple.bind_modify (fun s => Tr env.view s ∧ ∃ cs, addClass _ κ'.classes = .ok (i', cs) ∧
-          s.core = κ'.finishCopy dir cs i') (fun s ⟨h1, cs, ha, h2⟩ => ⟨⟨h1.manifests, h1.npm⟩, cs, ha, ?_⟩) ?_
+          s.core = κ'.finishCopy dir cs i') (fun s ⟨h1, cs, ha, h2⟩ => ⟨⟨h1.manifests⟩, cs, ha, ?_⟩) ?_
         · obtain ⟨e1, e2, e3, e4, e5⟩ := Core.mk.inj (h2 : (⟨s.files, s.copies, s.classes, s.count, s.finished⟩ : Core) =
             ⟨κ'.files, κ'.copies, cs, κ'.count, κ'.finished⟩)
           simp only [St.core, Core.finishCopy, e1, e2, e3, e4, e5]
@@ -669,8 +666,7 @@ theorem Below.empty {V : View} {w : Walk} {fin : List Target} : Below V w fin 0 
 
 theorem Tr.of_view {V V' : View} {s : St} (h : Tr V s) (ht : V'.tree = V.tree) (hl : V'.limits = V.limits) :
     Tr V' s :=
-  ⟨fun d m hm => by unfold manifestV; rw [ht, hl]; exact h.manifests d m hm,
-    fun p r hp => by rw [ht, hl]; exact h.npm p r hp⟩
+  ⟨fun d m hm => by unfold manifestV; rw [ht, hl]; exact h.manifests d m hm⟩
 
 /-- Every package of `S'` is one of `S`, with the same version. -/
 def ClassesIn (S' S : St) : Prop :=
