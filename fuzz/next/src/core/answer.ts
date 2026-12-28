@@ -8,6 +8,7 @@ export const Failure = Schema.TaggedUnion({
   Killed: { how: Schema.String, stderr: Schema.String },
   Hung: { seconds: Schema.Finite },
   TooMuchOutput: { bytes: Schema.Int },
+  TooMuchMemory: { megabytes: Schema.Int },
   /** Its output couldn't be read to the end. */
   Unreadable: { why: Schema.String },
   NotUtf8: {},
@@ -20,11 +21,18 @@ export type Failure = typeof Failure.Type
 /** The parts of a result by their names, each in a form in which equal means the same. std/time has none. */
 export type Result = Record.ReadonlyRecord<string, string>
 
-/** An error with its code (spec §17) and its place (§8). */
+/** An error with its code (spec §17) and its place: in the text (§8), in the value (§15), or in both, as in JSON (§16.3). */
 export interface HausError {
   readonly code: string
+  /** 0 and 0 when the error has no place in the text. */
   readonly line: number
   readonly column: number
+  /** Where in the value: `$.items[2]`. */
+  readonly path?: string
+  /** What the runner says of it. It may show a secret, so nothing prints it: modes only look for one in it. */
+  readonly message?: string
+  /** What else is compared, by name: a rule's message. */
+  readonly details?: Result
 }
 
 /** What the runner said. std/time says no more than "no": there is no error then. */
@@ -68,6 +76,7 @@ export const failureText = Failure.match({
   Killed: (f) => withStderr(f.how, f.stderr),
   Hung: (f) => `no answer within ${f.seconds} s`,
   TooMuchOutput: (f) => `more than ${f.bytes} bytes of output`,
+  TooMuchMemory: (f) => `more than ${f.megabytes} MB of memory`,
   Unreadable: (f) => `unreadable output: ${f.why}`,
   NotUtf8: () => "output that isn't UTF-8",
   CutOff: () => "output that stops in the middle of a line",
@@ -76,9 +85,12 @@ export const failureText = Failure.match({
 
 const resultText = (result: Result): string => Array.join(Record.values(Record.map(result, (text) => ` ${text}`)), "")
 
+const placeText = ({ path, line, column }: HausError): string => Array.join([...Array.fromNullishOr(path), ...(line === 0 ? [] : [`${line}:${column}`])], ":")
+const errorText = (e: HausError): string => Array.join(["err", ...Array.filter([placeText(e)], String.isNonEmpty), e.code], " ") + resultText(e.details ?? {})
+
 export const answerText: (a: Answer) => string = Answer.$match({
   Accepted: (a) => `ok${resultText(a.result)}`,
-  Rejected: (a) => Option.match(a.error, { onNone: () => "no", onSome: (e) => `err ${e.line}:${e.column} ${e.code}` }),
+  Rejected: (a) => Option.match(a.error, { onNone: () => "no", onSome: errorText }),
   BadOutput: (a) => `bad output ${Formatter.formatJson(String.takeLeft(a.line, 200))}`,
   Contradiction: (a) => `contradicts itself: ${Array.join(a.texts, " / ")}`,
   NoAnswer: (a) => failureText(a.failure),

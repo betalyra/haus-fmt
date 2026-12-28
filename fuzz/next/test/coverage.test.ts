@@ -25,7 +25,7 @@ describe("table", () => {
   it("exceptions are rows, each once, and never more than now: shorten the list and lower this number", () => {
     assert.deepStrictEqual(gaps(whole, [], EXCEPTIONS)(NO_HITS), [])
     assert.strictEqual(Array.dedupe(Array.map(EXCEPTIONS, (e) => e.row)).length, EXCEPTIONS.length)
-    assert.isAtMost(EXCEPTIONS.length, 33)
+    assert.isAtMost(EXCEPTIONS.length, 15)
   })
   it("the lists of operators aim at every pair of the table, and at no other", () => {
     const pairs = Array.filter(whole, (row) => /^pair: /.test(row))

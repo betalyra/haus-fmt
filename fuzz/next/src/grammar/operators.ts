@@ -126,5 +126,5 @@ export const operatorPairs: Iterable<Pair> = Iterable.flatMap(Record.toEntries(S
     Iterable.flatMap(flips(operator) ? [true, false] : [true], (left) =>
       Iterable.flatMap(Array.filter(EDGES, holds), (v) => Iterable.map(EDGES, (k): Pair => ({ source, operator, left, v, k }))))))
 
-export const operatorFiles: Iterable<RuleCase> = Iterable.flatMap(operatorPairs, (pair) =>
-  Option.match(Record.get(SOURCES, pair.source), { onNone: () => [], onSome: (source) => [fileOf(pair, source)] }))
+export const operatorFile = (pair: Pair): ReadonlyArray<RuleCase> => Option.match(Record.get(SOURCES, pair.source), { onNone: () => [], onSome: (source) => [fileOf(pair, source)] })
+export const operatorFiles: Iterable<RuleCase> = Iterable.flatMap(operatorPairs, operatorFile)
