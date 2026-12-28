@@ -36,12 +36,14 @@ interface FindingsShape {
 }
 
 export class Findings extends Context.Service<Findings, FindingsShape>()("haus-fuzz-next/run/findings") {
-  static readonly layer = (dir: string) =>
+  /** `folder` may be relative; the runners get absolute paths, as some need one. */
+  static readonly layer = (folder: string) =>
     Layer.effect(
       Findings,
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const path = yield* Path.Path
+        const dir = path.resolve(folder)
         const file = path.join(dir, "failures.txt")
         yield* hold(dir)
         yield* fs.writeFileString(file, "")

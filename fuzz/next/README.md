@@ -142,7 +142,7 @@ What Lean has no word on is **counted apart**, by reason and runner, and never a
 ## Limits on time and memory
 
 Every run has a limit on time. The modes of rules, whose files may be made to cost much, and `big-limits` also have one on
-memory, 1 GB and 4 GB, for a program and its children, read every 25 ms ([`src/run/memory.ts`](src/run/memory.ts)). Where
+memory, 1 GB and 4 GB, for a program and its children (`big-limits` runs one program at a time), read every 25 ms ([`src/run/memory.ts`](src/run/memory.ts)). Where
 memory can't be read the run stops. The old rule modes have no such limit.
 
 ## Where it differs from the old modes

@@ -85,7 +85,11 @@ const loading = (grammar: Grammar): Complete<Derivation> => keep(types(grammar),
 export const schemaTypes = (grammar: Grammar, gap = " "): Complete<TextCase> => map(types(grammar), inFile(gap))
 export const loadingTypes = (grammar: Grammar, gap = " "): Complete<TextCase> => map(loading(grammar), inFile(gap))
 
-/** The codes of a type that stops following the grammar at a place: one, but for an attribute twice with nothing after it, or something after an empty closed variant. */
+/**
+ * The codes of a type that stops following the grammar at a place: one, but for something after an empty closed variant,
+ * and for attributes, which after a whole type are those of the next definition: they may be there twice, or have a space
+ * before the `(`.
+ */
 const syntaxErrors = (tokens: Tokens, at: number, wanted: ReadonlyArray<string>): ReadonlyArray<string> => {
   const { found: { text: found, glued }, before } = around(tokens, at)
   const isAttribute = String.startsWith("@")
@@ -93,6 +97,7 @@ const syntaxErrors = (tokens: Tokens, at: number, wanted: ReadonlyArray<string>)
   if (isAttribute(before) && found === "...") return ["attribute-on-spread"]
   if (isAttribute(before) && found === "(") return ["attribute-space"]
   if (Array.countBy(tokens, (t) => isAttribute(t.text)) > 1) return ["schema-syntax", "attribute-twice"]
+  if (/@\w+ \(/.test(joined(tokens))) return ["schema-syntax", "attribute-space"]
   if (/closed < (?:\| )?>/.test(joined(tokens))) return ["schema-syntax", "closed-empty-variant"]
   return found === "_" && Array.contains(wanted, "type_name") ? ["underscore-type"] : ["schema-syntax"]
 }
