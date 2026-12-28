@@ -125,7 +125,7 @@ final class Numbers {
     // The exponent: no '+', no leading zeros, no '-' on zero.
     String exponent = stripZeros(withoutSeparators(s, exponentDigits, i));
     boolean negativeExponent = s[exponentDigits - 1] == '-' && !exponent.equals("0");
-    if (!built && (exponent.length() > 9 || Integer.parseInt(exponent) > lim.maxExponent())) {
+    if (!built && exponentExceeds(exponent, lim)) {
       throw new SyntaxError(
           start, ErrorCode.EXPONENT_TOO_LARGE, "the exponent is larger than the limit of " + lim.maxExponent());
     }
@@ -299,11 +299,16 @@ final class Numbers {
     int e = literal.indexOf('e');
     if (e >= 0) {
       String exponent = literal.substring(literal.charAt(e + 1) == '-' ? e + 2 : e + 1);
-      if (exponent.length() > 9 || Integer.parseInt(exponent) > lim.maxExponent()) {
+      if (exponentExceeds(exponent, lim)) {
         return HausException.of(
             ErrorCode.EXPONENT_TOO_LARGE, "an exponent larger than the limit of " + lim.maxExponent());
       }
     }
     return null;
+  }
+
+  /** Whether an exponent's digits, without leading zeros, are more than the limit, which can have ten digits. */
+  private static boolean exponentExceeds(String exponent, Limits lim) {
+    return exponent.length() > 10 || Long.parseLong(exponent) > lim.maxExponent();
   }
 }

@@ -5,19 +5,21 @@ in two at every position (as UTF-8 also at every byte), with the value limit and
 mode of the case (spec §6, §7); a case with `whole` also parses whole. document.cases.haus
 checks single documents (`parse`), typed.cases.haus streams decoded with a type (spec §15).
 `HAUS_STREAM_SUITE` names another directory holding the suite's files.
+
+And the limits suite, test-suite/limits/cases.haus (spec §7).
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 import haus
-from haus import Array, Bytes, Limits, Number, Record, String, Value, Variant
+from haus import MAX_SUPPORTED_DEPTH, Array, Bytes, Limits, Number, Record, String, Value, Variant
 from haus.schema import HausDecodeError, compile_schema, format_path
 
 SUITE = Path(os.environ.get("HAUS_STREAM_SUITE", Path(__file__).resolve().parents[2] / "test-suite" / "stream"))
@@ -90,9 +92,9 @@ def case(v: Value) -> Case:
 CASES = [case(v) for v in haus.parse_all((SUITE / "limits.cases.haus").read_text("utf-8"))]
 
 
-def splits(c: Case) -> Iterator[tuple[str, Sequence[str | bytes]]]:
+def splits(source: str | bytes) -> Iterator[tuple[str, Sequence[str | bytes]]]:
     """Whole, one character or byte at a time, and in two pieces split at every position."""
-    for text in (c.data,) if isinstance(c.text, bytes) else (c.text, c.data):
+    for text in (source,) if isinstance(source, bytes) else (source, source.encode()):
         kind = type(text).__name__
         yield f"{kind} whole", [text]
         yield f"{kind} by one", [text[i : i + 1] for i in range(len(text))]
@@ -135,7 +137,7 @@ def test_the_suite_has_all_its_cases() -> None:
 )
 def test_stream_case(c: Case) -> None:
     failures: list[str] = []
-    for how, chunks in splits(c):
+    for how, chunks in splits(c.text):
         before, got = read(c, chunks)
         if not same(got, c.result) or not (c.before is None or same(before, c.before)):
             failures.append(f"{how}: {got!r} after {len(before)} values")
@@ -240,3 +242,102 @@ def test_typed(type_: str, text: str | bytes, want: str) -> None:
     except haus.HausSyntaxError as e:
         got = f"Err {e.code} -"
     assert got == want
+
+
+# ── limits/cases.haus: each case with limits of its own (spec §7) ──
+
+LIMITS_SUITE = Path(__file__).resolve().parents[2] / "test-suite" / "limits" / "cases.haus"
+
+ANYTHING = compile_schema("type A = Any")["A"]
+
+LIMITS = {
+    "maxDepth": "max_depth",
+    "maxNumberLength": "max_number_length",
+    "maxExponent": "max_exponent",
+    "maxTextLength": "max_text_length",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LimitCase:
+    do: str
+    text: str
+    limits: Mapping[str, int]
+    """The arguments of `Limits`, which refuses a depth that isn't supported itself."""
+    result: Result
+
+
+def limit_case(v: Value) -> LimitCase:
+    """A case, as the head of the file says; anything unknown is an error."""
+
+    def limit(v: Value) -> int:
+        match v:
+            case Variant("Unsupported", ()):
+                return MAX_SUPPORTED_DEPTH + 1
+            case Number(text):
+                return int(text)
+            case _:
+                raise AssertionError(f"not a limit: {v!r}")
+
+    assert isinstance(v, Record), haus.canonical(v)
+    f = v.fields
+    assert set(f) <= {"do", "text", "result", "line", "column", *LIMITS}, haus.canonical(v)
+    do, text = f["do"], f["text"]
+    assert isinstance(do, Variant) and do.tag in DO and isinstance(text, String), haus.canonical(v)
+    match f.get("line"), f.get("column"):
+        case Number(line), Number(column):
+            at = f" at {line}:{column}"
+        case None, None:
+            at = ""
+        case _:
+            raise AssertionError(f"line without column: {haus.canonical(v)}")
+    limits = {name: limit(f[key]) for key, name in LIMITS.items() if key in f}
+    return LimitCase(do.tag, text.value, limits, result(f["result"], at))
+
+
+Pieces = Sequence[str | bytes]
+
+DO: Mapping[str, Callable[[str, Limits, Pieces], Iterable[Value]]] = {
+    "Parse": lambda text, limits, _: [haus.parse(text, limits=limits)],
+    "Stream": lambda _, limits, pieces: haus.parse_stream(pieces, limits=limits),
+    "ReadJson": lambda text, limits, _: [haus.from_haus_json(text, limits=limits)],
+    "ImportJson": lambda text, limits, _: [haus.import_json(text, limits=limits)],
+    "ReadJsonLines": lambda _, limits, pieces: haus.from_haus_json_lines(pieces, limits=limits),
+    "Write": lambda text, limits, _: [ANYTHING.encode(haus.parse(text), limits=limits)],
+}
+"""What each `do` calls, with the pieces of a text that is read in pieces."""
+
+
+def limited(c: LimitCase, pieces: Pieces) -> Result:
+    try:
+        return tuple(DO[c.do](c.text, Limits(**c.limits), pieces))
+    except haus.HausError as e:
+        if isinstance(c.result, str) and " at " in c.result:
+            at = e.to_json()
+            return f"{e.code} at {at.get('line')}:{at.get('column')}"
+        return e.code
+
+
+LIMIT_CASES = [(haus.canonical(v), limit_case(v)) for v in haus.parse_all(LIMITS_SUITE.read_text("utf-8"))]
+
+
+def test_the_limits_suite_has_cases() -> None:
+    assert len(LIMIT_CASES) > 0
+
+
+@pytest.mark.parametrize("c", [c for _, c in LIMIT_CASES], ids=[name for name, _ in LIMIT_CASES])
+def test_limits(c: LimitCase) -> None:
+    got = {how: limited(c, pieces) for how, pieces in splits(c.text)}
+    assert {how: r for how, r in got.items() if not same(r, c.result)} == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{ do: Other, text: "1", result: Ok([1]) }',
+        '{ do: Parse, maxDeep: 1, text: "1", result: Ok([1]) }',
+    ],
+)
+def test_the_limits_suite_refuses(text: str) -> None:
+    with pytest.raises(AssertionError):
+        limit_case(haus.parse(text))

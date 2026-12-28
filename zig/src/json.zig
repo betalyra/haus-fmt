@@ -606,7 +606,8 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
             if (options.diagnostic) |d| {
                 d.set(.@"json-syntax", "line {d} is empty: no JSON text", .{line_no});
                 d.line = line_no;
-                d.column = 1;
+                // After a byte order mark, which is a character of the line.
+                d.column = if (json.len < line.len) 2 else 1;
                 d.setPath("$");
             }
             return error.Haus;
@@ -1401,6 +1402,7 @@ test "JSON Lines: a line's characters are counted before an invalid byte, withou
         .{ mark ++ line ++ "\xFF\n", .@"invalid-utf8", 0 },
         .{ mark ++ line ++ " \xFF\n", .@"text-too-long", 2 },
         .{ mark ++ "[1,,2]\n", .@"json-syntax", 5 },
+        .{ mark ++ "\n", .@"json-syntax", 2 },
     }) |c| {
         diag = .{};
         try t.expectError(error.Haus, fromHausJsonLines(arena_state.allocator(), t.allocator, c[0], options));

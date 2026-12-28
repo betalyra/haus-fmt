@@ -11,6 +11,7 @@ import {
   JsonNumber, jsonObject, MAX_SUPPORTED_DEPTH, parse, parseAll, parseDocument, parseJson, parseJsonLines, parseSchemaFile, parseStream, parseWithLocations, rec, schemaOutline, StreamReader, stringify,
   stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, variant, withoutAttributes, type Json, type Value,
 } from "../src/index.js"
+import { maxHexDigits } from "../src/reader.js"
 import { uncheckedArr, uncheckedRec, uncheckedVariant } from "../src/value.js"
 
 const MAX = MAX_SUPPORTED_DEPTH
@@ -344,5 +345,19 @@ describe("a schema of more than 1 MiB is file-too-large (spec §13.3), in a file
 
   it("is checked before anything is parsed", async () => {
     expect(await errorOf(() => parseSchemaFile(`/* ${"x".repeat(MiB)}`))).toMatchObject({ code: "file-too-large", line: 1, column: 1 })
+  })
+})
+
+describe("the hex digit limit (spec §7)", () => {
+  it("is the largest h with 16^h ≤ 10^(n − 1)", () => {
+    for (let n = 1, power = 1n; n <= 3000; n++, power *= 10n) {
+      const h = maxHexDigits(n)
+      expect(1n << BigInt(4 * h) <= power && power < 1n << BigInt(4 * (h + 1)), String(n)).toBe(true)
+    }
+    expect(maxHexDigits(1000)).toBe(829)
+  })
+
+  it("has no largest number limit", () => {
+    for (const maxNumberLength of [300_000_000, 5_000_000_001, Number.MAX_SAFE_INTEGER, Infinity]) expect(parse("0xff", { maxNumberLength })).toEqual(parse("255"))
   })
 })

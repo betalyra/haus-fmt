@@ -51,7 +51,7 @@ final class RuleProgram {
       }
       return sets.computeIfAbsent(key, k -> {
         // An integer beyond 64 bits matches no value of kind integer.
-        Literal[] literals = items.stream().filter(l -> domain != Domain.INTEGER || l.number().asLong() != null)
+        Literal[] literals = items.stream().filter(l -> domain != Domain.INTEGER || l.number().asElement() != null)
             .map(this::of).toArray(Literal[]::new);
         return new Elements(domain, literals, items.size());
       });

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import replace
 from itertools import repeat
 from typing import Any, Final, TypeAlias
 
@@ -697,8 +698,9 @@ def _innermost_first(n: _Node) -> list[_Node]:
 def _scan(text: str | bytes, limits: Limits, *, stream: bool = False) -> tuple[_Scanner, list[_Item], list[_Comment]]:
     """The tree of a text. `stream`: it is read as one, so the text limit is that of each item (spec §7.2)."""
     if stream:
-        values = list(parse_stream((text,), limits=limits))
-        src = text if isinstance(text, str) else text.decode("utf-8")
+        # A text given whole: invalid UTF-8 comes before the errors of its items (spec §4).
+        src = text if isinstance(text, str) else decode_utf8(text, replace(limits, max_text_length=len(text)))
+        values = list(parse_stream((src,), limits=limits))
     else:
         src = text if isinstance(text, str) else decode_utf8(text, limits)
         values = Parser(src, limits).parse_sequence()

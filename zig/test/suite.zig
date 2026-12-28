@@ -349,6 +349,23 @@ fn expectedOutcome(arena: Allocator, result: haus.Variant) ![]const u8 {
     return std.fmt.allocPrint(arena, "Err({s})", .{result.args[0].string});
 }
 
+/// A text whole, one byte at a time, one character at a time, and split at every position.
+fn chunkings(arena: Allocator, text: []const u8) ![]const []const []const u8 {
+    var ways: std.ArrayList([]const []const u8) = .empty;
+    try ways.append(arena, try arena.dupe([]const u8, &.{text}));
+    var bytes: std.ArrayList([]const u8) = .empty;
+    for (0..text.len) |i| try bytes.append(arena, text[i .. i + 1]);
+    try ways.append(arena, bytes.items);
+    var chars: std.ArrayList([]const u8) = .empty;
+    if (std.unicode.Utf8View.init(text)) |view| {
+        var it = view.iterator();
+        while (it.nextCodepointSlice()) |c| try chars.append(arena, c);
+        try ways.append(arena, chars.items);
+    } else |_| {}
+    for (0..text.len + 1) |cut| try ways.append(arena, try arena.dupe([]const u8, &.{ text[0..cut], text[cut..] }));
+    return ways.items;
+}
+
 fn streamSuite() !void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -358,21 +375,8 @@ fn streamSuite() !void {
     for (try readCases(arena, "stream/limits.cases.haus")) |case| {
         const text = textOf(get(case, "text").?);
         const want = try expectedStream(arena, case);
-        // Whole, one byte at a time, one character at a time, and split at every position.
-        var ways: std.ArrayList([]const []const u8) = .empty;
-        try ways.append(arena, &.{text});
-        var bytes: std.ArrayList([]const u8) = .empty;
-        for (0..text.len) |i| try bytes.append(arena, text[i .. i + 1]);
-        try ways.append(arena, bytes.items);
-        var chars: std.ArrayList([]const u8) = .empty;
-        if (std.unicode.Utf8View.init(text)) |view| {
-            var it = view.iterator();
-            while (it.nextCodepointSlice()) |c| try chars.append(arena, c);
-            try ways.append(arena, chars.items);
-        } else |_| {}
-        for (0..text.len + 1) |cut| try ways.append(arena, try arena.dupe([]const u8, &.{ text[0..cut], text[cut..] }));
         var all = true;
-        for (ways.items) |chunks| {
+        for (try chunkings(arena, text)) |chunks| {
             const got = try streamOutcome(arena, chunks, case);
             if (!std.mem.eql(u8, got, want)) {
                 all = false;
@@ -391,6 +395,103 @@ fn streamSuite() !void {
     }
     try stdout.print("  ({d} chunkings run)\n", .{splits});
     try tally.report();
+}
+
+// ── limits/ ──────────────────────────────────────────────────
+
+const LimitsDo = enum { Parse, Stream, ReadJson, ImportJson, ReadJsonLines, Write };
+
+/// A case of limits/cases.haus, whose head says how one is written.
+const LimitsCase = struct {
+    do: LimitsDo,
+    text: []const u8,
+    limits: haus.Limits = .{},
+
+    fn integer(comptime T: type, val: Value) !T {
+        if (val == .variant and std.mem.eql(u8, val.variant.tag, "Unsupported")) return haus.Limits.supported_depth + 1;
+        if (val != .number) return error.NotACase;
+        return std.fmt.parseInt(T, val.number, 10);
+    }
+
+    /// Anything unknown is an error, so that no case is left out silently.
+    fn read(case: Value) !LimitsCase {
+        if (case != .record) return error.NotACase;
+        const Field = enum { do, text, result, line, column, maxDepth, maxNumberLength, maxExponent, maxTextLength };
+        const action = get(case, "do") orelse return error.NotACase;
+        if (action != .variant) return error.NotACase;
+        var c: LimitsCase = .{
+            .do = std.meta.stringToEnum(LimitsDo, action.variant.tag) orelse return error.UnknownDo,
+            .text = textOf(get(case, "text") orelse return error.NotACase),
+        };
+        for (case.record) |f| switch (std.meta.stringToEnum(Field, f.key) orelse return error.UnknownField) {
+            .do, .text, .result, .line, .column => {},
+            .maxDepth => c.limits.max_depth = try integer(u32, f.value),
+            .maxNumberLength => c.limits.max_number_length = try integer(u32, f.value),
+            .maxExponent => c.limits.max_exponent = try integer(u32, f.value),
+            .maxTextLength => c.limits.max_text_length = try integer(u64, f.value),
+        };
+        return c;
+    }
+
+    /// What the case's `do` gives, a stream's text from `chunks`.
+    fn values(c: LimitsCase, arena: Allocator, chunks: []const []const u8, anything: *const haus.schema.Def, d: *haus.Diagnostic) ![]const Value {
+        switch (c.do) {
+            .Parse => return arena.dupe(Value, &.{(try haus.parse(arena, c.text, .{ .limits = c.limits, .diagnostic = d })).value}),
+            .Stream => {
+                var r = try haus.StreamReader.init(gpa, .{ .limits = c.limits, .diagnostic = d });
+                defer r.deinit();
+                var out: std.ArrayList(Value) = .empty;
+                for (chunks) |chunk| try out.appendSlice(arena, try r.push(arena, chunk));
+                if (try r.end(arena)) |last| try out.append(arena, last);
+                return out.items;
+            },
+            .ReadJson => return arena.dupe(Value, &.{try haus.json.fromHausJson(arena, gpa, c.text, .{ .limits = c.limits, .diagnostic = d })}),
+            .ImportJson => return arena.dupe(Value, &.{try haus.json.importJson(arena, gpa, c.text, .{ .limits = c.limits, .diagnostic = d })}),
+            .ReadJsonLines => return haus.json.fromHausJsonLines(arena, gpa, c.text, .{ .limits = c.limits, .diagnostic = d }),
+            .Write => {
+                const parsed = try haus.parse(arena, c.text, .{});
+                return arena.dupe(Value, &.{try haus.decoding.encode(arena, anything, .{ .any = parsed.value }, .{ .limits = c.limits, .diagnostic = d })});
+            },
+        }
+    }
+};
+
+fn limitsSuite() !void {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var schema_d: haus.Diagnostic = .{};
+    const s = try loadSchema("type A = Any", &schema_d);
+    defer s.deinit();
+    var tally = Tally{ .name = "limits/cases.haus" };
+    for (try readCases(arena, "limits/cases.haus")) |case| {
+        const c = LimitsCase.read(case) catch |e| {
+            tally.check(false, "{s}: {t}", .{ try canon(arena, case), e });
+            continue;
+        };
+        const want = try expectedStream(arena, case);
+        for (try chunkings(arena, c.text)) |chunks| {
+            var d: haus.Diagnostic = .{};
+            const got = if (c.values(arena, chunks, s.get("A").?, &d)) |vals| try okOutcome(arena, vals) else |e| switch (e) {
+                error.Haus => try streamError(arena, &.{}, d, case),
+                else => return e,
+            };
+            if (!std.mem.eql(u8, got, want)) {
+                tally.check(false, "{s} in {d} chunks: {s}, want {s}", .{ try canon(arena, case), chunks.len, got, want });
+                break;
+            }
+        } else tally.check(true, "", .{});
+    }
+    try tally.report();
+    var unknown = Tally{ .name = "limits/cases.haus, what isn't a case" };
+    for ([_]struct { []const u8, anyerror }{
+        .{ "{ do: Other, text: \"1\", result: Ok([1]) }", error.UnknownDo },
+        .{ "{ do: Parse, maxDeep: 1, text: \"1\", result: Ok([1]) }", error.UnknownField },
+    }) |x| {
+        const got = LimitsCase.read((try haus.parse(arena, x[0], .{})).value);
+        unknown.check(if (got) |_| false else |e| e == x[1], "{s}", .{x[0]});
+    }
+    try unknown.report();
 }
 
 // ── format/ ──────────────────────────────────────────────────
@@ -1336,7 +1437,7 @@ pub fn main(init: std.process.Init) !void {
     var buf: [4096]u8 = undefined;
     var w: std.Io.File.Writer = .initStreaming(.stdout(), io, &buf);
     stdout = &w.interface;
-    const suites = .{ validSuite, invalidSuite, positionsSuite, equalitySuite, documentSuite, schemaInvalidSuite, schemaSuite, checkSuite, jsonSuite, packagesSuite, typedSuite, streamSuite, formatSuite };
+    const suites = .{ validSuite, invalidSuite, positionsSuite, equalitySuite, documentSuite, schemaInvalidSuite, schemaSuite, checkSuite, jsonSuite, packagesSuite, typedSuite, streamSuite, limitsSuite, formatSuite };
     inline for (suites) |run| try run();
     try stdout.print("{s}\n", .{if (failures == 0) "conformance suite: all passed" else "conformance suite: FAILED"});
     try stdout.flush();

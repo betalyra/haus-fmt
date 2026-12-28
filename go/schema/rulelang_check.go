@@ -1261,8 +1261,8 @@ func (c *ruleChecker) lookupSet(set int32, dom domain) *lookupSet {
 		case domFloat:
 			s.floats = append(s.floats, float64(x.i))
 		default:
-			if x.fits { // one beyond 64 bits matches no integer (§6.5)
-				s.ints = append(s.ints, x.i)
+			if n, ok := x.element(); ok { // one beyond 64 bits matches no integer (§6.5)
+				s.ints = append(s.ints, n)
 			}
 		}
 	}

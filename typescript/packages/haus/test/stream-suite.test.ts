@@ -1,8 +1,8 @@
-/** The stream suite (test-suite/stream, spec §6, §7): every case whole, one character (or byte) at a time, and split at every position. */
+/** The stream suite (test-suite/stream, spec §6, §7): every case whole, one character (or byte) at a time, and split at every position; and the limits suite (test-suite/limits). */
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { arr, canonical, compileSchemaFile, equals, errorCode, formatPath, HausDecodeError, HausSyntaxError, parse, parseAll, parseStream, type Value } from "../src/index.js"
+import { arr, canonical, compileSchemaFile, equals, errorCode, formatPath, fromHausJson, fromHausJsonLines, HausDecodeError, HausSyntaxError, importJson, MAX_SUPPORTED_DEPTH, parse, parseAll, parseStream, type Limits, type Value } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { hostText } from "./host-text.js"
 
@@ -173,4 +173,74 @@ describe("typed streams", () => {
     }
     expect(got).toBe(want)
   })
+})
+
+/** limits/cases.haus (spec §7): each case with limits of its own; the head of the file says how one is written. */
+describe("limits suite", () => {
+  const LIMITS = ["maxDepth", "maxNumberLength", "maxExponent", "maxTextLength"] as const
+  const FIELDS: ReadonlySet<string> = new Set([...LIMITS, "do", "text", "result", "line", "column"])
+  const anything = compileSchemaFile("type A = Any").schemas.A as h.Schema<Value>
+
+  const all = async (values: AsyncIterable<Value>): Promise<readonly Value[]> => {
+    const out: Value[] = []
+    for await (const v of values) out.push(v)
+    return out
+  }
+
+  /** What each `do` calls, with the pieces of a text that is read in pieces. */
+  const READ: Record<string, (text: string, limits: Partial<Limits>, pieces: readonly Text[]) => readonly Value[] | Promise<readonly Value[]>> = {
+    Parse: (text, limits) => [parse(text, limits)],
+    Stream: (_, limits, pieces) => all(parseStream(pieces, { limits })),
+    ReadJson: (text, limits) => [fromHausJson(text, limits)],
+    ImportJson: (text, limits) => [importJson(text, limits)],
+    ReadJsonLines: (_, limits, pieces) => all(fromHausJsonLines(pieces, { limits })),
+    Write: (text, limits) => [h.encode(anything, parse(text), limits)],
+  }
+
+  const limitOf = (v: Value): number => {
+    if (v.kind === "variant" && v.tag === "Unsupported") return MAX_SUPPORTED_DEPTH + 1
+    if (v.kind !== "number") throw new Error(`not a limit: ${canonical(v)}`)
+    return Number(v.text)
+  }
+
+  const load = (v: Value) => {
+    const action = field(v, "do")
+    const text = field(v, "text")
+    const result = field(v, "result")
+    const [line, column] = [field(v, "line"), field(v, "column")]
+    const read = action?.kind === "variant" && Object.hasOwn(READ, action.tag) ? READ[action.tag] : undefined
+    const arg = result?.kind === "variant" ? result.args[0] : undefined
+    const unknown = v.kind === "record" ? [...v.fields.keys()].filter((k) => !FIELDS.has(k)) : []
+    if (read === undefined || text?.kind !== "string" || unknown.length > 0 || (line === undefined) !== (column === undefined)) throw new Error(`not a case: ${canonical(v)}`)
+    const want: Outcome =
+      result?.kind === "variant" && result.tag === "Ok" && arg?.kind === "array"
+        ? { ok: true, values: arg.items }
+        : result?.kind === "variant" && result.tag === "Err" && arg?.kind === "string"
+          ? { ok: false, code: arg.value, ...(line?.kind === "number" && column?.kind === "number" ? { at: `${line.text}:${column.text}` } : {}) }
+          : (() => { throw new Error(`not a result: ${canonical(v)}`) })()
+    const limits: Partial<Limits> = Object.fromEntries(LIMITS.flatMap((k) => { const n = field(v, k); return n === undefined ? [] : [[k, limitOf(n)]] }))
+    return { name: canonical(v), read, limits, text: text.value, want }
+  }
+
+  const limited = parseAll(readFileSync(join(import.meta.dirname, "../../../../test-suite/limits/cases.haus"), "utf8")).map(load)
+  it("has cases", () => expect(limited.length).toBeGreaterThan(0))
+  it.each(limited)("$name", async ({ read, limits, text, want }) => {
+    const failures: string[] = []
+    for (const [how, pieces] of splits(text)) {
+      let got: Outcome
+      try {
+        got = { ok: true, values: await read(text, limits, pieces) }
+      } catch (e) {
+        got = { ok: false, code: errorCode(e) ?? String(e), ...(e instanceof HausSyntaxError ? { at: `${e.line}:${e.column}` } : {}) }
+      }
+      if (!same(got, want)) failures.push(`${how}: ${show(got)}`)
+    }
+    expect(failures).toEqual([])
+  })
+  it.each([
+    `{ do: Other, text: "1", result: Ok([1]) }`,
+    `{ do: Parse, maxDeep: 1, text: "1", result: Ok([1]) }`,
+    `{ do: Parse, text: "1", result: Maybe([1]) }`,
+    `{ do: Parse, maxDepth: Other, text: "1", result: Ok([1]) }`,
+  ])("refuses %s", (text) => expect(() => load(parse(text))).toThrow(/^not a/))
 })

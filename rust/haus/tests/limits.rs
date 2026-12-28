@@ -283,3 +283,34 @@ fn messages_quote_tokens_escaped_and_short() {
         r"invalid tag 'A\u{202E}b': a tag is A to Z, then letters, digits and _"
     );
 }
+
+fn syntax_code(e: haus::Error) -> haus::ErrorCode {
+    match e {
+        haus::Error::Syntax(e) => e.code,
+        e => panic!("{e}"),
+    }
+}
+
+#[test]
+fn json_lines_check_their_limits_also_without_a_line() {
+    let limits = Limits { max_depth: MAX + 1, ..Limits::default() };
+    for text in ["", "\u{FEFF}", "\n", "1\n"] {
+        let codes = [
+            json::haus_values(text.as_bytes(), limits).map(|v| syntax_code(v.unwrap_err())).collect::<Vec<_>>(),
+            json::decode_with::<i32, _>(text.as_bytes(), limits).map(|v| syntax_code(v.unwrap_err())).collect(),
+        ];
+        assert_eq!(codes, [[haus::ErrorCode::UnsupportedDepth], [haus::ErrorCode::UnsupportedDepth]], "{text:?}");
+    }
+}
+
+#[test]
+fn an_any_is_checked_against_the_encoders_number_limits() {
+    let any = Limits { max_number_length: 2000, max_exponent: 9000, ..Limits::default() };
+    let code = |v: Value, limits: &Limits| v.encode_with(Encoder::new(limits)).map_err(|e| e.code);
+    let long = Value::number_with(&"1".repeat(1001), &any).unwrap();
+    let nested = Value::array_with(vec![Value::variant_with("T", vec![long], &any).unwrap()], &any).unwrap();
+    assert!(code(nested.clone(), &any).is_ok());
+    assert_eq!(code(nested, &Limits::default()), Err(haus::ErrorCode::NumberTooLong));
+    let large = Value::number_with("1e7000", &any).unwrap();
+    assert_eq!(code(large, &Limits::default()), Err(haus::ErrorCode::ExponentTooLarge));
+}

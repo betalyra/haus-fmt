@@ -124,9 +124,10 @@ priv fn jp_fail(data: [u8], at: u64, code: str, msg: str) -> Error {
     Error.at(code, line, col, msg)
 }
 
-priv fn jp_hex4(data: [u8], at: u64) -> u32 fails { Error } {
+/// The four hex digits at `at`, after `\u`; an error is at the backslash (spec §8).
+priv fn jp_hex4(data: [u8], at: u64) -> u32 fails { Error } requires at >= 2 {
     if at + 4 > data.len() {
-        fail jp_fail(data, at, "invalid-unicode-escape", "expected four hex digits after \\u")
+        fail jp_fail(data, at - 2, "invalid-unicode-escape", "expected four hex digits after \\u")
     }
     let val: u32 = 0
     for i in 0..4 {
@@ -138,7 +139,7 @@ priv fn jp_hex4(data: [u8], at: u64) -> u32 fails { Error } {
         } else if b >= 'A' && b <= 'F' {
             (b - 'A' + 10).to_u32()
         } else {
-            fail jp_fail(data, at, "invalid-unicode-escape", "expected four hex digits after \\u")
+            fail jp_fail(data, at - 2, "invalid-unicode-escape", "expected four hex digits after \\u")
         }
         val = (val << 4) | d
     }
@@ -556,8 +557,13 @@ priv fn err_at_path(code: str, path: [PathStep], msg: str) -> DecodeError {
     DecodeError { code: code.clone(), path: format_path(path, false), message: msg.clone(), detail: .None }
 }
 
+/// An error of the JSON text: at `$`, with its line and column.
 priv fn syn_to_dec(e: Error) -> DecodeError {
-    DecodeError { code: e.code.clone(), path: "$", message: e.message.clone(), detail: .None }
+    let position: Option<Position> = match e.place {
+        .At { line, column } => .Some(Position { line, column })
+        .Path(_) | .Nowhere => .None
+    }
+    DecodeError { code: e.code.clone(), path: "$", message: e.message.clone(), detail: .None, position }
 }
 
 // ── §16.1: JSON import ──
@@ -850,20 +856,28 @@ pub fn from_haus_json_lines(data: [u8], lim: Limits) -> Vec<Value> fails { Decod
     let pos: u64 = if utf8_has_bom(data, 0, data.len()) { 3 } else { 0 }
     let idx: u64 = 0
     while pos < data.len() {
+        // Every line has a value, so line `idx + 1` has item `idx`. The byte order mark is a character of the first.
+        let start = Position { line: idx + 1, column: if idx == 0 && pos > 0 { 2 } else { 1 } }
         let nl = pos
         while nl < data.len() && data[nl] != '\n' {
             nl += 1
         }
         let end = if nl > pos && data[nl - 1] == '\r' { nl - 1 } else { nl }
         if end == pos {
-            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "empty line in JSON Lines", detail: .None }
+            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "empty line in JSON Lines", detail: .None, position: .Some(start) }
         }
         if utf8_has_bom(data, pos, end) {
-            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "a byte order mark that isn't at the start of the stream", detail: .None }
+            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "a byte order mark that isn't at the start of the stream", detail: .None, position: .Some(start) }
         }
         let j = match try parse_json_inner(data[pos..end], lim, haus_json_depth(lim), true, false) {
             .Ok(v) => move v
-            .Err(e) => fail DecodeError { path: "$[${idx}]", ..syn_to_dec(e) }
+            .Err(e) => {
+                let position: Option<Position> = match e.place {
+                    .At { column, .. } => .Some(Position { line: start.line, column: start.column + column - 1 })
+                    .Path(_) | .Nowhere => .None
+                }
+                fail DecodeError { path: "$[${idx}]", position, ..syn_to_dec(e) }
+            }
         }
         let path: Vec<PathStep> = [.Idx(idx)]
         let inner = unwrap_envelope(j, mut path)?

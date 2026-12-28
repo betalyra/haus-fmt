@@ -83,6 +83,12 @@ impl Num {
         Some(if self.neg { -n } else { n })
     }
 
+    /// Its value, if it is an integer of 64 bits: an element of a set, -2^63 too (§6.5).
+    pub fn as_element(&self) -> Option<i64> {
+        let sign = if self.neg { "-" } else { "" };
+        format!("{sign}{}", self.digits).parse().ok().filter(|_| self.fraction.is_none())
+    }
+
     /// Whether it is an integer of at most `max` in magnitude.
     pub fn at_most(&self, max: i64) -> bool {
         self.as_i64().is_some_and(|n| -max <= n && n <= max)

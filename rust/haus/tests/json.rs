@@ -387,7 +387,8 @@ fn json_lines() {
     assert_eq!(read("1\r\n\r\n2\n"), empty(2));
     assert_eq!(read("1\n2\n\n"), empty(3));
     assert_eq!(read("\n"), empty(1));
-    assert_eq!(read("\u{FEFF}\n1"), empty(1));
+    // The byte order mark is a character of its line.
+    assert_eq!(read("\u{FEFF}\n1"), empty(1).map_err(|e: String| e.replace("1:1", "1:2")));
     assert_eq!(read("\u{FEFF}"), Ok(vec![]));
     assert_eq!(read("1\n300\n"), Err("[1]: 300 is out of range for UInt8 (0 to 255)".into()));
     let code = |text: &str| json::from_str_all::<u8>(text).unwrap_err().code().map(|c| c.as_str());

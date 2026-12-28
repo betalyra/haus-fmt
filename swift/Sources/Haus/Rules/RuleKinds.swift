@@ -97,6 +97,11 @@ struct RuleLiterals {
         var fits = false
         var int: Int64 = 0
 
+        /// Its value in a set of integers, if it has 64 bits: also -2^63,
+        /// which doesn't fit before its minus (§6.5).
+        var element: Int64? { fits ? int : decimal.compare(Self.least) == 0 ? .min : nil }
+        private static let least = ExactDecimal("9223372036854775808", negative: true)
+
         /// Whether it is a whole number of at most `limit` in magnitude.
         func isAtMost(_ limit: Int64) -> Bool { fits && int <= limit && int >= -limit }
     }
