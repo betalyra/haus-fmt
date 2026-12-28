@@ -300,7 +300,7 @@ import_case = |cases, i| {
 
 ## Reading failed with the case's error `code` (spec §17), and at its `path`,
 ## the place in the JSON (§16.3 "Places"), if the case gives one: an error in
-## the JSON text has a line and column instead.
+## the JSON text has a line and column, and is at `$` (§8).
 rejected : Try(Value, [Syntax(Value.ParseError), Decode(Decode.Error)]), List((Str, Value)) -> Try({}, Str)
 rejected = |result, fields| {
 	code = text(fields, "code")?
@@ -309,8 +309,8 @@ rejected = |result, fields| {
 		Ok(v) => Err("read as ${form(v)}")
 		Err(Syntax(e)) =>
 			match path {
-				Ok(p) => Err("failed in the JSON text (${e.code} at ${e.line.to_str()}:${e.column.to_str()}), expected ${code} at ${p}")
-				Err(_) => same_code(code, e.code, e.reason)
+				Ok(p) if p != "$" => Err("failed in the JSON text (${e.code} at ${e.line.to_str()}:${e.column.to_str()}), expected ${code} at ${p}")
+				_ => same_code(code, e.code, e.reason)
 			}
 		Err(Decode(e)) => {
 			same_code(code, e.code, Decode.message(e))?
