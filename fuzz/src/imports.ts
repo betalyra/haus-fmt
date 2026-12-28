@@ -149,8 +149,8 @@ export function importCase(r: Rng): ImportCase {
   targets.forEach((t, j) => {
     const lines: string[] = []
     const deps = targets.map((_, m) => m).filter((m) => m > j && r.chance(0.3))
-    // Now and then a cycle: back to an earlier file.
-    if (j > 0 && r.chance(0.03)) deps.push(0)
+    // Now and then a cycle: back to an earlier file. That is a mistake, as a wrong import is.
+    if (j > 0 && r.chance(0.03)) deps.push(0), suspects++
     for (const m of deps) lines.push(importOf(dirname(t) === "." ? "" : dirname(t), m))
     lines.push(deps.length ? `type T${j + 1} = { ${deps.map((m) => `f${m + 1}: T${m + 1}`).join(", ")} }` : `type T${j + 1} = Int`)
     texts.set(t, lines)

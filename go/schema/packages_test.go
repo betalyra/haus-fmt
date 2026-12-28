@@ -382,3 +382,18 @@ func TestPackageSuiteFromTrees(t *testing.T) {
 	}
 	t.Logf("package suite from file trees: %d cases run, %d with links left out", ran, withLinks)
 }
+
+// An import that names no module is an error before the files of later imports
+// are read, in every order of the two steps (ReadSources, then Compile).
+func TestUnknownModuleComesBeforeLaterFiles(t *testing.T) {
+	for _, module := range []string{"..", "std/nothing", "std/money"} {
+		entry := filepath.Join(t.TempDir(), "app.schema.haus")
+		text := "import " + module + " (A)\nimport ./missing (B)\ntype Root = { a: A, b: B }\n"
+		if err := os.WriteFile(entry, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := schema.ReadSources(entry); codeOf(err) != haus.CodeUnknownModule {
+			t.Errorf("import %s: got %v, want unknown-module", module, err)
+		}
+	}
+}
