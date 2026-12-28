@@ -27,6 +27,15 @@ describe("rules: exact integers", () => {
     expect(holds(`${two}, (x + y) mod 2 == 1`, s)).toBe(true)
   })
 
+  it("mod by a modulus near 2^53 stays exact in double arithmetic", () => {
+    expect(holds(`len(s) mod ${M} == 2`, "ab")).toBe(true)
+    expect(holds(`len(s) mod ${M} == 0`, "")).toBe(true)
+    expect(holds(`(0 - len(s)) mod ${M} == ${M - 2n}`, "ab")).toBe(true)
+    expect(holds(`s is ${digits("x")}, x mod ${M} == ${M - 1n}`, `${M - 1n}`)).toBe(true)
+    expect(holds(`s is ${digits("x")}, x == ${M}`, `${M}`)).toBe(true)
+    expect(holds(`s is ${digits("x")}, (0 - x) mod ${M} == 0`, `${M}`)).toBe(true)
+  })
+
   it("a default beyond 2^53, alone and in arithmetic", () => {
     for (const d of [M, M + 1n, M + 2n, 2n ** 62n + 1n, 2n ** 63n - 1n, -M - 2n, -(2n ** 63n) + 1n]) {
       const c = `s is {x: digit in 0..9}?`

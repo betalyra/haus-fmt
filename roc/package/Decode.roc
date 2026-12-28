@@ -354,6 +354,9 @@ Decode := [].{
 	## A closed record has only the fields listed: another is `unknown-field`, at its place.
 	closed : Fields(a), List(Str) -> Try({}, Error)
 	closed = |fields, known| {
+		if fields.in_order.is_empty() {
+			return Ok({})
+		}
 		if known.count_if(|k| find(fields, k).is_ok()) == fields.in_order.len() {
 			return Ok({})
 		}

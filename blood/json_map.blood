@@ -842,6 +842,10 @@ pub fn from_haus_json_bytes(data: [u8], lim: Limits) -> Value fails { DecodeErro
 /// Read JSON Lines, one envelope each. The first error in the order of the lines
 /// is reported, at its line's index: each line is checked when it is read.
 pub fn from_haus_json_lines(data: [u8], lim: Limits) -> Vec<Value> fails { DecodeError } {
+    match try lim.validate() {
+        .Ok(_) => ()
+        .Err(e) => fail syn_to_dec(e)
+    }
     let out: Vec<Value> = []
     let pos: u64 = if utf8_has_bom(data, 0, data.len()) { 3 } else { 0 }
     let idx: u64 = 0

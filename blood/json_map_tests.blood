@@ -401,3 +401,17 @@ test "self-describing JSON: tags with a record payload, as deep as the limit" {
         .Err(e) => assert e.code == "nesting-too-deep"
     }
 }
+
+test "from_haus_json_lines validates limits even on empty or BOM-only input" {
+    let bad = Limits { max_depth: MAX_SUPPORTED_DEPTH + 1 }
+    let empty: Vec<u8> = []
+    match try from_haus_json_lines(empty.view_of(), bad) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.code == "unsupported-depth"
+    }
+    let bom: Vec<u8> = [0xEF, 0xBB, 0xBF]
+    match try from_haus_json_lines(bom.view_of(), bad) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.code == "unsupported-depth"
+    }
+}

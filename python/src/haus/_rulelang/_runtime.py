@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from threading import Lock
 from typing import TypeAlias
 from uuid import UUID
 
@@ -46,15 +47,15 @@ class Conditions:
 
     def ready(self) -> tuple[Values, Sequence[Program]]:
         """The values that a check starts from, on a list of its own, and the program of each block on them."""
-        if self.made is None:
+        if (made := self.made) is None:
             compiler = Compiler(self.places)
             programs: list[Program] = []
             for block in self.blocks:
                 code: list[Instruction] = []
                 checks = [(compiler.condition(c.root, c.floats, code), c.otherwise) for c in block]
                 programs.append(Program(code, checks))
-            self.made = compiler.values, programs
-        values, programs_ = self.made
+            made = self.made = compiler.values, programs
+        values, programs_ = made
         return values.copy(), programs_
 
 
@@ -93,7 +94,7 @@ class CompiledPattern:
     texts by their classes (and that a text doesn't match), as a lazy DFA keeps rows, and as many as its load
     cost pays for (§9.6)."""
 
-    __slots__ = ("automaton", "bound", "cost", "matcher", "memo", "tags")
+    __slots__ = ("automaton", "bound", "cost", "lock", "matcher", "memo", "tags")
 
     def __init__(self, automaton: Automaton, tags: Sequence[TagCheck], bound: int | None, cost: int) -> None:
         self.automaton = automaton
@@ -104,20 +105,24 @@ class CompiledPattern:
         self.cost = cost
         """What its use costs to load."""
         self.memo: dict[bytes, tuple[_PlanStep, ...] | None] = {}
+        self.lock = Lock()
 
     def plan(self, text: str) -> tuple[_PlanStep, ...] | None:
         """The post-order steps of the reading of `text`, or None when it doesn't match."""
         if (matcher := self.matcher) is None:
-            matcher = self.matcher = Matcher(self.automaton, self.cost)
+            with self.lock:
+                if (matcher := self.matcher) is None:
+                    matcher = self.matcher = Matcher(self.automaton, self.cost)
         key = matcher.key(text)
         if key is not None and (known := self.memo.get(key, _MISS)) is not _MISS:
             return known  # type: ignore[return-value]
         events = matcher.match(text, key)
         plan = None if events is None else self.steps(events)
         if key is not None:
-            if len(self.memo) >= min(_MEMO, 16 + self.cost // 4):
-                self.memo = {}
-            self.memo[key] = plan
+            with self.lock:
+                if len(self.memo) >= min(_MEMO, 16 + self.cost // 4):
+                    self.memo = {}
+                self.memo[key] = plan
         return plan
 
     def steps(self, events: Sequence[tuple[int, int]]) -> tuple[_PlanStep, ...]:
