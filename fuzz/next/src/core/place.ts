@@ -8,5 +8,5 @@ import type { HausError } from "./answer.ts"
  */
 const INFORMATIVE: ReadonlyArray<string> = ["invalid-utf8"]
 
-export const comparedPlace = ({ code, line, column }: HausError): Option.Option<string> =>
-  Array.contains(INFORMATIVE, code) ? Option.none() : Option.some(`${line}:${column}`)
+export const comparedPlace = ({ code, line, column, path = "" }: HausError): Option.Option<string> =>
+  Array.contains(INFORMATIVE, code) ? Option.none() : Option.some(`${path}:${line}:${column}`)

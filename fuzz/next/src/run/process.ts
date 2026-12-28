@@ -12,6 +12,13 @@ import { CannotStart, RunFailed } from "./errors.ts"
 /** What runs the programs. */
 export type Spawner = ChildProcessSpawner.ChildProcessSpawner
 
+/** Of a program and all it has started. */
+export interface MemoryLimit {
+  readonly megabytes: number
+  /** What a process and its children hold now (./memory.ts). */
+  readonly of: (pid: number) => Effect.Effect<number, CannotStart>
+}
+
 export interface Command {
   readonly program: string
   readonly args: ReadonlyArray<string>
@@ -44,18 +51,27 @@ const bytesOf = (stdout: Stream.Stream<Uint8Array, PlatformError.PlatformError>,
 const text = (bytes: Uint8Array): Effect.Effect<string, RunFailed> =>
   Effect.try({ try: () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes), catch: () => fail(Failure.make({ _tag: "NotUtf8" })) })
 
+/** Fails once the process holds too much; it never ends by itself. */
+const watch = (pid: number, { megabytes, of }: MemoryLimit): Effect.Effect<never, CannotStart | RunFailed> =>
+  of(pid).pipe(
+    Effect.filterOrFail((held) => held <= megabytes, () => fail(Failure.make({ _tag: "TooMuchMemory", megabytes }))),
+    Effect.andThen(Effect.sleep("25 millis")),
+    Effect.forever,
+  )
+
 /** Runs `command` to its end and gives its standard output. Any exit but 0 is a failure, whatever it printed before. */
 export const run = Effect.fn("run")(
-  function* (command: Command, limits: { readonly time: Duration.Duration; readonly outputBytes: number }) {
+  function* (command: Command, { outputBytes, memory }: { readonly time: Duration.Duration; readonly outputBytes: number; readonly memory?: MemoryLimit }) {
     const handle = yield* ChildProcess.make(command.program, command.args, { extendEnv: true, stdin: "ignore", killSignal: "SIGKILL" }).pipe(
       Effect.mapError((e) => CannotStart.make({ message: causeText(e) })),
     )
-    const { bytes, stderr, exit } = yield* Effect.all({
-      bytes: bytesOf(handle.stdout, limits.outputBytes),
+    const ends = Effect.all({
+      bytes: bytesOf(handle.stdout, outputBytes),
       stderr: firstWords(handle.stderr),
       // It fails when a signal ended the program. That is told once standard error has been read.
       exit: Effect.result(handle.exitCode),
     }, { concurrency: "unbounded" })
+    const { bytes, stderr, exit } = yield* memory === undefined ? ends : Effect.raceFirst(ends, watch(handle.pid, memory))
     const code = yield* Effect.fromResult(exit).pipe(Effect.mapError((e) => fail(Failure.make({ _tag: "Killed", how: causeText(e), stderr }))))
     return code === 0 ? yield* text(bytes) : yield* fail(Failure.make({ _tag: "Exited", code, stderr }))
   },

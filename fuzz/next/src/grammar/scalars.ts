@@ -48,7 +48,16 @@ export const placeOf = (text: string): string => (/^-?[1-9]\d*$|^0$/.test(text) 
 const written = (operator: string, a: string, b: string): string =>
   operator === "in range" ? `${a} in ${b}..${b}` : operator === "in set" ? `${a} in {${b}}` : `${a} ${operator} ${b}`
 
-const fileOf = (kind: string, { compare, takes }: Kind, operator: string, left: boolean, value: string, literal: string): RuleCase => {
+interface Comparison {
+  readonly kind: string
+  readonly of: Kind
+  readonly operator: string
+  readonly left: boolean
+  readonly value: string
+  readonly literal: string
+}
+
+export const scalarFile = ({ kind, of: { compare, takes }, operator, left, value, literal }: Comparison): RuleCase => {
   const condition = left ? written(operator, "p", literal) : written(operator, literal, "p")
   const sign = Option.map(compare(value, literal), (s) => (left ? s : -s))
   return {
@@ -60,7 +69,8 @@ const fileOf = (kind: string, { compare, takes }: Kind, operator: string, left: 
   }
 }
 
-export const scalarFiles: Iterable<RuleCase> = Iterable.flatMap(Record.toEntries(KINDS), ([name, kind]) =>
+export const comparisons: Iterable<Comparison> = Iterable.flatMap(Record.toEntries(KINDS), ([kind, of]) =>
   Iterable.flatMap(Record.keys(RELATIONS), (operator) =>
     Iterable.flatMap(/^in/.test(operator) ? [true] : [true, false], (left) =>
-      Iterable.flatMap(kind.values, (value) => Iterable.map(LITERALS, (literal) => fileOf(name, kind, operator, left, value, literal))))))
+      Iterable.flatMap(of.values, (value) => Iterable.map(LITERALS, (literal) => ({ kind, of, operator, left, value, literal }))))))
+export const scalarFiles: Iterable<RuleCase> = Iterable.map(comparisons, scalarFile)

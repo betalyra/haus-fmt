@@ -2,7 +2,7 @@
 import { Array, Duration, Effect, Option, Path } from "effect"
 import type { Answer } from "./core/answer.ts"
 import { UnknownRunner } from "./run/errors.ts"
-import type { Judge, Mode, Runners } from "./run/fuzz.ts"
+import type { Judge, Made, Mode, Runners } from "./run/fuzz.ts"
 import type { Batch, Input } from "./run/input.ts"
 import type { Asks, Limits, Question, Runner } from "./run/runner.ts"
 
@@ -28,15 +28,17 @@ export const runner = <Case>(name: string, asks: Asks<Case>, program: string, ar
 })
 
 /** The same question for every case. */
-export const always = <Case>(input: Input<Case>, question: Question): Asks<Case> => ({ input, question: () => Option.some(question) })
+export const always = <Case>(input: Input<Case>, question: Question<Case>): Asks<Case> => ({ input, question: () => Option.some(question) })
 
 /** Lean asked in one way: its answer is the truth. */
 export const onlyJudge = <Case>(lean: Runner<Case>): Judge<Case> => ({ runners: [lean], truth: (answers: Batch<Answer>) => Array.headNonEmpty(answers) })
 
 /** What a subcommand runs. */
-export interface Campaign<Case> {
+export interface Campaign<Case, E = never, R = never> {
   readonly mode: Mode<Case>
   readonly runners: Runners<Case>
+  /** The random cases of a seed, where a plain function can't make them. */
+  readonly made?: (seed: number, count: number) => Made<Case, E, R>
 }
 
 /** Paths under `root`. */

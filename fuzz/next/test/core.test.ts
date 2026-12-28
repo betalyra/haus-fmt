@@ -67,7 +67,7 @@ describe("report", () => {
   const three = tally([judged("Date", ok), judged("Date", no), judged("Time", ok)])
   const report: Report = { planned: 3, made: 3, runners: ["go", "rust"], tally: three, findings: 0 }
   it("counts", () => {
-    assert.deepStrictEqual(three, { cases: 3, kinds: { Date: 2, Time: 1 }, accepted: { Date: 1, Time: 1 }, compared: { go: 3, rust: 3 }, satOut: {}, wrong: 0 })
+    assert.deepStrictEqual(three, { cases: 3, kinds: { Date: 2, Time: 1 }, accepted: { Date: 1, Time: 1 }, compared: { go: 3, rust: 3 }, satOut: {}, beyond: {}, known: {}, rows: {}, wrong: 0 })
     assert.deepStrictEqual(add(NOTHING, three), three)
     assert.deepStrictEqual(add(three, three).compared, { go: 6, rust: 6 })
   })

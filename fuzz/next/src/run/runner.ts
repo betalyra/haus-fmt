@@ -5,11 +5,11 @@
 import { Array, Duration, Effect, type FileSystem, Option, Path, type PlatformError, Ref, Result } from "effect"
 import { Answer, Failure } from "../core/answer.ts"
 import { Finding } from "../core/finding.ts"
-import { readAnswers, type ReadLine } from "../core/lines.ts"
+import { type Arrange, readAnswers, type ReadLine } from "../core/lines.ts"
 import { type CannotStart, RunFailed } from "./errors.ts"
 import { Findings } from "./findings.ts"
 import { type Batch, type Input, writeCases } from "./input.ts"
-import { type Command, run, type Spawner } from "./process.ts"
+import { type Command, type MemoryLimit, run, type Spawner } from "./process.ts"
 
 export interface Runner<Case> {
   readonly name: string
@@ -24,19 +24,25 @@ export interface Runner<Case> {
 export interface Asks<Case> {
   readonly input: Input<Case>
   /** For a batch that has cases like this one (a mode's batches have one kind only). None: its binding has nothing for them. */
-  readonly question: (like: Case) => Option.Option<Question>
+  readonly question: (like: Case) => Option.Option<Question<Case>>
 }
 
-export interface Question {
+export interface Question<in Case = unknown> {
   /** Arguments after the program's own, for so many cases written to `path`. */
   readonly args: (path: string, cases: number) => ReadonlyArray<string>
   readonly read: ReadLine
+  /** Where a case has more lines than one, or a file of cases a line of its own. */
+  readonly arrange?: Arrange
+  /** What the answer says about this case, where the line alone doesn't tell. */
+  readonly about?: (c: Case, answer: Answer) => Answer
 }
 
 export interface Limits {
   /** For one run on so many cases. */
   readonly time: (cases: number) => Duration.Duration
   readonly outputBytes: number
+  /** For runs on hostile cases. */
+  readonly memory?: MemoryLimit
   /** After so many failed runs, or so much time in hangs, the runner is stopped: it is broken as a whole, not on one case. */
   readonly failedRuns: number
   readonly hanging: Duration.Duration
@@ -71,10 +77,12 @@ export const asking = Effect.fn("asking")(function* <Case>(runner: Runner<Case>,
   const own = join(findings.folder, `part-${runner.name}`)
   const budget = yield* Ref.make<Spent>({ failedRuns: 0, hanging: Duration.zero })
 
-  const once = Effect.fn("once")(function* (asked: Question, cases: Batch<Case>, path: string) {
+  const once = Effect.fn("once")(function* (asked: Question<Case>, cases: Batch<Case>, path: string) {
     const command: Command = { program, args: Array.appendAll(args, asked.args(path, cases.length)) }
-    const output = yield* run(command, { time: runner.limits.time(cases.length), outputBytes: runner.limits.outputBytes })
-    return yield* Effect.fromResult(Result.mapError(readAnswers(output, cases.length, asked.read), (failure) => RunFailed.make({ failure })))
+    const output = yield* run(command, { ...runner.limits, time: runner.limits.time(cases.length) })
+    const answers = yield* Effect.fromResult(Result.mapError(readAnswers(output, cases.length, asked.read, asked.arrange), (failure) => RunFailed.make({ failure })))
+    const { about } = asked
+    return about === undefined ? answers : Array.zipWith(cases, answers, about)
   })
 
   /** Counts a failed run, and says so when it was the last one allowed. */
@@ -84,7 +92,7 @@ export const asking = Effect.fn("asking")(function* <Case>(runner: Runner<Case>,
     yield* findings.note(Finding.Stopped({ runner: runner.name, failedRuns: spent.failedRuns, hangingSeconds: Duration.toSeconds(spent.hanging), last: failure }))
   })
 
-  const search = (asked: Question, cases: Batch<Case>, path: string): Effect.Effect<Asked, CannotStart | PlatformError.PlatformError, Spawner | FileSystem.FileSystem | Path.Path> =>
+  const search = (asked: Question<Case>, cases: Batch<Case>, path: string): Effect.Effect<Asked, CannotStart | PlatformError.PlatformError, Spawner | FileSystem.FileSystem | Path.Path> =>
     Effect.flatMap(Ref.get(budget), (spent) =>
       isOver(spent, runner.limits)
         ? Effect.succeed({ answers: Array.map(cases, () => Answer.NotAsked()), explained: false })
@@ -93,10 +101,10 @@ export const asking = Effect.fn("asking")(function* <Case>(runner: Runner<Case>,
           Effect.catchTag("RunFailed", ({ failure }) => explain(asked, cases, failure)),
         ))
 
-  const searchPart = (asked: Question, cases: Batch<Case>) => Effect.andThen(writeCases(input, cases, own), Effect.suspend(() => search(asked, cases, own)))
+  const searchPart = (asked: Question<Case>, cases: Batch<Case>) => Effect.andThen(writeCases(input, cases, own), Effect.suspend(() => search(asked, cases, own)))
 
   /** Looks for the smallest part of `cases` that fails, and notes it: a part, or else `cases` themselves. */
-  const explain = Effect.fn("explain")(function* (asked: Question, cases: Batch<Case>, failure: Failure) {
+  const explain = Effect.fn("explain")(function* (asked: Question<Case>, cases: Batch<Case>, failure: Failure) {
     yield* charge(failure)
     const [left, right] = Array.splitAt(cases, cases.length >> 1)
     const parts: Asked = Array.isArrayNonEmpty(left) && Array.isArrayNonEmpty(right)

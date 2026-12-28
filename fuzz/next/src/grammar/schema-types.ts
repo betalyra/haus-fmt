@@ -1,6 +1,6 @@
 /** Complete lists of small schema files: one type, with names in scope that it can use, spread and lead back to. */
 import { Array, Option, Record, Result, String } from "effect"
-import { type Derivation, write } from "./derivation.ts"
+import { type Derivation, rowsOf, write } from "./derivation.ts"
 import { Expected, isRight, type TextCase, wrongIfAny } from "./expected.ts"
 import { type Complete, derivations, keep, map } from "./list.ts"
 import { withOneMistake } from "./mistakes.ts"
@@ -37,14 +37,40 @@ const checked = (params: ReadonlyArray<string>, derivation: Derivation): Expecte
   return wrongIfAny(typeErrors(scope)(derivation))
 }
 
-/** A file with one import, or one definition with its attributes and parameters. Lean says what they are worth. */
-const alone = (grammar: Grammar, start: string, words: Words): Complete<TextCase> =>
-  map(derivations(grammar, words)(start), (derivation) => ({ text: `${write(" ")(derivation)}\n`, expected: Expected.Open(), derivation: Option.none() }))
+/** A file with one import, or one definition with its attributes and parameters; `mistakes` are the codes of all that is wrong with it. */
+const alone = (grammar: Grammar, start: string, words: Words, mistakes: (text: string) => ReadonlyArray<string>): Complete<TextCase> =>
+  map(derivations(grammar, words)(start), (derivation) => {
+    const text = `${write(" ")(derivation)}\n`
+    return { text, expected: wrongIfAny(mistakes(text)), derivation: Option.none() }
+  })
+const wordsIn = (pattern: RegExp) => (text: string): ReadonlyArray<string> => Array.map(Array.fromIterable(String.matchAll(pattern)(text)), ([word]) => word)
+const isDouble = (words: ReadonlyArray<string>): boolean => Array.dedupe(words).length < words.length
+const when = (condition: boolean, code: string): ReadonlyArray<string> => (condition ? [code] : [])
+
+/** Each module, and what is wrong with it where there are no packages and no other files. */
+const MODULES: Record.ReadonlyRecord<string, ReadonlyArray<string>> = {
+  "std/time": [], "std/none": ["unknown-module"], "./x": ["import-unavailable"], "../y/x": ["import-unavailable"], "@A/b": ["unknown-module"], "@a/b@01": ["import-version"], ".../a": ["unknown-module"],
+}
 export const imports = (grammar: Grammar): Complete<TextCase> =>
-  alone(grammar, "import", withWords({ module: ["std/time", "std/none", "./x", "../y/x", "@A/b", "@a/b@01", ".../a"], type_name: ["Date", "Time", "Int", "None"] }))
+  alone(grammar, "import", withWords({ module: Record.keys(MODULES), type_name: ["Date", "Time", "Int", "None"] }), (text) => {
+    const [, module = "", list = ""] = /^import (\S+)(.*)$/m.exec(text) ?? []
+    const names = wordsIn(/[A-Z]\w*/g)(list)
+    const wrong = Option.getOrElse(Record.get(MODULES, module), () => [])
+    // Whether a module that can't be had has a name, nobody knows.
+    return [...wrong, ...when(isDouble(names), "duplicate-import"), ...when(module === "std/time" && Array.some(names, (n) => n === "Int" || n === "None"), "unknown-import")]
+  })
 export const typeDefinitions = (grammar: Grammar): Complete<TextCase> => {
   const words = withWords({ type_name: ["T"], param: ["a", "b"], type: ["Int", "< >"], rule: [], ident: ["deprecated", "since"], value: ['"x"', "1"] })
-  return alone(grammar, "typedef", Record.remove(words, "attribute"))
+  return alone(grammar, "typedef", Record.remove(words, "attribute"), (text) => {
+    const [, attributes = "", params = ""] = /^(.*?)type T ([^=]*)=/.exec(text) ?? []
+    const deprecated = wordsIn(/@deprecated(?:\( .*? \))?/g)(attributes)
+    // The others are no attributes of this version, and take anything any number of times.
+    return [
+      ...when(deprecated.length > 1, "attribute-twice"),
+      ...when(!Array.every(deprecated, (a) => /^@deprecated(?:\( "x" (?:, )?\))?$/.test(a)), "attribute-arguments"),
+      ...when(isDouble(wordsIn(/\w+/g)(params)), "invalid-parameter"),
+    ]
+  })
 }
 
 const types = (grammar: Grammar): Complete<Derivation> => derivations(grammar, TYPE_WORDS)("type")
@@ -59,7 +85,7 @@ const loading = (grammar: Grammar): Complete<Derivation> => keep(types(grammar),
 export const schemaTypes = (grammar: Grammar, gap = " "): Complete<TextCase> => map(types(grammar), inFile(gap))
 export const loadingTypes = (grammar: Grammar, gap = " "): Complete<TextCase> => map(loading(grammar), inFile(gap))
 
-/** The codes of a type that stops following the grammar at a place: one, but for an attribute twice with nothing after it. */
+/** The codes of a type that stops following the grammar at a place: one, but for an attribute twice with nothing after it, or something after an empty closed variant. */
 const syntaxErrors = (tokens: Tokens, at: number, wanted: ReadonlyArray<string>): ReadonlyArray<string> => {
   const { found: { text: found, glued }, before } = around(tokens, at)
   const isAttribute = String.startsWith("@")
@@ -67,6 +93,7 @@ const syntaxErrors = (tokens: Tokens, at: number, wanted: ReadonlyArray<string>)
   if (isAttribute(before) && found === "...") return ["attribute-on-spread"]
   if (isAttribute(before) && found === "(") return ["attribute-space"]
   if (Array.countBy(tokens, (t) => isAttribute(t.text)) > 1) return ["schema-syntax", "attribute-twice"]
+  if (/closed < (?:\| )?>/.test(joined(tokens))) return ["schema-syntax", "closed-empty-variant"]
   return found === "_" && Array.contains(wanted, "type_name") ? ["underscore-type"] : ["schema-syntax"]
 }
 
@@ -96,8 +123,20 @@ export const moreFiles: ReadonlyArray<TextCase> = Array.map([
   "import @a/b@12 (T)",
   "import @a (T)",
   "type Pair a1 b_2 = { first?: a1, \"second\" ?: b_2, @deprecated(\"why\", ) @since(1, 2) @x third: Array (a1), }",
+  'chars c = "a" fn f(x) = x pattern p = "a" type T = < T Int > by "x" where T(n): n > 0 ok T(1) bad T(0)',
   "type T_1 = closed < | A | @deprecated B { a: Int, } | C Int (Maybe T_1) >",
 ], (text) => ({ text, expected: Expected.Open(), derivation: Option.none() }))
+
+/** Names and versions of packages. The grammar reads them as a `module` and says in a comment what else they must be, so what they are made of is read by itself. */
+export const packages = (grammar: Grammar): ReadonlyArray<TextCase> => {
+  const reading = read(grammar, "package_module")
+  return Array.map(["@a/b", "@a/b@0", "@a/b@1", "@a-1/b_2.c@120"], (module) => ({
+    text: `import ${module} (T)`,
+    expected: Expected.Wrong({ codes: ["import-unavailable"] }),
+    derivation: Option.none(),
+    aims: Result.match(reading(module), { onFailure: () => [], onSuccess: rowsOf }),
+  }))
+}
 
 /** What needs more than one definition, or something before them. */
 export const wrongFiles: ReadonlyArray<TextCase> = Array.map([

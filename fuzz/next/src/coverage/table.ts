@@ -7,9 +7,10 @@ import { CLAUSE_ROWS } from "../grammar/clauses.ts"
 import { LIMIT_ROWS } from "../grammar/limits.ts"
 import { PAIR_ROWS } from "../grammar/pair-rows.ts"
 import { type Grammar, reached, rowsIn } from "../grammar/w3c.ts"
+import { IN_COMMENTS } from "../grammar/words.ts"
 
 /** The parts of the table. A mode fills one or more of them, and a run checks those of its modes. */
-export type Table = Record.ReadonlyRecord<"haus" | "schema" | "rules" | "values" | "json", ReadonlyArray<string>>
+export type Table = Record.ReadonlyRecord<"haus" | "schema" | "rules" | "values" | "json" | "built", ReadonlyArray<string>>
 
 export const codeRow = (code: string): string => `code: ${code}`
 
@@ -17,25 +18,36 @@ export const codeRow = (code: string): string => `code: ${code}`
 const codesOf = (catalogue: string): ReadonlyArray<{ readonly code: string; readonly category: string }> =>
   Array.map(Array.fromIterable(String.matchAll(/^ {2}code: "([^"]+)",\n {2}category: (\w+),$/gm)(catalogue)), ([, code = "", category = ""]) => ({ code, category }))
 
+/** Codes of other categories that only the check of a value with a schema gives: that it is one value, and the hints about it. */
+const OF_VALUES = ["not-one-value", "deprecated", "unlisted-field", "unlisted-tag"]
+/**
+ * Codes of decoding that no text can have, so no mode that reads texts answers for them: they come from a value built in
+ * code or an application's codec (spec §11, §13.4), which the old build mode tests (../../../src/build.ts). `step-budget`
+ * is always a mistake of the binding (§15), so a runner that gives it has failed (../values/lines.ts).
+ */
+const OF_BUILT = ["codec-rejected", "cannot-encode", "cyclic-value", "value-changed", "step-budget"]
+
 /** Where the definitions of the rule language are entered from the rest of the schema language. */
 const RULE_LANGUAGE = ["rule", "fndef", "patdef", "charsdef"]
 
 export const tableOf = (grammar: Grammar, catalogue: string): Table => {
   const haus = reached(grammar, [])("file")
-  const schema = Array.difference(reached(grammar, RULE_LANGUAGE)("schema_file"), [...haus, ...RULE_LANGUAGE])
+  const schema = Array.difference([...reached(grammar, RULE_LANGUAGE)("schema_file"), ...Array.flatMap(IN_COMMENTS, reached(grammar, []))], [...haus, ...RULE_LANGUAGE])
   const rules = Array.difference(Record.keys(grammar), [...haus, ...schema])
   const grammarRows = (names: ReadonlyArray<string>): ReadonlyArray<string> =>
     Array.flatMap(names, (name) => pipe(Record.get(grammar, name), Array.fromOption, Array.flatMap((expr) => rowsIn(name, expr))))
 
   const codes = codesOf(catalogue)
   const isRule = String.startsWith("rule-")
+  const elsewhere = [...OF_VALUES, ...OF_BUILT]
   const codeRows = (...categories: ReadonlyArray<string>): ReadonlyArray<string> =>
-    Array.map(Array.filter(codes, (c) => Array.contains(categories, c.category) && !isRule(c.code)), (c) => codeRow(c.code))
+    Array.map(Array.filter(codes, (c) => Array.contains(categories, c.category) && !isRule(c.code) && !Array.contains(elsewhere, c.code)), (c) => codeRow(c.code))
   return {
     haus: [...grammarRows(haus), ...codeRows("Syntax", "Limits", "Streams"), ...LIMIT_ROWS.haus],
     schema: [...grammarRows(schema), ...codeRows("SchemaFiles", "Imports", "Hints"), ...LIMIT_ROWS.schema],
     rules: [...grammarRows(rules), ...Array.map(Array.filter(codes, (c) => isRule(c.code)), (c) => codeRow(c.code)), ...LIMIT_ROWS.rules, ...CLAUSE_ROWS, ...PAIR_ROWS],
-    values: codeRows("Decoding"),
+    values: [...codeRows("Decoding"), ...Array.map(OF_VALUES, codeRow)],
     json: codeRows("Json"),
+    built: Array.map(OF_BUILT, codeRow),
   }
 }

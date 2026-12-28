@@ -203,6 +203,22 @@
               "globalJson": "off"
               }
             }
+          },
+          {
+            "include": [
+              "../src/memory.ts",
+              "../src/rule-ref.ts"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "nodeBuiltinImport": "off",
+                "asyncFunction": "off",
+                "newPromise": "off",
+                "extendsNativeError": "off",
+                "processEnv": "off",
+                "globalConsole": "off"
+              }
+            }
           }
         ]
       }
