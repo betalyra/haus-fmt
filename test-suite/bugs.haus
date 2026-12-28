@@ -2,6 +2,13 @@
 // with a new one. Checked by spec/scripts/bugs.ts.
 
 {
+  bug: "Loading a schema copied a type's name for each of its instances, to name it in a message that is hardly ever written",
+  in: [Blood],
+  kind: Cost,
+  everywhere: ["fuzz/src/scaling.ts#n instances of a type whose name has 16·n characters"],
+  own: ["blood/load_cost_tests.blood#a type's name isn't copied for each of its instances"],
+},
+{
   bug: "In a stream, a carriage return without a line feed after the quotes that open a block string counted for the text limit, though the item ends before it",
   in: [Blood, Zig],
   kind: Texts,
