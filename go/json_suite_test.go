@@ -87,7 +87,16 @@ func (c jsonCase) checkErr(t *testing.T, text string, err error) {
 		return
 	}
 	if want, ok := c.fields.Get("path"); ok {
-		if e := new(Error); !errors.As(err, &e) || e.Path != want.(String).String() {
+		e := new(Error)
+		place := ""
+		if errors.As(err, &e) {
+			place = e.Path
+			// An error in the text has a line and column, and no path: it is at $ (spec §8).
+			if place == "" && e.Line > 0 {
+				place = "$"
+			}
+		}
+		if place != want.(String).String() {
 			t.Errorf("%s: got %v, want the place %q", text, err, want.(String))
 		}
 	}

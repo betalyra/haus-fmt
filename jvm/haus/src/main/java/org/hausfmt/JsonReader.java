@@ -70,6 +70,15 @@ final class JsonReader {
     return new SyntaxError(pos, ErrorCode.JSON_SYNTAX, reason + ", found " + found, expected, found);
   }
 
+  /**
+   * A number that breaks off: no digit here, where its grammar needs one. The error is at the
+   * number's first character (spec §8).
+   */
+  private SyntaxError brokenNumber(int start, String reason) {
+    String found = Scan.describeChar(s, pos, end);
+    return new SyntaxError(start, ErrorCode.JSON_SYNTAX, reason + ", found " + found, "a digit", found);
+  }
+
   private void ws() {
     while (pos < end && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r')) {
       pos++;
@@ -237,12 +246,12 @@ final class JsonReader {
     if (pos < end && s[pos] == '0') {
       pos++;
     } else if (!digits()) {
-      throw syntax("a digit", "invalid number");
+      throw brokenNumber(start, "invalid number");
     }
     if (pos < end && s[pos] == '.') {
       pos++;
       if (!digits()) {
-        throw syntax("a digit", "invalid number: expected a digit after '.'");
+        throw brokenNumber(start, "invalid number: expected a digit after '.'");
       }
     }
     if (pos < end && (s[pos] == 'e' || s[pos] == 'E')) {
@@ -251,7 +260,7 @@ final class JsonReader {
         pos++;
       }
       if (!digits()) {
-        throw syntax("a digit", "invalid number: expected a digit in the exponent");
+        throw brokenNumber(start, "invalid number: expected a digit in the exponent");
       }
     }
     return new Value.Number(Numbers.scan(s, start, pos, lim).literal());
@@ -345,7 +354,7 @@ final class JsonReader {
     }
     int unit = hex4(i + 2);
     if (unit < 0) {
-      throw new SyntaxError(i + 2, ErrorCode.INVALID_UNICODE_ESCAPE, "expected four hex digits after \\u");
+      throw new SyntaxError(i, ErrorCode.INVALID_UNICODE_ESCAPE, "expected four hex digits after \\u");
     }
     if (Character.isLowSurrogate((char) unit)) {
       throw unpaired(i);
@@ -359,7 +368,7 @@ final class JsonReader {
       // A \\u after a high surrogate is an escape like any other: four hex digits first.
       low = hex4(i + 8);
       if (low < 0) {
-        throw new SyntaxError(i + 8, ErrorCode.INVALID_UNICODE_ESCAPE, "expected four hex digits after \\u");
+        throw new SyntaxError(i + 6, ErrorCode.INVALID_UNICODE_ESCAPE, "expected four hex digits after \\u");
       }
     }
     if (low < 0 || !Character.isLowSurrogate((char) low)) {

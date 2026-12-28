@@ -76,7 +76,8 @@ const rejects = (f: () => unknown, c: Case) => {
     expect(e instanceof HausDecodeError || e instanceof HausRuleRejectedError || e instanceof HausSyntaxError, String(e)).toBe(true)
     expect(errorCode(e), String(e)).toBe(c.code)
     checkHides(e, c.hides)
-    if (c.path !== undefined) expect(e instanceof HausDecodeError || e instanceof HausRuleRejectedError ? formatPath(e.path) : undefined, String(e)).toBe(c.path)
+    // An error in the text has a line and column, and no path: it is at `$` (spec §8).
+    if (c.path !== undefined) expect(e instanceof HausSyntaxError ? "$" : formatPath((e as HausDecodeError | HausRuleRejectedError).path), String(e)).toBe(c.path)
     return
   }
   throw new Error("expected an error")

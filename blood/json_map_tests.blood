@@ -475,13 +475,15 @@ test "an error of JSON text has its line and column (spec §16)" {
 test "in JSON Lines the line is that of the stream" {
     let a = "{\"_haus\": 1, \"_value\": \"a\"}"
     for (text, want) in [
-        ("\n", "json-syntax $[0] 1:1"),
-        ("\u{FEFF}\n", "json-syntax $[0] 1:2"),
-        ("\u{FEFF}[+]", "json-syntax $[0] 1:3"),
-        ("${a}\n\n", "json-syntax $[1] 2:1"),
-        ("${a}\r\n[\"é\", +]\r\n", "json-syntax $[1] 2:7"),
-        ("${a}\n\u{FEFF}${a}\n", "json-syntax $[1] 2:1"),
-        ("${a}\n${a}\n${a}  \n", "text-too-long $[2] 3:1"),
+        ("\n", "json-syntax $ 1:1"),
+        ("\u{FEFF}\n", "json-syntax $ 1:2"),
+        ("\u{FEFF}[+]", "json-syntax $ 1:3"),
+        ("${a}\n\n", "json-syntax $ 2:1"),
+        ("${a}\r\n[\"é\", +]\r\n", "json-syntax $ 2:7"),
+        ("${a}\n\u{FEFF}1\n", "json-syntax $ 2:1"),
+        // The mark is a character of a later line, which is over the limit with it.
+        ("${a}\n\u{FEFF}${a}\n", "text-too-long $ 2:1"),
+        ("${a}\n${a}\n${a}  \n", "text-too-long $ 3:1"),
         ("${a}\n1\n", "haus-json-form $[1]"),
     ] {
         assert jm_placed(try from_haus_json_lines(text, Limits { max_text_length: a.len() })) == want

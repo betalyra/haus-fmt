@@ -96,7 +96,9 @@ def expect_error(e: HausError, case: Case) -> None:
     """The error has the case's code and, if the case gives one, its place in the JSON."""
     assert e.code == case.code, e.reason
     if case.path is not None:
-        assert e.to_json().get("path") == case.path, str(e)
+        error = e.to_json()
+        # An error in the text has a line and column, and no path: it is at `$` (spec §8).
+        assert error.get("path", "$" if "line" in error else None) == case.path, str(e)
     for shown in (str(e), repr(e), e.reason, *map(str, e.to_json().values())):
         assert not any(s in shown for s in case.hides), shown
 

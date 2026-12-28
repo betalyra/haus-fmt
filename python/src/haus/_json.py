@@ -62,7 +62,9 @@ Json: TypeAlias = "bool | str | JsonNumber | list[Json] | dict[str, Json] | None
 # ── reading JSON text ────────────────────────────────────────
 
 _WHITESPACE = re.compile(r"[ \t\n\r]*+")
-_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?(?:[eE][+-]?[0-9]++)?")
+_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*+)(\.[0-9]++)?([eE][+-]?[0-9]++)?")
+_BREAKS_OFF = {".": re.compile(r"\."), "e": re.compile(r"[eE][+-]?"), "E": re.compile(r"[eE][+-]?")}
+"""The start of a number's fraction or exponent, by its first character."""
 _NUMBER_EXPONENT = re.compile(r"[eE]([+-]?)0*([0-9]+)$")
 _PLAIN_RUN = re.compile(r'[^"\\\x00-\x1f\ud800-\udfff]*+')
 _STRICT_RUN = re.compile(r'[^"\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]*+')
@@ -138,10 +140,11 @@ class _Reader:
         at = self.pos if pos is None else pos
         raise HausJsonError.at(self.text, at, code, reason, expected=expected, found=found)
 
-    def syntax(self, expected: str, reason: str, pos: int | None = None) -> Never:
-        """Text that isn't JSON: `expected` should be at `pos` (here by default)."""
-        at = self.pos if pos is None else pos
-        c = self.text[at : at + 1]
+    def syntax(self, expected: str, reason: str, pos: int | None = None, *, at: int | None = None) -> Never:
+        """Text that isn't JSON: `expected` should be at `pos` (here by default). The error is there too, or `at`."""
+        pos = self.pos if pos is None else pos
+        at = pos if at is None else at
+        c = self.text[pos : pos + 1]
         found = "end of input" if c == "" else f"U+{ord(c):04X}" if c < " " else f"'{quote_for_message(c)}'"
         self.fail("json-syntax", reason, at, expected=expected, found=found)
 
@@ -237,6 +240,13 @@ class _Reader:
             self.syntax("a JSON value", "invalid number")
         if (issue := json_number_issue(m[0], self.limits)) is not None:
             self.fail(*issue)
+        after = self.text[m.end() : m.end() + 1]
+        # A fraction or an exponent begins but has no digit: the number breaks off (spec §8, at its first character).
+        # After an exponent there is neither, and after a fraction no other: what follows is another token.
+        if after in _BREAKS_OFF and m[2] is None and (after != "." or m[1] is None):
+            part = _BREAKS_OFF[after].match(self.text, m.end())
+            assert part is not None
+            self.syntax("a digit", "invalid number: expected a digit", part.end(), at=self.pos)
         normalized = json_number(m[0])
         assert normalized is not None
         self.pos = m.end()
@@ -282,11 +292,11 @@ class _Reader:
                 self.fail("invalid-escape", "invalid escape")
             self.pos += 2
             return _ESCAPES[c]
-        unit = self.hex4(at + 2)
+        unit = self.hex4(at)
         if 0xDC00 <= unit <= 0xDFFF:
             self.fail("unpaired-surrogate", "an unpaired surrogate in a \\u escape")
         if 0xD800 <= unit <= 0xDBFF:
-            low = self.hex4(at + 8) if text.startswith("\\u", at + 6) else -1
+            low = self.hex4(at + 6) if text.startswith("\\u", at + 6) else -1
             if not 0xDC00 <= low <= 0xDFFF:
                 self.fail("unpaired-surrogate", "an unpaired surrogate in a \\u escape")
             self.pos = at + 12
@@ -294,9 +304,11 @@ class _Reader:
         self.pos = at + 6
         return chr(unit)
 
-    def hex4(self, pos: int) -> int:
+    def hex4(self, at: int) -> int:
+        """The four hex digits of the `\\u` escape at `at`."""
+        pos = at + 2
         if not _HEX4.match(self.text, pos):
-            self.fail("invalid-unicode-escape", "expected four hex digits after \\u", pos)
+            self.fail("invalid-unicode-escape", "expected four hex digits after \\u", at)
         return int(self.text[pos : pos + 4], 16)
 
 

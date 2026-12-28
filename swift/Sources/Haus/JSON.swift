@@ -198,6 +198,14 @@ struct JSONReader {
         return fail(pos, .jsonSyntax, "\(reason), found \(found)", expected: expected, found: found)
     }
 
+    /// A number that breaks off: no digit at `i`, where its grammar needs
+    /// one. The error is at the number's first character (spec §8).
+    @inline(never)
+    func brokenNumber(from start: Int, at i: Int, _ reason: String) -> HausError {
+        let found = describeCharacter(at: i, in: b)
+        return fail(start, .jsonSyntax, "\(reason), found \(found)", expected: "a digit", found: found)
+    }
+
     // ── values ──────────────────────────────────────────────────
 
     /// The value at `pos`.
@@ -329,16 +337,14 @@ struct JSONReader {
         } else {
             let end = digitsEnd(from: i)
             guard end > i else {
-                pos = i
-                throw syntax(expected: "a digit", "invalid number")
+                throw brokenNumber(from: start, at: i, "invalid number")
             }
             i = end
         }
         if byte(i) == ASCII.dot {
             let end = digitsEnd(from: i + 1)
             guard end > i + 1 else {
-                pos = i + 1
-                throw syntax(expected: "a digit", "invalid number: expected a digit after '.'")
+                throw brokenNumber(from: start, at: i + 1, "invalid number: expected a digit after '.'")
             }
             i = end
         }
@@ -347,8 +353,7 @@ struct JSONReader {
             if let sign = byte(i), sign == ASCII.plus || sign == ASCII.minus { i += 1 }
             let end = digitsEnd(from: i)
             guard end > i else {
-                pos = i
-                throw syntax(expected: "a digit", "invalid number: expected a digit in the exponent")
+                throw brokenNumber(from: start, at: i, "invalid number: expected a digit in the exponent")
             }
             i = end
         }
@@ -424,7 +429,7 @@ struct JSONReader {
         guard c == ASCII.u else {
             throw fail(i, .invalidEscape, "invalid escape \\\(describeCharacter(at: i + 1, in: b))")
         }
-        let unit = try hex4(at: i + 2)
+        let unit = try hex4(of: i)
         if let c = Unicode.Scalar(unit) {
             appendUTF8(c, to: &out)
             return i + 6
@@ -432,7 +437,7 @@ struct JSONReader {
         // A surrogate: a high one, and a low one after it. A \u there is an
         // escape like any other: four hex digits first.
         if unit < 0xDC00, byte(i + 6) == ASCII.backslash, byte(i + 7) == ASCII.u {
-            let low = try hex4(at: i + 8)
+            let low = try hex4(of: i + 6)
             if (0xDC00...0xDFFF).contains(low),
                 let c = Unicode.Scalar(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
             {
@@ -443,10 +448,10 @@ struct JSONReader {
         throw fail(i, .unpairedSurrogate, #"an unpaired surrogate in a \u escape"#)
     }
 
-    /// The four hex digits at `i`, of a `\u` escape.
-    func hex4(at i: Int) throws(HausError) -> UInt32 {
+    /// The four hex digits of the `\u` escape whose backslash is at `i`.
+    func hex4(of i: Int) throws(HausError) -> UInt32 {
         var unit: UInt32 = 0
-        for k in i..<(i + 4) {
+        for k in (i + 2)..<(i + 6) {
             guard let d = byte(k).flatMap(hexValue) else {
                 throw fail(i, .invalidUnicodeEscape, #"expected four hex digits after \u"#)
             }
