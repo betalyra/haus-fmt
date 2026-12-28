@@ -76,7 +76,7 @@ function readings(p: Node, s: readonly number[], budget: { n: number }): (readon
 }
 
 const leaves = (p: Node): Range[] =>
-  p.k === "leaf" ? [...p.ranges] : p.k === "seq" || p.k === "alt" ? p.items.flatMap(leaves) : leaves(p.p)
+  p.k === "leaf" ? [...p.ranges] : "items" in p ? p.items.flatMap(leaves) : leaves(p.p)
 
 /** One character per atom of the pattern's character sets: enough to find every ambiguity up to a length. */
 function alphabet(p: Node): number[] {

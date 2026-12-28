@@ -61,8 +61,9 @@ export interface RefFile { readonly patterns: readonly RP[]; readonly types: rea
 /**
  * A test case: `type` is a type of the file (the value `TYPE(s)`), or `@` and a type (the tag `s`, through its tag clause).
  * `hostile`: the category of a worst-case file (rule-hostile.ts), which gets more time.
+ * `expect`: the lines it must give, without the file's number, where they are known (rule-list.ts).
  */
-export interface GenFile { readonly text: string; readonly cases: readonly { readonly type: string; readonly s: string }[]; readonly ref?: RefFile; readonly hostile?: string }
+export interface GenFile { readonly text: string; readonly cases: readonly { readonly type: string; readonly s: string }[]; readonly ref?: RefFile; readonly hostile?: string; readonly expect?: readonly string[] }
 
 const BUILTIN: Readonly<Record<string, readonly (readonly [number, number])[]>> = {
   digit: [[48, 57]], upper: [[65, 90]], lower: [[97, 122]], alpha: [[65, 90], [97, 122]], alnum: [[48, 57], [65, 90], [97, 122]],
@@ -89,6 +90,16 @@ export function print(g: G, at: "top" | "seq" | "post" = "top"): string {
   }
 }
 /** The operand of `?` or `*`: a postfix on a postfix (`p??`, `p*?`) isn't syntax, so it is grouped. */
+/**
+ * Numbers at the edges of what an implementation may hold in its fast path: 32 bits, a float's 53, OCaml's 63, 64, and
+ * the 18 digits of an integer capture.
+ */
+const EDGES: readonly bigint[] = [2n ** 31n, 2n ** 32n, 2n ** 53n, 2n ** 62n, 10n ** 18n, 2n ** 63n - 1n].flatMap((x) => [x - 1n, x, x + 1n]).filter((x) => x < 2n ** 63n)
+/** One of them, below 0 in one of three. */
+const edgeNumber = (r: Rng): string => `${r.chance(0.33) ? "-" : ""}${r.pick(EDGES)}`
+/** Two texts longer than a small value's work allows to read, which differ in their last character. */
+const LONG: readonly string[] = ["x", "y"].map((end) => "x".repeat(3000) + end)
+
 const operand = (g: G) => (g.k === "opt" || g.k === "rep" ? `(${print(g)})` : print(g, "post"))
 
 // ── generating ───────────────────────────────────────────────
@@ -139,6 +150,10 @@ function integerCapture(st: State, name: string): G & { readonly k: "cap" } {
   const { r } = st
   if (r.chance(0.1)) return { k: "cap", name, p: { k: "rep", p: { k: "ref", name: "digit" }, min: 18, max: 18 }, range: ["0", "999999999999999999"] }
   if (r.chance(0.05)) return { k: "cap", name, p: { k: "rep", p: { k: "ref", name: "digit" }, min: 1, max: 18 }, range: ["1", "999999999999999999"] }
+  if (r.chance(0.12)) {
+    const [a, b] = [BigInt(edgeNumber(r)), r.chance(0.5) ? BigInt(edgeNumber(r)) : BigInt(r.int(1000))]
+    return { k: "cap", name, p: { k: "rep", p: { k: "ref", name: "digit" }, min: 1, max: 18 }, range: a < b ? [String(a), String(b)] : [String(b), String(a)] }
+  }
   const digits = 1 + r.int(3)
   const p: G = r.chance(0.5) ? { k: "rep", p: { k: "ref", name: "digit" }, min: 1, max: digits } : { k: "seq", items: [{ k: "range", lo: "1", hi: "9" }, { k: "rep", p: { k: "ref", name: "digit" }, min: 0, max: digits - 1 }] }
   const top = 10 ** digits - 1
@@ -203,9 +218,9 @@ const NO_VARS: Vars = { ints: [], intsAbsent: [], texts: [], textsAbsent: [], ar
 function intExpr(st: State, v: Vars, depth: number): string {
   const { r } = st
   const atoms = [
-    () => String(r.int(20)),
+    () => (r.chance(0.08) ? edgeNumber(r) : String(r.int(20))),
     ...v.ints.map((x) => () => x),
-    ...v.intsAbsent.map((x) => () => `(${x} ?? ${r.pick(["0", "-1", "7"])})`),
+    ...v.intsAbsent.map((x) => () => `(${x} ?? ${r.chance(0.3) ? edgeNumber(r) : r.pick(["0", "-1", "7"])})`),
     ...v.params.map((x) => () => x),
     ...(v.arg ? [() => `len(${v.arg})`] : []),
     ...v.texts.map((x) => () => `len(${x})`),
@@ -244,6 +259,7 @@ function boolExpr(st: State, v: Vars, depth: number): string {
     ...v.texts.map((x) => () => `${x} in {${quote(r.pick(LITS))}, ${quote(r.pick(LITS))}}`),
     ...[...v.textsAbsent, ...v.intsAbsent].map((x) => () => `has(${x})`),
     ...v.textsAbsent.map((x) => () => `(${x} ?? ${quote(r.pick(LITS))}) == ${quote(r.pick(LITS))}`),
+    ...v.textsAbsent.filter(() => r.chance(0.1)).map((x) => () => `(${x} ?? ${quote(r.pick(LONG))}) ${r.pick(["== ", "!= "])}${quote(r.pick(LONG))}`),
     // `has` and `??` on a capture that is always present: allowed.
     ...v.texts.map((x) => () => (r.chance(0.5) ? `has(${x})` : `(${x} ?? ${quote(r.pick(LITS))}) != ${quote(r.pick(LITS))}`)),
     ...v.ints.map((x) => () => `(${x} ?? 0) >= 0`),
@@ -275,11 +291,11 @@ function refCond(st: State, caps: readonly Cap[], absent: ReadonlySet<string>): 
   const x = r.pick(caps)
   const opt = absent.has(x.name)
   if (x.int) {
-    const n = String(r.int(1000))
+    const n = r.chance(0.15) ? edgeNumber(r) : String(r.int(1000))
     const op = r.pick(["==", "!=", "<", "<=", ">", ">="])
     if (opt) {
       if (r.chance(0.5)) return { c: { k: "has", x: x.name }, text: `has(${x.name})` }
-      const d = r.pick(["0", "-1"])
+      const d = r.chance(0.3) ? edgeNumber(r) : r.pick(["0", "-1"])
       return { c: { k: "int", x: x.name, op, n, dflt: d }, text: `(${x.name} ?? ${d}) ${op} ${n}` }
     }
     return { c: { k: "int", x: x.name, op, n }, text: `${x.name} ${op} ${n}` }
@@ -445,7 +461,7 @@ function genType(st: State, k: number, cases: { type: string; s: string }[], ref
     conds.push(suffix(st, `s is ${print(g)}`, isMsg))
     present = always(g)
     const absent = new Set(caps.map((c) => c.name).filter((n) => !present.has(n)))
-    const rconds: { c: RCond; msg: string }[] = []
+    const rconds: { c: RCond; msg?: string }[] = []
     let bound: number | undefined
     if (g.k === "cap" && g.range === undefined && r.chance(0.5)) {
       bound = r.int(6)

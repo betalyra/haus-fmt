@@ -1,0 +1,20 @@
+/// Every way a value holds another one, for the depth limit (fuzz/src/json-depth.ts).
+import std/time (Date)
+import std/uuid (Uuid)
+
+type Node = {
+  record?: Node,
+  maybe?: Maybe Node,
+  array?: Array Node,
+  map?: Map Node,
+  variant?: Shape,
+  any?: Any,
+  int?: Int,
+  decimal?: Decimal,
+  bytes?: Bytes,
+  date?: Date,
+  uuid?: Uuid,
+  tag?: closed < A | B >,
+}
+
+type Shape = < Fields { node: Node } | Named Node | Two Int Node | Unit >

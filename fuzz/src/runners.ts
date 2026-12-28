@@ -5,7 +5,7 @@
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { canonical, HausSyntaxError, parseAll, StreamReader } from "../../typescript/packages/haus/dist/index.js"
+import { canonical, errorCode, HausSyntaxError, parseAll, parseStream } from "../../typescript/packages/haus/dist/index.js"
 import { runProgram, timeoutFor } from "./spawn.ts"
 
 /** An error has the error code of spec §17 when its runner reports codes (`code` undefined otherwise). */
@@ -76,7 +76,11 @@ function external(name: string, program: string, args: readonly string[] = [], f
       const p = runProgram(name, program, [...args, dir, String(cases.length)], timeoutFor(cases.length, BATCH_TIMEOUT))
       // A crash or a hang is a finding: run the cases one by one to see which one it is.
       if (p.hung) console.error(`${name}: running the ${cases.length} cases one by one`)
-      if (p.status !== 0) return cases.map((c) => this.runOne(dir, c))
+      if (p.status !== 0) {
+        const alone = cases.map((c) => this.runOne(dir, c))
+        // Each passes alone: the failure needs the batch, and is reported at its first case.
+        return alone.some((r) => !r.ok && r.line < 0) ? alone : [{ ok: false, line: -1, column: -1, reason: `CRASH only in a batch of ${cases.length} cases: ${(p.stderr || String(p.signal)).trim().slice(0, 200)}` }, ...alone.slice(1)]
+      }
       const lines = p.stdout.split("\n").filter((l) => l !== "")
       if (lines.length !== cases.length) throw new Error(`${name}: ${lines.length} results for ${cases.length} cases`)
       return lines.map((l) => {
@@ -114,20 +118,30 @@ function suiteJson(v: any): unknown {
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
-/** Runs `parse` and turns its outcome into a result. A TypeError is the UTF-8 decoder's. */
+class InvalidUtf8 extends Error {}
+/** The text of `bytes`; what the decoder throws isn't mistaken for a mistake of the parser. */
+const decoded = (bytes: Uint8Array): string => {
+  try {
+    return utf8.decode(bytes)
+  } catch {
+    throw new InvalidUtf8()
+  }
+}
+
+/** Runs `parse` and turns its outcome into a result; an error that isn't haus's own is a crash. */
 function result(parse: () => unknown[], encode: (v: any) => unknown = suiteJson): Result {
   try {
     return { ok: true, json: normalize(JSON.stringify(parse().map(encode))) }
   } catch (e) {
     if (e instanceof HausSyntaxError) return { ok: false, line: e.line, column: e.column, reason: e.reason, code: e.code }
-    if (e instanceof TypeError) return { ok: false, line: 0, column: 0, reason: "invalid UTF-8", code: "invalid-utf8" }
-    throw e
+    if (e instanceof InvalidUtf8 || errorCode(e) === "invalid-utf8") return { ok: false, line: 0, column: 0, reason: "invalid UTF-8", code: "invalid-utf8" }
+    return { ok: false, line: -1, column: -1, reason: `CRASH: ${e}` }
   }
 }
 
 const typescript: Runner = {
   name: "typescript",
-  run: (_dir, cases) => cases.map((bytes) => result(() => parseAll(utf8.decode(bytes)))),
+  run: (_dir, cases) => cases.map((bytes) => result(() => parseAll(decoded(bytes)))),
 }
 
 /**
@@ -145,17 +159,19 @@ export function chunks(bytes: Uint8Array, i: number): Uint8Array[] {
   return out
 }
 
-/** Like `parseStream`: byte chunks through a streaming UTF-8 decoder into the reader. */
-const typescriptStream: Runner = {
-  name: "ts-stream",
-  run: (_dir, cases) =>
-    cases.map((bytes, i) =>
-      result(() => {
-        const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-        const reader = new StreamReader()
-        const values = chunks(bytes, i).flatMap((c) => reader.push(decoder.decode(c, { stream: true })))
-        return [...values, ...reader.push(decoder.decode()), ...reader.end()]
-      })),
+/** `parseStream` on the chunks of case `i` (ts-runner.ts `--stream`: it is asynchronous, so it runs as a program of its own). */
+export async function typescriptStreamed(bytes: Uint8Array, i: number): Promise<Result> {
+  const values: unknown[] = []
+  let failure: { readonly error: unknown } | undefined
+  try {
+    for await (const v of parseStream(ReadableStream.from(chunks(bytes, i)))) values.push(v)
+  } catch (error) {
+    failure = { error }
+  }
+  return result(() => {
+    if (failure !== undefined) throw failure.error
+    return values
+  })
 }
 
 export const runners: readonly Runner[] = [
@@ -170,7 +186,7 @@ export const runners: readonly Runner[] = [
   // The stream readers, on the same inputs in chunks: they must give what parsing the whole input gives.
   external("rust-stream", join(root, "rust/target/release/examples/fuzz_runner"), ["--stream"], { codes: true }),
   external("roc-stream", join(root, "fuzz/.build/roc-runner"), ["--stream"], { codes: true }),
-  typescriptStream,
+  external("ts-stream", process.execPath, [join(root, "fuzz/src/ts-runner.ts"), "--stream"], { codes: true }),
   external("python-stream", join(root, "python/.venv/bin/python"), [join(root, "python/fuzz/runner.py"), "--stream"], { codes: true }),
   external("go-stream", GO, ["--stream"], { codes: true }),
   external("swift-stream", SWIFT, ["--stream"], { codes: true }),
@@ -191,7 +207,7 @@ export const canonicalRunners: readonly Runner[] = [
   external("lean", join(root, "spec/lean/.lake/build/bin/haus-ref"), ["--canonical-batch"], { codes: true }),
   external("rust", join(root, "rust/target/release/examples/fuzz_runner"), ["--canonical"], { codes: true }),
   external("roc", join(root, "fuzz/.build/roc-runner"), ["--canonical"], { codes: true }),
-  { name: "typescript", run: (_dir, cases) => cases.map((bytes) => result(() => parseAll(utf8.decode(bytes)), canonical)) },
+  { name: "typescript", run: (_dir, cases) => cases.map((bytes) => result(() => parseAll(decoded(bytes)), canonical)) },
   external("python", join(root, "python/.venv/bin/python"), [join(root, "python/fuzz/runner.py"), "--canonical"], { codes: true }),
   external("go", GO, ["--canonical"], { codes: true }),
   external("swift", SWIFT, ["--canonical"], { codes: true }),
@@ -209,6 +225,9 @@ export const useCanonical = () => {
 export const activeRunners = () => active
 /** Only the named runners (`--runners lean,go`; a parser's name selects its stream reader too). */
 export const selectRunners = (names: readonly string[]) => {
+  const of = (n: string) => active.filter((r) => r.name === n || r.name === `${n}-stream` || (n === "typescript" && r.name === "ts-stream"))
+  const unknown = names.filter((n) => of(n).length === 0)
+  if (unknown.length > 0) throw new Error(`unknown runner ${unknown.join(", ")} (${active.map((r) => r.name).join(", ")})`)
   active = active.filter((r) => names.some((n) => r.name === n || r.name === `${n}-stream` || (n === "typescript" && r.name === "ts-stream")))
 }
 

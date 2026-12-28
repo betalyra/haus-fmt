@@ -30,8 +30,10 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
+import { mayShrink, noteFinding } from "./shrink-time.ts"
 import { pathToFileURL } from "node:url"
 import * as h from "../../typescript/packages/haus/dist/index.js"
+import { claimFolder } from "./folder.ts"
 import { file as hausFile, Rng } from "./generate.ts"
 import { external, fromUtf16Hex, inProcess, type LineRunner, utf16Hex } from "./lines.ts"
 import { schemaFile } from "./schema-check-gen.ts"
@@ -235,7 +237,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const count = Number(args.count)
   const seed = Number(args.seed)
   const out = args.out!
-  mkdirSync(out, { recursive: true })
+  claimFolder(out)
   const runners: LineRunner[] = []
   for (const n of args.runners!.split(",")) runners.push(await runner(n))
   const names = runners.map((r) => r.name)
@@ -261,7 +263,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const shrink = (c: StringCase, want: string): StringCase => {
     let best = c
     let size = Math.max(1, best.text.length >> 1)
-    for (let round = 0; round < 200 && best.text.length > 1; round++) {
+    for (let round = 0; round < 200 && best.text.length > 1 && mayShrink(); round++) {
       const cands: StringCase[] = []
       for (let at = 0; at < best.text.length; at += size) cands.push({ kind: best.kind, text: best.text.slice(0, at) + best.text.slice(at + size) })
       const rs = runAll(cands)
@@ -292,6 +294,7 @@ export async function run(argv: readonly string[]): Promise<number> {
       if (f) return void f.count++
       if (found.size >= MAX_SHRUNK) return void found.set(p, { c, count: 1 })
       console.error(`disagreement: ${p}; shrinking`)
+      noteFinding(p)
       found.set(p, { c: shrink(c, p), count: 1 })
     })
   }

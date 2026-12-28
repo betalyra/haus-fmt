@@ -12,13 +12,15 @@
  *
  *   node fuzz/src/main.ts --format [--count N] [--seed S] [--out DIR]
  */
+import { claimFolder } from "./folder.ts"
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { canonical, format, parseAll, parseDocument, stringify, type Value } from "../../typescript/packages/haus/dist/index.js"
+import { canonical, format, HausSyntaxError, parseAll, parseDocument, stringify, type Value } from "../../typescript/packages/haus/dist/index.js"
 import { formatInput } from "./format-gen.ts"
 import { Rng } from "./generate.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
+import { mayShrink, noteFinding } from "./shrink-time.ts"
 
 export const STYLES = ["pretty", "compact", "minimised"] as const
 export type Style = (typeof STYLES)[number]
@@ -38,7 +40,7 @@ export interface Options {
 const streamFlag = (o: Options): readonly string[] => (o.stream === true ? ["--stream"] : [])
 
 /** A formatter's output, or the input rejected (a crash is a finding). */
-export type Out = { readonly ok: true; readonly text: string; readonly crash?: undefined } | { readonly ok: false; readonly crash?: string }
+export type Out = { readonly ok: true; readonly text: string; readonly crash?: undefined } | { readonly ok: false; readonly crash: string } | { readonly ok: false; readonly error: string; readonly crash?: undefined }
 
 /** A property that doesn't hold for an input: which one, and what was seen. */
 export interface Failure {
@@ -57,6 +59,7 @@ const PYTHON = join(root, "python/.venv/bin/python")
 const PYTHON_RUNNER = join(root, "python/fuzz/runner.py")
 const ZIG = join(root, "zig/zig-out/bin/zig-runner")
 const BLOOD = join(root, "fuzz/.build/blood-runner")
+const OCAML = join(root, "ocaml/_build/default/fuzz/runner.exe")
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const enc = new TextEncoder()
@@ -317,9 +320,13 @@ export function tsFormat(bytes: Uint8Array, style: Style, options: Options): Out
   let doc: ReturnType<typeof parseDocument>
   try {
     text = utf8.decode(bytes)
-    doc = parseDocument(text)
   } catch {
-    return { ok: false }
+    return { ok: false, error: "invalid-utf8" }
+  }
+  try {
+    doc = parseDocument(text)
+  } catch (e) {
+    return e instanceof HausSyntaxError ? { ok: false, error: `${e.line} ${e.column} ${e.code}` } : { ok: false, crash: String(e) }
   }
   try {
     return { ok: true, text: format(doc.values, { style, indent: options.indent, width: options.width, stream: options.stream === true, source: text, comments: doc.comments }) }
@@ -337,9 +344,18 @@ function writeCases(dir: string, cases: readonly Uint8Array[]) {
 /** The cases last written to each directory: the runners of one batch share them. */
 const written = new Map<string, readonly Uint8Array[]>()
 
-/** A runner's line: `ok <JSON>` or `err …`. */
-const parseOut = <T>(line: string): { ok: true; json: T } | { ok: false; reason: string } =>
-  line.startsWith("ok ") ? { ok: true, json: JSON.parse(line.slice(3)) as T } : { ok: false, reason: line.slice(4) }
+/** A runner's line: `ok <JSON>` or `err LINE COLUMN CODE REASON`; anything else is a crash. */
+function parseOut<T>(line: string): { readonly ok: true; readonly json: T } | { readonly ok: false; readonly crash: string } | { readonly ok: false; readonly error: string } {
+  const error = /^err (\d+ \d+ [a-z][a-z0-9-]*)(?: |$)/.exec(line)
+  // The place of invalid UTF-8 is informative (spec §8).
+  if (error) return { ok: false, error: error[1]!.endsWith(" invalid-utf8") ? "invalid-utf8" : error[1]! }
+  if (!line.startsWith("ok ")) return { ok: false, crash: line.startsWith("crash ") ? line : `unexpected output: ${line.slice(0, 200)}` }
+  try {
+    return { ok: true, json: JSON.parse(line.slice(3)) as T }
+  } catch {
+    return { ok: false, crash: `not JSON: ${line.slice(0, 200)}` }
+  }
+}
 
 /**
  * `program [...args] DIR N` over the cases, one line each; if it crashes,
@@ -362,7 +378,9 @@ function external(program: string, args: readonly string[], dir: string, cases: 
     return lines
   }
   if (cases.length === 1) return [hung ? `crash hang: no answer within ${timeout / 1000} s` : `crash ${(p.stderr || String(p.signal)).trim().split("\n").slice(0, 3).join(" ")}`]
-  return cases.map((c) => external(program, args, `${dir}-single`, [c])[0]!)
+  const alone = cases.map((c) => external(program, args, `${dir}-single`, [c])[0]!)
+  // Each passes alone: the failure needs the batch, and is reported at its first case.
+  return alone.some((l) => l.startsWith("crash")) ? alone : [`crash only in a batch of ${cases.length} cases: ${hung ? "a hang" : (p.stderr || String(p.signal)).trim().slice(0, 200)}`, ...alone.slice(1)]
 }
 
 /**
@@ -412,6 +430,7 @@ let FORMATTERS: readonly Formatter[] = [
   { name: "jvm", program: JVM, stream: true },
   { name: "python", program: PYTHON, script: [PYTHON_RUNNER], stream: true },
   { name: "zig", program: ZIG, stream: true },
+  { name: "ocaml", program: OCAML, stream: true },
   { name: "blood", program: BLOOD, stream: true },
 ]
 
@@ -423,14 +442,14 @@ function externalFormat(f: Formatter, dir: string, cases: readonly Uint8Array[],
   if (cases.length === 0) return []
   const args = f.args?.(style, options) ?? ["--format", style, "--indent", String(options.indent), "--width", String(options.width)]
   return external(f.program, [...(f.script ?? []), ...args, ...streamFlag(options)], dir, cases).map((line) => {
-    if (line.startsWith("crash ")) return { ok: false, crash: line }
     const r = parseOut<string>(line)
-    return r.ok ? { ok: true, text: r.json } : { ok: false }
+    return r.ok ? { ok: true, text: r.json } : r
   })
 }
 
-const describeOut = (o: Out | undefined) => (o === undefined ? "-" : o.ok ? show(o.text) : o.crash ? `CRASH ${o.crash}` : "rejected")
-const same = (a: Out, b: Out) => (a.ok && b.ok ? a.text === b.text : a.ok === b.ok && !a.crash && !b.crash)
+const describeOut = (o: Out | undefined) => (o === undefined ? "-" : o.ok ? show(o.text) : o.crash !== undefined ? `CRASH ${o.crash}` : `err ${o.error}`)
+/** The same text, or the same error at the same place (spec §8). */
+const same = (a: Out, b: Out) => (a.ok ? b.ok && a.text === b.text : !b.ok && a.crash === undefined && b.crash === undefined && a.error === b.error)
 
 /**
  * Every property of §11 for each case, in each layout: TypeScript's
@@ -534,9 +553,8 @@ type Written =
 
 function externalWritten(program: string, args: readonly string[], dir: string, cases: readonly Uint8Array[]): Written[] {
   return external(program, args, dir, cases).map((line) => {
-    if (line.startsWith("crash ")) return { ok: false, reason: line }
     const r = parseOut<{ values: string[]; file?: string | null; stream?: string | null }>(line)
-    return r.ok ? { ok: true, ...r.json } : { ok: false, reason: r.reason }
+    return r.ok ? { ok: true, ...r.json } : { ok: false, reason: "crash" in r ? r.crash : r.error }
   })
 }
 
@@ -551,6 +569,8 @@ interface Writer {
   readonly name: string
   readonly program: string
   readonly args: (style: Style, options: Options) => readonly string[] | undefined
+  /** What it writes in a layout besides the single values: the whole file, the values as a stream. It must, or it isn't compared. */
+  readonly gives: (style: Style) => readonly ("file" | "stream")[]
   /**
    * Whether it takes `--stream` (spec §11: its `"file"` is then the values
    * written as a stream, a comma after a single one too). A batch written as
@@ -574,15 +594,16 @@ interface Writer {
  * TypeScript's `stringify` and `format` run in this process.
  */
 let WRITERS: readonly Writer[] = [
-  { name: "rust", program: RUST, args: (s) => (s === "pretty" ? undefined : ["--write", s]), stream: true },
+  { name: "rust", program: RUST, args: (s) => (s === "pretty" ? undefined : ["--write", s]), gives: (s) => (s === "compact" ? ["file", "stream"] : []), stream: true },
   // Its stream writers put a comma after every value already: `--stream` changes nothing, and `"stream"` stays the key.
-  { name: "roc", program: ROC, args: (s) => (s === "pretty" ? undefined : ["--write", s]), stream: true },
-  { name: "go", program: GO, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
-  { name: "swift", program: SWIFT, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
-  { name: "jvm", program: JVM, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
-  { name: "python", program: PYTHON, args: (s, o) => [PYTHON_RUNNER, "--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
-  { name: "zig", program: ZIG, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
-  { name: "blood", program: BLOOD, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], stream: true },
+  { name: "roc", program: ROC, args: (s) => (s === "pretty" ? undefined : ["--write", s]), gives: () => ["stream"], stream: true },
+  { name: "go", program: GO, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], gives: () => ["file"], stream: true },
+  { name: "swift", program: SWIFT, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], gives: () => ["file"], stream: true },
+  { name: "jvm", program: JVM, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], gives: () => ["file"], stream: true },
+  { name: "python", program: PYTHON, args: (s, o) => [PYTHON_RUNNER, "--write", s, "--indent", String(o.indent), "--width", String(o.width)], gives: () => ["file"], stream: true },
+  { name: "zig", program: ZIG, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], gives: () => ["file"], stream: true },
+  { name: "ocaml", program: OCAML, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], gives: () => ["file"], stream: true },
+  { name: "blood", program: BLOOD, args: (s, o) => ["--write", s, "--indent", String(o.indent), "--width", String(o.width)], gives: () => ["file"], stream: true },
 ]
 
 /** Lean's layout argument: pretty with the options. */
@@ -620,7 +641,7 @@ export function checkWriters(dir: string, cases: readonly Uint8Array[], options:
     const lean = externalWritten(LEAN, ["--write-batch", ...leanLayout(style, options), ...streamFlag(options)], input, cases)
     const writers = WRITERS.flatMap((w) => {
       const args = w.args(style, options)
-      return args && (!asStream || w.stream === true) ? [{ name: w.name, out: externalWritten(w.program, [...args, ...streamFlag(options)], input, cases) }] : []
+      return args && (!asStream || w.stream === true) ? [{ name: w.name, gives: w.gives(style), out: externalWritten(w.program, [...args, ...streamFlag(options)], input, cases) }] : []
     })
     const opts = { style, indent: options.indent, width: options.width }
     parsed.forEach((values, i) => {
@@ -636,11 +657,12 @@ export function checkWriters(dir: string, cases: readonly Uint8Array[], options:
       }
       // What the writers that always write a stream write (Rust's `to_string_all`, Roc's `Encode.stream`; compact and minimised).
       const stream = reference.values.map((v) => v + ",\n").join("")
-      for (const { name, out } of [{ name: "typescript", out: ts }, ...writers.map((w) => ({ name: w.name, out: w.out[i]! }))]) {
+      for (const { name, gives, out } of [{ name: "typescript", gives: ["file"], out: ts } as const, ...writers.map((w) => ({ name: w.name, gives: w.gives, out: w.out[i]! }))]) {
         if (describeValues(out) !== describeValues(reference)) {
           fail(`writer: ${name} ≠ lean`, `lean       ${describeValues(reference)}\n${name.padEnd(10)} ${describeValues(out)}`)
         }
         if (!out.ok) continue
+        for (const part of gives) if (out[part] == null) fail(`writer ${part}: ${name} gives none`, "")
         if (out.file != null && out.file !== reference.file) fail(`writer file: ${name} ≠ lean`, `lean       ${show(reference.file!)}\n${name.padEnd(10)} ${show(out.file)}`)
         if (out.stream != null && out.stream !== stream) fail(`writer stream: ${name} ≠ lean`, `lean       ${show(stream)}\n${name.padEnd(10)} ${show(out.stream)}`)
       }
@@ -670,7 +692,7 @@ type Checker = (dir: string, cases: readonly Uint8Array[]) => Failure[][]
 function shrink(bytes: Uint8Array, check: string, run: Checker): Uint8Array {
   let best = bytes
   let size = Math.max(1, best.length >> 1)
-  for (let round = 0; round < 300 && best.length > 1; round++) {
+  for (let round = 0; round < 300 && best.length > 1 && mayShrink(); round++) {
     const candidates: Uint8Array[] = []
     for (let at = 0; at < best.length; at += size) candidates.push(Uint8Array.from([...best.subarray(0, at), ...best.subarray(at + size)]))
     const results = run(dir("shrink"), candidates)
@@ -713,9 +735,13 @@ export async function run(argv: readonly string[]): Promise<number> {
   const seed = Number(args.seed)
   const batch = Number(args.batch)
   outDir = String(args.out)
+  claimFolder(outDir)
   // `--runners rust,go,zig`: only these external formatters and writers (TypeScript and Lean always run).
   if (typeof args.runners === "string") {
     const names = args.runners.split(",")
+    const all = new Set([...FORMATTERS, ...WRITERS].map((x) => x.name))
+    const unknown = names.filter((n) => !all.has(n))
+    if (unknown.length > 0) throw new Error(`unknown runner ${unknown.join(", ")} (${[...all].join(", ")})`)
     FORMATTERS = FORMATTERS.filter((f) => names.includes(f.name))
     WRITERS = WRITERS.filter((w) => names.includes(w.name))
   }
@@ -762,6 +788,7 @@ export async function run(argv: readonly string[]): Promise<number> {
           found.set(f.check, entry)
           entry.count++
           if (entry.inputs.size >= MAX_SHRUNK) continue
+          noteFinding(f.check)
           const small = shrink(c, f.check, kind === 0 ? formatRun : writeRun)
           const key = show(Buffer.from(small).toString("latin1"))
           if (entry.inputs.has(key)) continue

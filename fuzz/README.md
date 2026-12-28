@@ -66,7 +66,7 @@ them report codes.
 | Swift | [`swift-runner/`](swift-runner): a package of its own on [`../swift`](../swift) (a directory named `swift` would clash with it: SwiftPM names packages by their directory) |
 | JVM | [`jvm/`](jvm) (`jvm-runner`) |
 | Zig | [`zig/test/fuzz_runner.zig`](../zig/test/fuzz_runner.zig) (`zig-runner`, built by `zig build fuzz-runner`) |
-| OCaml | [`ocaml/fuzz/runner.ml`](../ocaml/fuzz/runner.ml) (`ocaml/_build/default/fuzz/runner.exe`, built by dune): a clean-room test implementation of the spec, with `--stream`, `--canonical`, and `--format STYLE` / `--write STYLE` (`--indent N --width N`) in the formatter protocol below, not yet in the formatter fuzzer's runner list; also `--schema` and `--schema-check` (below) |
+| OCaml | [`ocaml/fuzz/runner.ml`](../ocaml/fuzz/runner.ml) (`ocaml/_build/default/fuzz/runner.exe`, built by dune): a clean-room test implementation of the spec, with `--stream`, `--canonical`, and `--format STYLE` / `--write STYLE` (`--indent N --width N`) in the formatter protocol below; also `--schema` and `--schema-check` (below) |
 | Blood | [`blood/fuzz/`](../blood/fuzz) (`fuzz/.build/blood-runner`, built by `sh fuzz/build.sh blood`): every mode of the runners but `--time`, `--imports` and `--strings` |
 | Stream readers | the same runners with `--stream` (TypeScript: in this process) |
 
@@ -108,37 +108,10 @@ as streams runs Lean, TypeScript and those runners only.
 
 ## Found so far
 
-| | |
-|---|---|
-| Rust stream reader crashed on input ending in `/` | design review S13 |
-| Stream readers accepted a byte order mark after a comma | design review S14 |
-| Roc's std/time check accepted durations with more than ~309 digits (too large for a float) | fixed: exact integers |
-| Effect dropped a record field or map key named `_tag` (`{ _tag: 1 }` as `Map Int` decodes and reads from JSON as `{}`) | fixed (`--schema`, `--json`) |
-| Effect rejected an open record payload with an unlisted field `_tag` (`Circle { _tag: 1, r: 1 }`) instead of ignoring it | fixed (`--schema`, `--json`) |
-| Roc's plain JSON readers didn't check the depth of the value read (257 nested `{"_tag": "Some", "value": …}` read as `Loop`) | fixed (`--json`) |
-| TypeScript and Effect rejected a schema file with a record payload field named `_tag` (`< Odd { _tag: Int32 } >`), where the others report only its JSON | fixed: the schema compiles, the case nests its payload as `value` (`--json`, [`json/names.schema.haus`](json/names.schema.haus)) |
-| TypeScript, Effect and Python reported a tagged `Maybe` without `"_tag"` (`{}`) as `unknown-tag`, not `missing-member` | fixed (`--json`, codes; [`json/plain.cases.haus`](../test-suite/json/plain.cases.haus)) |
-| TypeScript, Effect and Rust reported an unknown member of a closed record in plain JSON at the record, not at the member (`$.x`) as when decoding | fixed (`--json`, codes) |
-| Go reported `"""` at the end of input as `unterminated-block-string`, not `block-string-opening`, and a raw control character on an under-indented block-string line before the indent | fixed (parser) |
-| Go's `strconv.ParseFloat` rounds literals of more than 800 significant digits wrongly (a halfway value near the smallest normal float64, 10⁸ too small) | fixed: Go rounds those exactly (`--schema`) |
-| Go's formatter: a comment after a multi-line comment trailed the entry; a comma on its own line made a blank line; a comment between a key and its value went below the entry's blank line; a blank line before a payload record's `}` was lost | fixed (`--format`) |
-| TypeScript and Effect overflowed the stack on a record that reaches its own record case by name (`type C = { s: < S B > }`, `type B = C`) | fixed (`--schema-check`) |
-| The same schema overflowed the stack in [`schema-types.ts`](../spec/lean/scripts/schema-types.ts), which resolves the suite's types for Lean and these fuzzers (haus-gen, haus-fmt-build, Python and Go were fine) | fixed: inside its own record such a case has only `"named"`; in the schema suite ([`variants.schema.haus`](../test-suite/schema/variants.schema.haus)) |
-| Rust had no nesting limit for types (`type-too-deep`), and Go counted each parenthesis twice | fixed (`--schema-check`) |
-| A `/` that starts no comment was `schema-syntax` in every binding, `stray-slash` (as in data) in Lean | fixed in TypeScript, Python, Rust and Go (`--schema-check`) |
-| Attribute arguments without their `)` after a value (`@deprecated("x"`) were `unclosed-bracket` in Rust and Go, `missing-comma` in Lean | fixed (`--schema-check`) |
-| `"""` as a field key was `block-string-key` (Python, Go) or `string-line-break` (TypeScript); Lean reads the key `""` and then a `"` (`schema-syntax`) | fixed (`--schema-check`) |
-| Go reported a quoted key cut by a line break as `unterminated-string`, not `string-line-break` (or `control-character` for CR LF) | fixed (`--schema-check`) |
-| Rust reported a lexical mistake anywhere in the file before a syntax error earlier in it | fixed: the grammar is read up to the lexical mistake (`--schema-check`) |
-| Rust and Go read an attribute's arguments as a file of their own: a byte order mark at their start was skipped (`@deprecated(` U+FEFF `"x")` accepted), and `#haus` there was `version-directive`; both are `expected-value` | fixed (`--schema-check`) |
-| Go read `{"_tag": "A", "": 0}` for a tag without payload as `A`: a member named `""` passed as the payload member a tag without one doesn't have | fixed: `unexpected-member` (`--json`) |
-| Go's stream reader reported `#haus` after a comma (`1,#haus 2`) as `version-directive`, not `expected-value` | fixed (found with the above) |
-| Rust's `Number::new` and Python's `Number` rejected a literal whose exponent doesn't fit 64 bits (`3E70955681357760880162`) as `invalid-number` | fixed (`--build`) |
-| Blood's data checker (`check_data_text`) and its stream decoder didn't check the rule of the type itself, only those of the types inside it: `Date("")` as `Date` had no error | fixed (`--all-errors`) |
-| Blood refused self-describing JSON of `T { a: … }` at the deepest level the limit allows (4·256 + 2 levels of JSON) | fixed (`--json`) |
-| Blood's formatter took a line break before a payload's `{` and one after it for a blank line, and lost a blank line between two comments moved from around a colon | fixed (`--format`) |
-| Blood reported `import ../x` in a schema text without files as `import-outside-root`, not `import-unavailable` | fixed (`--schema-check`) |
-| Blood copied the arguments, tags and keys of spread cases and fields for each copy (over 3 GB for a small schema), and looked at spreads of empty types again for every instance | fixed (the scaling matrix) |
+[`../test-suite/bugs.haus`](../test-suite/bugs.haus) lists every bug found so
+far, by the fuzzers and by the reviews, and what keeps each from coming back.
+When a fuzzer finds a new one, add it there
+([`../test-suite/README.md`](../test-suite/README.md#bugs) says how).
 
 ## Canonical forms
 
@@ -242,6 +215,13 @@ rule), `at PATH HEX` (a part's rule, at its place) or `err CODE` (the schema
 or the syntax), the rule's message included. A disagreeing case is written
 with each runner's verdict, at most three per pattern of disagreement.
 
+A fifth schema isn't an official one:
+[`rules/costly.schema.haus`](rules/costly.schema.haus) has rules that take
+almost as many operations and steps as the limits allow, on values of a few
+characters, and compares long texts of the schema. All of it is within the
+step budget (spec/rules.md §7), so a `step-budget` there is a binding's
+mistake: OCaml, Blood and Roc had one each.
+
 ### Rules files
 
 [`src/rule-diff.ts`](src/rule-diff.ts) fuzzes the rule language itself:
@@ -257,6 +237,14 @@ prints each runner's batch times by category:
 node fuzz/src/rule-diff.ts --count 2000 --runners lean,rust,python,go,zig,swift,jvm,ocaml,blood
 node fuzz/src/rule-diff.ts --hostile --categories budget-uses,ambig-grid --count 100 --runners zig,lean
 ```
+
+Before the random files comes a complete list, the same in every run
+([`src/rule-list.ts`](src/rule-list.ts)): every operator, comparison, range
+and set on the integers around 0, 2^31, 2^53, 2^62 and 2^63, as captures,
+defaults, literals, lengths and arguments; every type a rule can take at its
+ends; long texts as defaults. Its results are worked out with BigInt, not
+taken from an engine, so Lean is checked too. `--count 0` runs only the list,
+`--no-list` only the random files.
 
 The worst-case categories: function chains that double or triple (`fn-cond`,
 `fn-range`, `fn-named`, `fn-tag`, `fn-unused`, `fn-kinds`), patterns at the
@@ -477,15 +465,21 @@ members, elements and characters, haus as for schema decoding.
 
 Every runner prints an error as `err <place> <code> <reason>`: the place in
 the value (`$.items[2].price`), `$` for an error in the JSON text, and `-` for
-no code (haus text that isn't one value). Codes are compared where Lean's and
-a runner's places agree, as for schema decoding; Lean's JSON readers report
-no positions in the text and no places inside self-describing or imported JSON, so
-there their errors are at `$`. A runner made with `external(…, codes = true)`
+no code (haus text that isn't one value). Which of several errors comes first
+isn't fixed, so for most cases codes are compared where Lean's and a runner's
+places agree, as for schema decoding. Some cases of `read` and `haus-json-read`
+are JSON that Lean accepts with one thing changed at one place (`slipJ` in
+`json-gen.ts`): they have one mistake, so there the place is compared too.
+Only that of `nesting-too-deep` isn't (informative, §16.3).
+`write` and `read` begin with a complete list, not random cases: every kind of
+container and link of [`schema/depth.schema.haus`](schema/depth.schema.haus)
+at the depth limit and one level beyond ([`src/json-depth.ts`](src/json-depth.ts)).
+A runner made with `external(…, codes = true)`
 in [`src/json-runners.ts`](src/json-runners.ts) is read this way (all of them
 today; TypeScript and Effect report codes in this process).
 
-The output of a run ends with the number of cases each mode accepted and of
-error codes compared, and `fuzz/.out/json/coverage.txt` has it per type for
+The output of a run ends with the number of cases each mode accepted, of
+error codes and of places compared, and `fuzz/.out/json/coverage.txt` has it per type for
 `write` and `read`.
 
 ## Formatters
@@ -1093,6 +1087,45 @@ Before you add an entry, run the cell alone, twice, on a quiet machine.
 
 Decide what the spec says, fix the parser (or the spec), and add the shrunk
 input to [`../test-suite`](../test-suite) so it stays fixed.
+
+## Limits
+
+The other modes run with the default limits. [`src/limits.ts`](src/limits.ts)
+gives every case limits of its own (spec §7): first a complete list, each
+limit at 0 to 3, around its default and at the largest value, with inputs
+exactly at the limit and one beyond; then random values. It reads haus text
+whole and as a stream, reads and imports JSON and JSON Lines, and writes a
+value with limits smaller than those it was read with. What is right is
+worked out from how the case was made, and Lean must agree.
+
+```sh
+node fuzz/src/limits.ts --count 20000 --runners lean,rust,typescript,python,go,zig,swift,jvm,ocaml,roc,blood
+node fuzz/src/limits.ts --big --runners go,rust    # texts of 16 Mi characters, one at a time
+```
+
+Left out: limits of 0 where a binding takes 0 for the default (Go) or refuses
+it (the JVM's number and text limits), and JSON in OCaml, which has none.
+
+## Does the fuzzer work?
+
+A fuzzer that finds nothing may be looking at nothing. So
+[`src/broken-table.ts`](src/broken-table.ts) runs every mode with one runner
+broken on purpose, in each of the ways of [`src/broken.ts`](src/broken.ts): a
+wrong value, code or place, a line lost, twice or in the wrong order, a crash,
+a hang, and so on. Each must be caught, and the same runner unbroken must give
+no finding. It prints a table, and fails for a fault that is missed and not
+listed in `OPEN` with its reason. CI runs it (`broken-1` to `broken-5`).
+
+```sh
+node fuzz/src/broken-table.ts                            # everything
+node fuzz/src/broken-table.ts --modes json --faults wrong-place
+HAUS_FUZZ_BROKEN="FAULT TEXT" node fuzz/src/main.ts …    # by hand: the runner whose command has TEXT in it
+```
+
+The fuzzer's own code is type-checked (`tsc -p fuzz`) and has unit tests
+(`node --test fuzz/src/`); CI runs both. Findings are printed as soon as they
+are there (`found: …`), and made smaller for at most
+`HAUS_FUZZ_SHRINK_SECONDS` (300) in a run.
 
 ## Coverage
 

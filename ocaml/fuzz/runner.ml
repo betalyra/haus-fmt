@@ -15,6 +15,8 @@
                                         ok <canonical> | err <place> <code> <reason>
      runner --all-errors FILE           lines SUITE TYPE MODE HEX, data checked with every error / hints:
                                         ok [{"kind":...,"code":...,"place":...,"line":...,"column":...}, ...]
+     runner --limits FILE               lines DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX, each with its
+                                        limits: ok <canonical forms> | err PLACE CODE REASON | skip REASON
    Every mode's error is err LINE COLUMN CODE REASON, 0 0 where there is no place.
 
    Values are printed in the fuzzer's JSON encoding (num, bytes, rec, tag,
@@ -38,13 +40,15 @@ let err (e : Error.t) =
   | Error.At (l, c) -> Printf.sprintf "err %d %d %s %s" l c e.code (one_line e.message)
   | _ -> Printf.sprintf "err 0 0 %s %s" e.code (one_line e.message)
 
-let chunked i text =
-  let r = Stream.create () in
+let chunked ?limits i text =
+  let r = Stream.create ?limits () in
   let out = ref [] in
   let each v = out := v :: !out in
   let at = ref 0 and k = ref 0 in
   while !at < String.length text do
-    let n = min (String.length text - !at) sizes.((i + !k) mod 7) in
+    (* The pieces of a text over 1 MiB (--limits) are of 64 KiB. *)
+    let size = if String.length text > 1 lsl 20 then 1 lsl 16 else sizes.((i + !k) mod 7) in
+    let n = min (String.length text - !at) size in
     Stream.push r (String.sub text !at n) each;
     at := !at + n;
     incr k
@@ -75,6 +79,37 @@ let schema_check file =
       print_endline line)
     (lines file)
 
+(* --limits FILE (fuzz/src/limits.ts): each case with limits of its own. KIND says
+   what is done with the bytes: parse (one value), stream (in pieces) or write:
+   parsed with the default limits, then encoded as an Any with the case's.
+   PLACE is LINE:COLUMN in haus text, else the path. No JSON here: skip. *)
+let limits_line anything i line =
+  match String.split_on_char ' ' line with
+  | [ depth; number; exponent; length; kind; hex ] -> (
+      let text = of_hex hex in
+      let n = int_of_string in
+      let forms vs = "ok " ^ String.concat "," (List.map Canonical.canonical vs) in
+      try
+        let limits =
+          Limits.make ~max_depth:(n depth) ~max_number_length:(n number) ~max_exponent:(n exponent) ~max_text_length:(n length) ()
+        in
+        match kind with
+        | "parse" -> forms [ Parser.parse ~limits text ]
+        | "stream" -> forms (chunked ~limits i text)
+        | "write" -> forms [ Decode.encode ~limits anything (Any (Parser.parse text)) ]
+        | _ -> "skip no JSON"
+      with
+      | Error.Haus_error e ->
+          let place = match e.place with At (l, c) -> Printf.sprintf "%d:%d" l c | Path p -> p | Nowhere -> "$" in
+          Printf.sprintf "err %s %s %s" place e.code (one_line e.message)
+      | Decode.Failed e -> Printf.sprintf "err %s %s %s" e.path e.code (one_line e.message))
+  | _ -> "crash bad line"
+
+let limits_file file =
+  let c = Packages.compile (Packages.Text "type A = Any") in
+  let anything = Option.get (Packages.find c "A") in
+  List.iteri (fun i l -> print_endline (limits_line anything i l)) (lines file)
+
 (* --stream-stdin: one stream from standard input in 64 KiB chunks, each value
    dropped once counted (the timing suite's flat-memory check). *)
 let stream_stdin () =
@@ -89,6 +124,7 @@ let () =
   let args = List.tl (Array.to_list Sys.argv) in
   match args with
   | [ "--stream-stdin" ] -> stream_stdin ()
+  | [ "--limits"; file ] -> limits_file file
   | [ "--schema-check"; file ] -> schema_check file
   | [ "--rule"; file ] -> Lines.rule_batch (lines file) |> List.iter print_endline
   | [ "--schema"; file ] -> Lines.schema_batch (lines file) |> List.iter print_endline

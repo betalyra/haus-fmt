@@ -6,7 +6,8 @@
  * is `crash …`.
  */
 import { writeFileSync } from "node:fs"
-import { runProgram, timeoutFor } from "./spawn.ts"
+import { eachOutcome } from "./batch.ts"
+import { attempted, runProgram, timeoutFor } from "./spawn.ts"
 
 export interface LineRunner {
   readonly name: string
@@ -16,20 +17,12 @@ export interface LineRunner {
 
 /** `program [...args] FILE`, FILE being `file.NAME` with the lines. */
 export function external(name: string, program: string, args: readonly string[]): LineRunner {
-  const run = (file: string, lines: readonly string[]): string[] => {
-    if (lines.length === 0) return []
-    const part = `${file}.${name}`
-    writeFileSync(part, lines.map((l) => l + "\n").join(""))
-    const p = runProgram(name, program, [...args, part], timeoutFor(lines.length))
-    const out = (p.stdout ?? "").split("\n").filter((l) => l !== "")
-    if (p.status === 0 && out.length === lines.length) return out
-    if (lines.length === 1) {
-      const why = p.error ? String(p.error) : p.signal ? `signal ${p.signal}` : `exit ${p.status}, ${out.length} lines`
-      return [`crash (${why}): ${(p.stderr ?? "").trim().split("\n").slice(0, 3).join(" ").slice(0, 300)}`]
-    }
-    const mid = lines.length >> 1
-    return [...run(file, lines.slice(0, mid)), ...run(file, lines.slice(mid))]
-  }
+  const run = (file: string, lines: readonly string[]): string[] =>
+    eachOutcome(lines, (some) => {
+      const part = `${file}.${name}`
+      writeFileSync(part, some.map((l) => l + "\n").join(""))
+      return attempted(runProgram(name, program, [...args, part], timeoutFor(some.length)), some.length, (l) => l)
+    }, (why) => `crash (${why})`)
   return { name, run }
 }
 

@@ -79,6 +79,11 @@ export interface Cell {
   readonly expect?: readonly string[]
   /** An input past a limit, or past the load budget of the design, may be refused: with one of `LIMITS`. */
   readonly refusable?: boolean
+  /**
+   * The most memory a run on size n may take, in MB, the runtime's own included: for work whose memory grows with the
+   * input either way, where only the amount tells a leak from what the input needs.
+   */
+  readonly mostMb?: (n: number) => number
   /** The stack of the runner's main thread, in KiB, for the bindings that read on it (matrix.ts, `OWN_STACK`). */
   readonly stackKb?: number
 }
@@ -620,6 +625,16 @@ export const CELLS: readonly Cell[] = [
   {
     construct: "clause", shape: "wide", op: "check", variant: "captures", about: "4096 short strings under n `is` with a capture each and n conditions that each read one", sizes: [16, 256, 256], refusable: true, cost: (n) => n,
     gen: (n) => ({ schema: `${stringRule(`${rep(n, (i) => `s is {x${i}: "a"*}`, ", ")}, ${rep(n, (i) => `len(x${i}) >= 0`, ", ")}`)}type Root = Array T\n`, data: array(4096, () => 'T("a")') }),
+  },
+  {
+    construct: "clause", shape: "wide", op: "check", variant: "live-captures", about: "20 captures, each of them open in as many readings, on a text of 8192·n characters", sizes: [16, 256, 1024],
+    gen: (n) => ({ schema: AB + stringRule(`s is c* {x1: "a"} ${rep(19, (i) => `{x${i + 2}: c}`, " ")}, ${rep(20, (i) => `x${i + 1} == "a"`, ", ")}`), type: "T", argument: true, data: "a".repeat(8192 * n) }),
+    // 200 bytes a character, beside 200 MB for a runtime; a crossing kept for each reading and character is 500 and more.
+    mostMb: (n) => 200 + (8192 * n * 200) / 2 ** 20,
+  },
+  {
+    construct: "clause", shape: "wide", op: "check", variant: "schema-texts", about: "n short values, and a rule that compares two texts of the schema of 4·n characters", sizes: [2000, 64_000, 128_000],
+    gen: (n) => ({ schema: `type T = closed < T String >\n  by "x"\n  where T(s): s is {x: "z"}? "y", (x ?? "${"x".repeat(4 * n)}a") != "${"x".repeat(4 * n)}b"\n  ok T("y")\n  bad T("z")\ntype Root = Array T\n`, data: array(n, () => 'T("y")') }),
   },
   { construct: "clause", shape: "deep", op: "rule-load", about: "not not …, n deep", sizes: DEEP, refusable: true, gen: (n) => ({ schema: stringRule(`${"not ".repeat(n)}1 == 1`) }) },
 

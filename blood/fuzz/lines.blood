@@ -281,6 +281,95 @@ priv fn build_line(l: str) -> str {
 
 // ── the files of lines ──
 
+// ── limits of its own for each case (--limits, fuzz/src/limits.ts) ──
+
+priv fn limited_values(kind: str, data: [u8], i: u64, lim: haus.Limits) -> Vec<haus.Value> fails { haus.Error } {
+    if kind == "stream" {
+        let r = haus.StreamReader.with_options(lim, false)?
+        return stream_values(mut r, data, i)?
+    }
+    [haus.parse_bytes_with(data, lim)?]
+}
+
+priv fn limited_decoded(any: haus.CompiledSchema, kind: str, data: [u8], lim: haus.Limits) -> Vec<haus.Value> fails { haus.DecodeError } {
+    if kind == "json-read" {
+        return [haus.from_haus_json_bytes(data, lim)?]
+    }
+    if kind == "json-import" {
+        return [haus.import_json_bytes(data, lim)?]
+    }
+    if kind == "json-lines" {
+        return haus.from_haus_json_lines(data, lim)?
+    }
+    let v = match single(data) {
+        .Ok(v) => move v
+        .Err(line) => fail haus.DecodeError { code: "-", path: "$", message: move line, detail: .None }
+    }
+    [haus.encode_decoded(any, any.find("A") ?? 0, .Any(move v), false, lim)?]
+}
+
+/// Case `i`: `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`. KIND says what is
+/// done with the bytes, with these limits: `parse` (one value), `stream` (in
+/// pieces), `json-read` and `json-lines` (self-describing JSON), `json-import`, or
+/// `write`: parsed with the default limits, then encoded as an `Any` with the
+/// case's. `ok` and the canonical forms, a comma between two; or `err PLACE CODE
+/// REASON`, PLACE being LINE:COLUMN for haus text, else the path, and after it
+/// `:LINE:COLUMN` where the error has one.
+priv fn limits_line(any: haus.CompiledSchema, l: str, i: u64) -> str fails { std.Malformed, std.Overflow } {
+    let ps = l.split(" ")
+    let lim = haus.Limits {
+        max_depth: std.num.parse_u64(ps[0])?
+        max_number_length: std.num.parse_u64(ps[1])?
+        max_exponent: std.num.parse_u64(ps[2])?
+        max_text_length: std.num.parse_u64(ps[3])?
+    }
+    let kind = ps[4]
+    let data = of_hex(ps[5])
+    let values = if kind == "parse" || kind == "stream" {
+        match try limited_values(kind, data.view_of(), i, lim) {
+            .Ok(vs) => move vs
+            .Err(e) => return match e.place {
+                .At { line, column } => "err ${line}:${column} ${e.code} ${one_line(e.message)}"
+                .Path(_) | .Nowhere => "err 0:0 ${e.code} ${one_line(e.message)}"
+            }
+        }
+    } else {
+        match try limited_decoded(any, kind, data.view_of(), lim) {
+            .Ok(vs) => move vs
+            .Err(e) => return match e.position {
+                .Some(at) => "err ${e.path}:${at.line}:${at.column} ${e.code} ${one_line(e.message)}"
+                .None => err_path(e)
+            }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_str("ok ")
+    for k in 0..values.len() {
+        if k > 0 {
+            out.push_byte(',')
+        }
+        out.push_str(haus.canonical(values[k]))
+    }
+    out.to_str() ?? "crash output"
+}
+
+priv fn run_limits(file: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let raw = std.sys.Fs.read(file)?
+    let text = std.text.from_utf8_slice(raw.view_of()) ?? ""
+    match try compile(std.bytes.of_str("type A = Any").view_of()) {
+        .Ok(any) => {
+            let i: u64 = 0
+            for l in text.split("\n") {
+                if !l.is_empty() {
+                    std.sys.Stdio.write_out("${limits_line(any, l, i)?}\n")?
+                }
+                i += 1
+            }
+        }
+        .Err(e) => std.sys.Stdio.eprintln(e.message)
+    }
+}
+
 /// The schema of a suite, or why there is none.
 priv fn load_suite(suite: str) -> Result<haus.CompiledSchema, str> needs { std.sys.Fs } fails { std.sys.IoError } {
     for dir in SCHEMA_DIRS {

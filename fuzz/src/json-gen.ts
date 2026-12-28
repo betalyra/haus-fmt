@@ -463,6 +463,23 @@ export function mutateJ(r: Rng, j: J, wrong: (r: Rng) => J): J {
   return set(wrong(r))
 }
 
+/** `j`, which is valid, with one thing changed at one place, so that it has at most one mistake: a part replaced by a scalar, or a member removed or added. */
+export function slipJ(r: Rng, j: J): J {
+  const { j: at, set } = r.pick(nodes(j))
+  if (at instanceof Obj && at.members.length > 0 && r.chance(0.7)) {
+    const ms = at.members
+    const i = r.int(ms.length)
+    const changed = (m: readonly [string, J]) => set(new Obj(ms.map((x, n) => (n === i ? m : x))))
+    const [k] = ms[i]!
+    return r.pick<() => J>([
+      () => set(new Obj(ms.filter((_, n) => n !== i))),
+      () => set(new Obj([...ms.slice(0, i), ["zz", "a"], ...ms.slice(i)])),
+      () => changed([k, r.pick<J>([null, true, "", "no tag", "Zz", num("1.5"), [], obj()])]),
+    ])()
+  }
+  return set(r.pick<J>([null, true, "", "zz", "0B", num("1.5"), num("1e400"), [], obj()]))
+}
+
 // ── text mutations ───────────────────────────────────────────
 
 const SNIPPETS = [",", "]", "}", "{", "[", '"', "\\", ":", "null", "0", "-", "e", ".", "\ufeff", "\u0000", " ", "\u00a0", "/*x*/", "//", "\\ud800", "\\u",

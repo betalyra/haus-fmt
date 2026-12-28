@@ -24,3 +24,17 @@ export const RULE_RUNNERS: Readonly<Record<string, (root: string) => readonly st
   // Blood rule engine: `sh fuzz/build.sh blood` builds fuzz/.build/blood-runner (supports `--rules`).
   blood: (root) => [join(root, "fuzz/.build/blood-runner"), "--rules"],
 }
+
+const LINE = /^\d{5} (?:skip|load (?:ok|skip|err [a-z][a-z0-9-]*)|\d+ (?:ok|skip|no [0-9a-f]*|at \S+ [0-9a-f]*|err [a-z][a-z0-9-]*))$/
+
+/** What is wrong with a runner's output, if anything: a line that isn't the format's, or two for one case. */
+export function strayLine(lines: readonly string[]): string | undefined {
+  const seen = new Set<string>()
+  for (const line of lines) {
+    if (!LINE.test(line)) return `a line that isn't the format's: ${line.slice(0, 200)}`
+    const place = line.split(" ", 2).join(" ")
+    if (seen.has(place)) return `two lines for one case: ${line.slice(0, 200)}`
+    seen.add(place)
+  }
+  return undefined
+}

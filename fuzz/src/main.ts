@@ -17,6 +17,7 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { input, Rng } from "./generate.ts"
 import { activeRunners, runAll, selectRunners, useCanonical, type Result } from "./runners.ts"
+import { claimFolder } from "./folder.ts"
 import { run as runFormat } from "./format.ts"
 import { run as runJson } from "./json.ts"
 import { run as runSchema } from "./schema.ts"
@@ -25,6 +26,7 @@ import { run as runSchemaCheck } from "./schema-check.ts"
 import { run as runBuild } from "./build.ts"
 import { run as runImports } from "./imports.ts"
 import { run as runStrings } from "./strings.ts"
+import { mayShrink } from "./shrink-time.ts"
 
 const { values: args } = parseArgs({
   options: {
@@ -63,29 +65,25 @@ const seed = Number(args.seed)
 const out = args.out!
 const BATCH = 5000
 
-/** What must agree: accepted with these values, or rejected. A crash (line -1) never agrees. */
-const outcome = (r: Result) => (r.ok ? `ok ${r.json}` : r.line < 0 ? "crash" : "err")
 /**
- * Error codes (spec §17) must agree too, among the runners that report them,
- * wherever they report an error at the same position (which error a parser
- * finds first is not fixed, §8; one at the same place is the same mistake).
+ * What must agree: the values, or the error's code and its place (spec §8:
+ * the same line and column everywhere; that of invalid UTF-8 is informative).
  */
-const codesByPosition = (rs: readonly Result[]) => {
-  const byPosition = new Map<string, string[]>()
-  for (const r of rs) {
-    if (r.ok || r.code === undefined) continue
-    const at = `${r.line}:${r.column}`
-    byPosition.set(at, [...(byPosition.get(at) ?? []), r.code])
-  }
-  return [...byPosition.values()]
+const outcome = (r: Result) => (r.ok ? `ok ${r.json}` : r.code === "invalid-utf8" ? r.code : `${r.code} ${r.line}:${r.column}`)
+const same = (rs: readonly Result[]) => new Set(rs.map(outcome)).size < 2
+const [streams, texts] = [true, false].map((stream) => runners.flatMap((r, i) => (r.name.endsWith("-stream") === stream ? [i] : [])))
+/**
+ * A crash or a hang is a finding also when all runners have it. The stream
+ * readers find what the parsers of whole texts find; only when a byte isn't
+ * UTF-8 may they stop at an error of an earlier item (spec §6, "In order").
+ */
+function disagrees(rs: readonly Result[]): boolean {
+  if (rs.some((r) => !r.ok && r.line < 0)) return true
+  const [whole, streamed] = [texts!.map((i) => rs[i]!), streams!.map((i) => rs[i]!)]
+  const [a, b] = [whole[0], streamed[0]]
+  if (!same(whole) || !same(streamed)) return true
+  return a !== undefined && b !== undefined && (outcome(a) === "invalid-utf8" ? b.ok : outcome(a) !== outcome(b))
 }
-const codesDisagree = (rs: readonly Result[]) => codesByPosition(rs).some((codes) => new Set(codes).size > 1)
-/** Whether two runners' codes were compared for this case. */
-const codesCompared = (rs: readonly Result[]) => codesByPosition(rs).some((codes) => codes.length > 1)
-const disagrees = (rs: readonly Result[]) => new Set(rs.map(outcome)).size > 1 || codesDisagree(rs)
-/** Positions of the errors, where every parser reports one (line 0: no position, e.g. invalid UTF-8). */
-const positionsDiffer = (rs: readonly Result[]) =>
-  rs.every((r) => !r.ok && r.line > 0) && new Set(rs.map((r) => (r.ok ? "" : `${r.line}:${r.column}`))).size > 1
 
 /**
  * The smallest input that still disagrees, found by removing ever smaller
@@ -95,7 +93,7 @@ const positionsDiffer = (rs: readonly Result[]) =>
 function shrink(bytes: Uint8Array): Uint8Array {
   let best = bytes
   let size = Math.max(1, best.length >> 1)
-  for (let round = 0; round < 400 && best.length > 1; round++) {
+  for (let round = 0; round < 400 && best.length > 1 && mayShrink(); round++) {
     const candidates: Uint8Array[] = []
     for (let at = 0; at < best.length; at += size) {
       candidates.push(Uint8Array.from([...best.subarray(0, at), ...best.subarray(at + size)]))
@@ -129,7 +127,10 @@ else if (args["schema-check"]) process.exitCode = await runSchemaCheck(process.a
 else if (args.build) process.exitCode = await runBuild(process.argv.slice(2))
 else if (args.imports) process.exitCode = await runImports(process.argv.slice(2))
 else if (args.strings) process.exitCode = await runStrings(process.argv.slice(2))
-else runParsers()
+else {
+  claimFolder(out)
+  runParsers()
+}
 
 function runParsers() {
   const suite = join(new URL("../..", import.meta.url).pathname, "test-suite")
@@ -140,12 +141,9 @@ function runParsers() {
   const failures: Uint8Array[] = []
   const seen = new Set<string>()
   let accepted = 0
-  let positionMismatches = 0
-  let compared = 0
   let shrunk = 0
   let unshrunk = 0
   const MAX_SHRUNK = 10
-  const positionExamples: Uint8Array[] = []
 
   console.log(`seed ${seed}: ${count} cases through ${runners.map((r) => r.name).join(", ")}`)
   for (let done = 0; done < count; done += BATCH) {
@@ -153,7 +151,6 @@ function runParsers() {
     const results = runAll(join(out, "cases"), cases)
     results.forEach((rs, i) => {
       if (rs[0]!.ok) accepted++
-      if (codesCompared(rs)) compared++
       if (disagrees(rs)) {
         // Shrinking runs every parser many times: a few examples are enough,
         // the rest are counted (a binding wrong on a common input would
@@ -167,14 +164,11 @@ function runParsers() {
           seen.add(key)
           failures.push(small)
         }
-      } else if (positionsDiffer(rs)) {
-        positionMismatches++
-        if (positionExamples.length < 5) positionExamples.push(cases[i]!)
       }
     })
   }
 
-  console.log(`${accepted} accepted, ${count - accepted} rejected (by lean); error codes compared in ${compared}`)
+  console.log(`${accepted} accepted, ${count - accepted} rejected (by ${runners[0]!.name})`)
   mkdirSync(join(out, "failures"), { recursive: true })
   if (failures.length === 0) console.log("no disagreements")
   if (unshrunk > 0) console.log(`${unshrunk} more disagreements, not shrunk (only the first ${MAX_SHRUNK} are)`)
@@ -184,7 +178,5 @@ function runParsers() {
     writeFileSync(join(out, "failures", `${i}.txt`), report + "\n")
     console.log(`\nDISAGREEMENT ${i} (shrunk, saved to ${join(out, "failures", `${i}.haus`)}):\n${report}`)
   })
-  console.log(`\n${positionMismatches} cases rejected by all, at different positions`)
-  for (const p of positionExamples) console.log(describe(p))
   process.exitCode = failures.length ? 1 : 0
 }

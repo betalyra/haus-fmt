@@ -10,12 +10,14 @@
  * `rules-rust` is haus-fmt-schema's rule language checking the suite's std/time schema
  * (test-suite/rules/schemas/std-time.schema.haus).
  */
-import { mkdirSync, writeFileSync } from "node:fs"
+import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { checkStdTime, STD_TIME_TYPES, type StdTimeType } from "../../typescript/packages/haus/dist/index.js"
+import { claimFolder } from "./folder.ts"
 import { Rng } from "./generate.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
+import { mayShrink, noteFinding } from "./shrink-time.ts"
 
 const { values: args } = parseArgs({
   options: {
@@ -195,7 +197,7 @@ const runners = wanted.map((name) => {
 
 /** results[case][runner] */
 function runAll(cases: readonly Case[]): Outcome[][] {
-  mkdirSync(out, { recursive: true })
+  claimFolder(out)
   const file = join(out, "cases.txt")
   writeFileSync(file, cases.map((c) => `${c.type} ${hex(c.text)}\n`).join(""))
   const byRunner = runners.map((r) => r.run(file, cases))
@@ -208,7 +210,7 @@ const disagrees = (rs: readonly Outcome[]) => new Set(rs).size > 1
 function shrink(c: Case): Case {
   let best = [...c.text]
   let size = Math.max(1, best.length >> 1)
-  while (best.length > 0) {
+  while (best.length > 0 && mayShrink()) {
     const candidates: Case[] = []
     for (let at = 0; at < best.length; at += size) {
       candidates.push({ type: c.type, text: [...best.slice(0, at), ...best.slice(at + size)].join("") })
@@ -244,6 +246,7 @@ for (let done = 0; done < count; done += BATCH) {
     if (shrunk >= MAX_SHRUNK) return void unshrunk++
     shrunk++
     console.error(`disagreement on ${c.type}(${JSON.stringify(c.text)}); shrinking`)
+    noteFinding(`${c.type} ${c.text}`)
     const small = shrink(c)
     const key = `${small.type}(${JSON.stringify(small.text)})`
     if (!found.has(key)) found.set(key, runAll([small])[0]!)

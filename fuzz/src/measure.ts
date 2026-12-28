@@ -496,19 +496,16 @@ export async function measure(t: Target, series: Series): Promise<Result> {
         if (prev && prev.work >= s.floorMs && s.timeoutMs / Math.max(predicted, 1) > s.threshold)
           row.verdict = { kind: "fail", why: `${input.label}: no answer within ${s.timeoutMs / 1000} s, after ${fmtMs(prev.work)} at ${prev.label}` }
         else row.notes.push(`stopped at ${input.label}: the time limit`)
-      } else if (killed === "rss") row.verdict = { kind: "warn", why: `${input.label}: killed above ${s.rssMb} MB of memory${prev?.mem !== undefined ? `, after ${prev.mem} MB at ${prev.label}` : ""}` }
+      } else if (killed === "rss") row.verdict = { kind: "fail", why: `${input.label}: killed above ${s.rssMb} MB of memory${prev?.mem !== undefined ? `, after ${prev.mem} MB at ${prev.label}` : ""}` }
       else row.verdict = { kind: "crash", why: `${input.label}: ${ending(r.failed)}${stdout ? `, output ${JSON.stringify(stdout.slice(0, 80))}` : ""}` }
       break
     }
     const refused = refusal(r.said)
     if (!refused && !series.expected.includes(r.said)) {
       const why = `gives ${r.said}, expected ${series.expected.join(" or ")}`
-      if (strict) {
-        row.verdict = { kind: "fail", why: `${input.label}: ${why}` }
-        c.dispose?.()
-        break
-      }
-      if (!row.notes.some((n) => n.startsWith("gives "))) row.notes.push(why)
+      row.verdict = { kind: "fail", why: `${input.label}: ${why}` }
+      c.dispose?.()
+      break
     }
     const step: Step = { label: input.label, x: input.x, bytes: c.bytes, cost: c.cost ?? c.bytes, ms: r.ms, work: t.work(r.ms), mem: r.mem, refused }
     if (refused && !prev?.refused) {
@@ -586,10 +583,13 @@ export function report(columns: readonly string[], rows: readonly (Result & { re
     const ratios = r.steps.slice(1).map((s) => ratio(s.ratio, s.judged)).join(" ")
     const memRatios = r.steps.slice(1).map((s) => ratio(s.memRatio, s.memJudged)).join(" ")
     const notes = r.notes.length ? `  [${r.notes.join("; ")}]` : ""
-    return [...r.names, sizes, bytes, work, mem, ratios, memRatios, verdictText(r.verdict) + notes]
+    return [...r.names, sizes, bytes, work, mem, ratios, memRatios, verdictText(r.verdict) + unjudged(r) + notes]
   })
   return table([...columns, "steps", "bytes", "work", "MB", "ratios (2 = linear; judged unless in parentheses)", "memory ratios", "verdict"], cells)
 }
+
+/** Of a series that passes: that nothing was judged, when its work stayed too small to say how it grows. */
+const unjudged = (r: Result): string => (r.verdict.kind === "pass" && r.steps.length > 1 && !r.steps.some((s) => s.judged || s.memJudged) ? " (too little work to judge)" : "")
 
 export const verdictText = (v: Verdict): string => (v.kind === "pass" ? "ok" : `${{ fail: "FAIL", crash: "CRASH", warn: "WARN" }[v.kind]} ${v.why}`)
 

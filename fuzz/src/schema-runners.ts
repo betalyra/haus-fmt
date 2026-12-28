@@ -13,7 +13,8 @@ import { pathToFileURL } from "node:url"
 import { canonical, compileSchemaFile, HausSyntaxError, parseAll } from "../../typescript/packages/haus/dist/index.js"
 import * as h from "../../typescript/packages/haus/dist/schema.js"
 import { checkCase } from "./codec.ts"
-import { runProgram, timeoutFor } from "./spawn.ts"
+import { eachOutcome } from "./batch.ts"
+import { attempted, runProgram, timeoutFor } from "./spawn.ts"
 
 /**
  * `ok` with the canonical form of the encoded result, `err` (any reason), or
@@ -42,6 +43,8 @@ const root = new URL("../..", import.meta.url).pathname
 
 export const caseLine = (c: SchemaCase) => `${c.suite} ${c.type} ${Buffer.from(c.text, "utf8").toString("hex")}`
 
+/** `err PLACE CODE REASON`: a path of spec §15, a code of §17 or `-`. */
+const ERROR = /^err (\$(?:\.[^\s.[\]"]+|\[\d+\]|\["(?:[^"\\]|\\.)*"\])*) (-|[a-z][a-z0-9-]*)(?: (.*))?$/s
 /**
  * One line of a runner's output. With `codes`, an error is
  * `err PLACE CODE REASON` (the code of spec §17, `-` for none); otherwise
@@ -50,10 +53,9 @@ export const caseLine = (c: SchemaCase) => `${c.suite} ${c.type} ${Buffer.from(c
 export function parseOutcome(line: string, codes: boolean): Outcome {
   if (line.startsWith("ok ")) return { kind: "ok", text: line.slice(3) }
   if (codes) {
-    const m = /^err (\S+) (\S+) ?(.*)$/s.exec(line)
-    if (m) return { kind: "err", reason: `${m[1]} ${m[3]}`, place: m[1]!, ...(m[2] === "-" ? {} : { code: m[2]! }) }
-  }
-  if (line.startsWith("err")) return { kind: "err", reason: line.slice(4) }
+    const m = ERROR.exec(line)
+    if (m) return { kind: "err", reason: `${m[1]} ${m[3] ?? ""}`, place: m[1]!, ...(m[2] === "-" ? {} : { code: m[2]! }) }
+  } else if (line.startsWith("err ")) return { kind: "err", reason: line.slice(4) }
   return { kind: "crash", reason: `unexpected output: ${line.slice(0, 200)}` }
 }
 
@@ -63,19 +65,12 @@ export function parseOutcome(line: string, codes: boolean): Outcome {
  * it are found. With `codes`, it reports error codes (see parseOutcome).
  */
 function external(name: string, program: string, args: readonly string[] = [], codes = false): SchemaRunner {
-  const runRange = (file: string, cases: readonly SchemaCase[]): Outcome[] => {
-    const part = `${file}.${name}`
-    writeLines(part, cases)
-    const p = runProgram(name, program, [...args, part], timeoutFor(cases.length))
-    const lines = (p.stdout ?? "").split("\n").filter((l) => l !== "")
-    if (p.status === 0 && lines.length === cases.length) return lines.map((l) => parseOutcome(l, codes))
-    if (cases.length === 1) {
-      const why = p.error ? String(p.error) : p.signal ? `signal ${p.signal}` : `exit ${p.status}, ${lines.length} lines`
-      return [{ kind: "crash", reason: `CRASH (${why}): ${(p.stderr ?? "").trim().split("\n").slice(0, 3).join(" ").slice(0, 300)}` }]
-    }
-    const mid = cases.length >> 1
-    return [...runRange(file, cases.slice(0, mid)), ...runRange(file, cases.slice(mid))]
-  }
+  const runRange = (file: string, cases: readonly SchemaCase[]): Outcome[] =>
+    eachOutcome<SchemaCase, Outcome>(cases, (some) => {
+      const part = `${file}.${name}`
+      writeLines(part, some)
+      return attempted(runProgram(name, program, [...args, part], timeoutFor(some.length)), some.length, (l) => parseOutcome(l, codes))
+    }, (why) => ({ kind: "crash", reason: `CRASH (${why})` }))
   return { name, run: runRange }
 }
 

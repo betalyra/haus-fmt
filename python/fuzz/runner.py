@@ -17,7 +17,10 @@ Either takes `--stream` after the width: the file is a stream (spec §11), so `h
 `haus.stringify_all` put a comma after a single item too.
 
 `--stream-stdin` reads one stream from standard input through `haus.parse_stream`, drops each
-value, and prints `ok COUNT` (the timing suite's flat-memory check)."""
+value, and prints `ok COUNT` (the timing suite's flat-memory check).
+
+`--limits FILE` is the limits fuzzer's mode (fuzz/src/limits.ts), a case a line with limits of its
+own: see `limited`."""
 
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ from typing import Any, cast
 
 import haus
 from haus import Array, Bytes, Number, Record, String, Value, Variant
-from haus.schema import HausEncodeError
+from haus.schema import HausDecodeError, HausEncodeError, HausJsonError, Schema, compile_schema, format_path
 
 
 def suite_json(v: Value) -> object:
@@ -115,7 +118,7 @@ def run(mode: str, data: bytes, i: int, options: dict[str, Any], stream: bool) -
 
 USAGE = (
     "usage: runner.py [--stream | --canonical | --format STYLE --indent N --width N [--stream]"
-    " | --write STYLE --indent N --width N [--stream]] DIR N | --stream-stdin"
+    " | --write STYLE --indent N --width N [--stream]] DIR N | --stream-stdin | --limits FILE"
 )
 
 
@@ -129,12 +132,74 @@ def stream_stdin() -> str:
     return f"ok {count}"
 
 
+def pieces(data: bytes, i: int) -> Iterator[bytes]:
+    """The chunks of case `i`, or pieces of 64 KiB of a long text."""
+    if len(data) <= 1 << 20:
+        return chunks(data, i)
+    return (data[at : at + (1 << 16)] for at in range(0, len(data), 1 << 16))
+
+
+def limited(schema: Schema, line: str, i: int) -> str:
+    """Case `i` of `--limits`, `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`, with these limits.
+    KIND says what is done with the bytes: `parse` (one value), `stream` (in pieces), `json-read` and
+    `json-lines` (self-describing JSON), `json-import`, or `write`: parsed with the default limits, then
+    encoded as an `Any` with the case's. `ok` and the canonical forms, a comma between two; or `err PLACE
+    CODE REASON`, PLACE being LINE:COLUMN for haus text, else the path, and after it `:LINE:COLUMN` where
+    the error has one."""
+    depth, number, exponent, length, kind, hex_text = line.split(" ")
+    data = bytes.fromhex(hex_text)
+    try:
+        limits = haus.Limits(
+            max_depth=int(depth),
+            max_number_length=int(number),
+            max_exponent=int(exponent),
+            max_text_length=int(length),
+        )
+        match kind:
+            case "parse":
+                try:
+                    values = [haus.parse(data.decode(), limits=limits)]
+                except UnicodeDecodeError:  # only the function that takes bytes can say which error comes first
+                    values = haus.parse_bytes(data, limits=limits)
+            case "stream":
+                values = list(haus.parse_stream(pieces(data, i), limits=limits))
+            case "json-read":
+                values = [haus.from_haus_json(data, limits=limits)]
+            case "json-import":
+                values = [haus.import_json(data, limits=limits)]
+            case "json-lines":
+                values = list(haus.from_haus_json_lines(pieces(data, i), limits=limits))
+            case "write":
+                values = [schema["A"].encode(v, limits=limits) for v in haus.parse_bytes(data)]
+            case _:
+                return f"crash unknown kind {kind}"
+    except haus.HausSyntaxError as e:
+        return f"err {'' if kind in ('parse', 'stream') else '$:'}{e.line}:{e.column} {e.code} {e.reason}"
+    except (HausDecodeError, HausEncodeError, HausJsonError) as e:
+        at = f":{e.line}:{e.column}" if isinstance(e, HausJsonError) and e.line is not None else ""
+        return f"err {format_path(e.path)}{at} {e.code} {e.reason}"
+    except haus.HausLimitsError as e:
+        return f"err $ {e.code} {e.reason}"
+    return "ok " + ",".join(haus.canonical(v) for v in values)
+
+
+def limits_file(file: str) -> None:
+    schema = compile_schema("type A = Any")
+    out = sys.stdout
+    out.reconfigure(encoding="utf-8", newline="\n")  # type: ignore[union-attr]
+    for i, line in enumerate(Path(file).read_text("utf-8").splitlines()):
+        out.write(limited(schema, line, i).replace("\n", " ").replace("\r", " ") + "\n")
+
+
 def main() -> None:
     options: dict[str, Any] = {}
     stream = False
     match sys.argv[1:]:
         case ["--stream-stdin"]:
             print(stream_stdin())
+            return
+        case ["--limits", file]:
+            limits_file(file)
             return
         case [("--stream" | "--canonical") as mode, directory, count]:
             pass

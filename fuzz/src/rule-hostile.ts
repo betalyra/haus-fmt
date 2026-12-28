@@ -384,12 +384,14 @@ function nest128(f: File): void {
 function deepText(f: File): void {
   const { r } = f
   const n = r.pick([1999, 2000, 2001, 2500, 5000, 20000, 100000])
+  // At most 39,000 of the longest one: a file beyond 1 MiB is another error (file-too-large).
+  const long = Math.min(n, 39_000)
   const cond = r.pick([
     () => `s is ${"(".repeat(n)}"a"${")".repeat(n)}`,
     () => `len(s) > ${"(".repeat(n)}0${")".repeat(n)}`,
     () => `${"not ".repeat(n)}(len(s) > 0)`,
     () => `len(s) > ${"- ".repeat(n)}1`,
-    () => `(${"if len(s) > 0 then 1 else ".repeat(n)}0) >= 0`,
+    () => `(${"if len(s) > 0 then 1 else ".repeat(long)}0) >= 0`,
     () => `len(s) > ${"(".repeat(n)}1 + ${"(".repeat(n)}2${")".repeat(n)}${")".repeat(n)}`,
     () => `s is ${"(".repeat(n)}("a" | ${"(".repeat(n)}"b"${")".repeat(n)})${")".repeat(n)}`,
     () => `s is {d: digit in 0..${"(".repeat(n)}9${")".repeat(n)}}`,
@@ -511,8 +513,6 @@ const alt = (xs: readonly Pt[]): Pt =>
 const star = (x: Pt): Pt => ({ s: `${bare(x, ["atom"])}*`, n: 1 + x.n, p: x.p, r: x.r, kind: "post" })
 const times = (x: Pt, k: number): Pt => ({ s: `${bare(x, ["atom"])}*${k}`, n: 1 + k * x.n, p: k * x.p, r: k * x.r, kind: "post" })
 const capture = (name: string, x: Pt): Pt => ({ s: `{${name}: ${x.s}}`, n: 1 + x.n, p: x.p, r: x.r, kind: "atom" })
-/** A reference to a named pattern: it counts its body. */
-const ref = (name: string, body: Pt): Pt => ({ ...body, s: name, kind: "atom" })
 /** The most uses of `x` a schema may load (§7.8). */
 const mostUses = (x: Pt) => Math.floor(BUDGET / cost(x))
 /** A comment for whoever reads a failing file: what its uses cost together. */

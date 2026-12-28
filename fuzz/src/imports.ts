@@ -22,8 +22,10 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
+import { mayShrink, noteFinding } from "./shrink-time.ts"
 import { parseSchemaFile, schemaFileAt } from "../../typescript/packages/haus/dist/index.js"
 import { nodeFiles } from "../../typescript/packages/haus/dist/node.js"
+import { claimFolder } from "./folder.ts"
 import { Rng } from "./generate.ts"
 import { external, inProcess, type LineRunner } from "./lines.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
@@ -361,7 +363,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const count = Number(args.count)
   const seed = Number(args.seed)
   const out = args.out!
-  mkdirSync(out, { recursive: true })
+  claimFolder(out)
   const wanted = args.runners!.split(",")
   const useLean = wanted.includes("lean")
   const runners: LineRunner[] = []
@@ -403,7 +405,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   }
   const shrink = (c: ImportCase, want: string): ImportCase => {
     let best = c
-    for (let round = 0; round < 40; round++) {
+    for (let round = 0; round < 40 && mayShrink(); round++) {
       const cands = smaller(best)
       if (cands.length === 0) break
       const rs = runAll(cands)
@@ -432,6 +434,7 @@ export async function run(argv: readonly string[]): Promise<number> {
       if (f) return void f.count++
       if (found.size >= MAX_SHRUNK) return void found.set(p, { c: cases[i]!, count: 1 })
       console.error(`disagreement: ${p}; shrinking`)
+      noteFinding(p)
       found.set(p, { c: shrink(cases[i]!, p), count: 1 })
     })
   }

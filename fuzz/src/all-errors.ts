@@ -22,11 +22,14 @@ import {
   arr, bytes as bytesVal, canonical, checkText, num, parseAll, parseSchemaFile, rec, str, variant,
   type CheckIssue, type SchemaFile, type Value,
 } from "../../typescript/packages/haus/dist/index.js"
+import { claimFolder } from "./folder.ts"
 import { Rng } from "./generate.ts"
-import { caseRecord, Generator, onlyNamed, type Env, type RecordPayload, type Type } from "./schema-gen.ts"
+import { Generator, onlyNamed, type Env, type RecordPayload, type Type } from "./schema-gen.ts"
 import { schemaTexts } from "./schema-runners.ts"
-import { runProgram, timeoutFor } from "./spawn.ts"
+import { eachOutcome } from "./batch.ts"
+import { attempted, runProgram, timeoutFor } from "./spawn.ts"
 import { STEP_BUDGET } from "./step-budget.ts"
+import { mayShrink } from "./shrink-time.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 const SCHEMA_DIRS = [
@@ -127,19 +130,12 @@ export const judged = (o: Outcome): Outcome =>
   o.kind === "ok" && o.issues.some((i) => i.code === STEP_BUDGET) ? { kind: "crash", reason: `CRASH: ${STEP_BUDGET}, a mistake in the binding` } : o
 
 function external(name: string, program: string, args: readonly string[]): AllErrorsRunner {
-  const runRange = (file: string, cases: readonly AllErrorsCase[]): Outcome[] => {
-    const part = `${file}.${name}`
-    writeFileSync(part, cases.map((c) => caseLine(c) + "\n").join(""))
-    const p = runProgram(name, program, [...args, part], timeoutFor(cases.length))
-    const lines = (p.stdout ?? "").split("\n").filter((l) => l !== "")
-    if (p.status === 0 && lines.length === cases.length) return lines.map(parseOutcome)
-    if (cases.length === 1) {
-      const why = p.error ? String(p.error) : p.signal ? `signal ${p.signal}` : `exit ${p.status}, ${lines.length} lines`
-      return [{ kind: "crash", reason: `CRASH (${why}): ${(p.stderr ?? "").trim().split("\n").slice(0, 3).join(" ").slice(0, 300)}` }]
-    }
-    const mid = cases.length >> 1
-    return [...runRange(file, cases.slice(0, mid)), ...runRange(file, cases.slice(mid))]
-  }
+  const runRange = (file: string, cases: readonly AllErrorsCase[]): Outcome[] =>
+    eachOutcome<AllErrorsCase, Outcome>(cases, (some) => {
+      const part = `${file}.${name}`
+      writeFileSync(part, some.map((c) => caseLine(c) + "\n").join(""))
+      return attempted(runProgram(name, program, [...args, part], timeoutFor(some.length)), some.length, parseOutcome)
+    }, (why) => ({ kind: "crash", reason: `CRASH (${why})` }))
   return { name, run: runRange }
 }
 
@@ -645,7 +641,7 @@ export function shrinkCase(
     } catch {}
   }
   if (value && patterns([withBytes(toBytes(canonical(value)))])[0] === targetPattern) {
-    for (let round = 0; round < 150; round++) {
+    for (let round = 0; round < 150 && mayShrink(); round++) {
       const seen = new Set<string>()
       const candidates = [...smaller(value)]
         .map(canonical)
@@ -663,7 +659,7 @@ export function shrinkCase(
   // Byte-level delta debugging (handles streams, syntax errors, invalid UTF-8).
   let best = c.bytes
   let size = Math.max(1, best.length >> 1)
-  for (let round = 0; round < 300 && best.length > 1; round++) {
+  for (let round = 0; round < 300 && best.length > 1 && mayShrink(); round++) {
     const candidates: AllErrorsCase[] = []
     for (let at = 0; at < best.length; at += size) {
       candidates.push(withBytes(Uint8Array.from([...best.subarray(0, at), ...best.subarray(at + size)])))
@@ -700,7 +696,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const seed = Number(args.seed)
   const out = args.out!
   const batchSize = Number(args.batch)
-  mkdirSync(out, { recursive: true })
+  claimFolder(out)
 
   // ── load schemas & build generators ────────────────────────
   const texts = schemaTexts(SCHEMA_DIRS)
