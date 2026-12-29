@@ -66,6 +66,8 @@ const SYNTAX_SCHEMA_CODES = new Set([
   'attribute-space',
   'attribute-on-spread',
   'row-parameter',
+  // `_` where a type goes.
+  'underscore-type',
   // Comments, whitespace and quoted keys are those of data files, with their
   // codes (spec §14).
   'unterminated-string',
