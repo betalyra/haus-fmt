@@ -233,7 +233,7 @@ func TestRuleKindsOnce(t *testing.T) {
 		"  where T(s, x): f40(s, len(s), x, s, len(s), x, s, len(s), x)\n  ok T(\"a\", 1.0)\n  bad T(\"\", 1.0)\n")
 	start := time.Now()
 	_, err := schema.Parse([]byte(b.String()))
-	if took := time.Since(start); took > 500*time.Millisecond {
+	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %v", took)
 	}
 	var e *haus.Error

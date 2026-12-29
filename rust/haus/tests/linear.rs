@@ -1,9 +1,10 @@
-//! Reading and writing take linear time on any input (spec §7, §9.8): four
-//! times the input takes about four times as long, never sixteen. Each case
-//! is timed at n and 4n (the best of five runs, each repeating the call
-//! until it lasts at least 20 ms, so that a coarse clock can't measure a
-//! fast call as nothing), and must take less than eight times as long at 4n:
-//! twice what linear time gives, half of what quadratic time does. A busy
+//! Reading and writing take linear time on any input (spec §7, §9.8):
+//! sixteen times the input takes about sixteen times as long, never 256.
+//! Each case is timed at n/4 and 4n (the best of five runs, each repeating
+//! the call until it lasts at least 20 ms, so that a coarse clock can't
+//! measure a fast call as nothing), and must take less than 64 times as long
+//! at 4n: four times what linear time gives, a quarter of what quadratic
+//! time does. Caches alone make linear work look up to twice as slow. A busy
 //! machine can slow one run down, so a case is measured up to three times;
 //! quadratic time fails every time. The inputs are the ones the parser and
 //! writers have fast paths and thresholds for: many keys, also keys made to
@@ -40,19 +41,19 @@ fn best<T, R>(input: &T, run: &impl Fn(&T) -> R) -> Duration {
         .unwrap_or_default()
 }
 
-/// `run` on `make(4 * n)` takes less than eight times as long as on `make(n)`.
+/// `run` on `make(4 * n)` takes less than 64 times as long as on `make(n / 4)`.
 fn linear<T, R>(what: &str, n: usize, make: impl Fn(usize) -> T, run: impl Fn(&T) -> R) {
-    let (small, large) = (make(n), make(4 * n));
+    let (small, large) = (make(n / 4), make(4 * n));
     // Warm up both sizes.
     drop((run(&small), run(&large)));
     let measure = || {
         let (t1, t4) = (best(&small, &run), best(&large, &run));
         (t1, t4, t4.as_secs_f64() / t1.as_secs_f64().max(1e-9))
     };
-    let tries: Vec<_> = std::iter::repeat_with(measure).take(3).take_while(|&(_, _, ratio)| ratio >= 8.0).collect();
+    let tries: Vec<_> = std::iter::repeat_with(measure).take(3).take_while(|&(_, _, ratio)| ratio >= 64.0).collect();
     if tries.len() == 3 {
         let shown: Vec<String> = tries.iter().map(|(t1, t4, r)| format!("{t1:?} and {t4:?} ({r:.1}×)")).collect();
-        panic!("{what}: n = {n} and 4n took {}", shown.join(", "));
+        panic!("{what}: {} and {} took {}", n / 4, 4 * n, shown.join(", "));
     }
 }
 

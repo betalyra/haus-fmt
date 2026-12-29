@@ -2,8 +2,9 @@
 as go/linear_test.go checks for Go: a duplicate-key check that scans a list, rereading the text
 from every error, or copying a container at every level would make crafted inputs quadratic.
 
-Each case runs at n and at 4n; linear time grows about 4x, quadratic 16x, and the test asks for
-less than 8x. The best of a few runs of each counts, and a busy machine gets a few more tries.
+Each case runs at n / 4 and at 4n; linear time grows about 16x, quadratic 256x, and the test asks for
+less than 64x: caches alone make linear work look up to twice as slow at the larger size, so the limit
+is far from both. The best of a few runs of each counts, and a busy machine gets a few more tries.
 """
 
 from __future__ import annotations
@@ -52,16 +53,16 @@ def fastest(f: Callable[[], object]) -> float:
 
 
 def assert_linear(n: int, work: Callable[[int], Callable[[], object]]) -> None:
-    small, large = work(n), work(4 * n)
+    small, large = work(n // 4), work(4 * n)
     # Warm up both sizes: caches (of key texts, compiled patterns) are filled before anything is timed.
     small()
     large()
     ratio = 0.0
     for _ in range(TRIES):
         ratio = fastest(large) / max(fastest(small), 1e-6)
-        if ratio < 8:
+        if ratio < 64:
             return
-    pytest.fail(f"4x the input took {ratio:.1f}x the time")
+    pytest.fail(f"16x the input took {ratio:.1f}x the time")
 
 
 def joined(n: int, open_: str, close: str, entry: Callable[[int], str]) -> str:

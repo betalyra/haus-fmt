@@ -618,8 +618,9 @@ type G a = { x: a }|}
   ok "quote: bytes that aren't UTF-8 are U+FFFD" (Error.quote "a\xffb\xc0" = "a\xEF\xBF\xBDb\xEF\xBF\xBD");
   ok "quote: bidi and U+2028 escaped" (Error.quote "\xe2\x80\xae\xe2\x80\xa8" = "\\u{202E}\\u{2028}");
   let long = String.make 50_000_000 'x' in
-  let c, t = timed (fun () -> String.length (Error.quote long)) in
-  ok "quote: constant cost on 50 MB" (c = 42 && t < 0.01);
+  let runs = List.init 5 (fun _ -> timed (fun () -> String.length (Error.quote long))) in
+  (* the fastest: anything else that runs can take one of them longer *)
+  ok "quote: constant cost on 50 MB" (List.for_all (fun (c, _) -> c = 42) runs && List.exists (fun (_, t) -> t < 0.01) runs);
 
   (* the load cost of a schema (spec §14): one budget for every file *)
   let p1024 = {|pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4|} in

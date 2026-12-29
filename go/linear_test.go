@@ -47,18 +47,20 @@ func fastest(f func()) time.Duration {
 	return best
 }
 
-// assertLinear checks that work(4n) takes less than 8× work(n).
+// assertLinear checks that work(4n) takes less than 64× work(n/4): linear time
+// grows about 16×, quadratic 256×. Caches alone make linear work look up to twice
+// as slow at the larger size, so the limit is far from both.
 func assertLinear(t *testing.T, n int, work func(n int) func()) {
 	t.Helper()
-	small, large := work(n), work(4*n)
+	small, large := work(n/4), work(4*n)
 	var ratio float64
 	for range linearTries {
 		ratio = float64(fastest(large)) / float64(max(fastest(small), time.Microsecond))
-		if ratio < 8 {
+		if ratio < 64 {
 			return
 		}
 	}
-	t.Errorf("4× the input took %.1f× the time", ratio)
+	t.Errorf("16× the input took %.1f× the time", ratio)
 }
 
 // parsing returns a function that parses text, which must parse.

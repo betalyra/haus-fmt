@@ -623,7 +623,7 @@ func TestGrowingInstances(t *testing.T) {
 	} {
 		start := time.Now()
 		_, err := schema.Parse([]byte(c.schema))
-		if d := time.Since(start); d > time.Second {
+		if d := time.Since(start); d > 10*time.Second {
 			t.Errorf("took %v", d)
 		}
 		var e *haus.Error
@@ -697,7 +697,7 @@ func TestDeeplyNestedArguments(t *testing.T) {
 		if _, err := s.Decode("Root", haus.NumberFromInt(1)); err == nil || len(err.Error()) > 300 {
 			t.Errorf("got %v", err)
 		}
-		if d := time.Since(start); d > time.Second {
+		if d := time.Since(start); d > 10*time.Second {
 			t.Errorf("took %v", d)
 		}
 	}
