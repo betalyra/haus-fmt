@@ -38,7 +38,7 @@ import {
 } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
 import { applyCodec, entries, idOf, listedOnly, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
-import { BARE_TAG, CLOSED, NESTED, NUMBER, RULE, SECRET, STRICT, UUID, VALUES, type RuleCheck } from "./convert.js"
+import { BARE_TAG, CLOSED, EMPTY_RECORD, NESTED, NUMBER, RULE, SECRET, STRICT, UUID, VALUES, type RuleCheck } from "./convert.js"
 import { CODE, schemaErrorOf } from "./errors.js"
 import { unwrapUuid, UUID_ID } from "./uuid.js"
 
@@ -371,7 +371,8 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
         const fs = as ? namedCaseFields(record) : fields(record.fields)
         // A payload with a field `_tag` can't put its fields beside the tag: they go in `value`.
         if (nestsPayload(record.fields)) return Schema.TaggedStruct(c.tag, { value: closed(Schema.Struct(fs)) }).annotate({ [NESTED]: true })
-        return closed(Schema.TaggedStruct(c.tag, fs))
+        const struct = closed(Schema.TaggedStruct(c.tag, fs))
+        return record.fields.length === 0 ? struct.annotate({ [EMPTY_RECORD]: true }) : struct
       }
       case "positional":
         cost.step(c.payload.items.length)

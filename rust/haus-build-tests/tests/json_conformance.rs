@@ -9,6 +9,8 @@
 //! - `Err { type, json, code, path?, hides? }`: reading `json` fails with the error
 //!   code `code` (spec §17), at `path` in the JSON if the case gives one
 //!   (spec §16.3 "Places").
+//! - `Err { type, input, code, path }`: `input` decodes, and writing the result
+//!   (with revealSecrets) fails with `code`, at `path` in the haus value.
 //!
 //! JSON is compared as data: member order and whitespace don't matter, and
 //! numbers compare by their text.
@@ -20,6 +22,7 @@ mod suite {
 use haus::{Json, Value, canonical};
 use std::fs;
 use std::path::Path;
+use suite::schema_based::Unwritten;
 
 /// JSON with every object's members sorted, to compare as data.
 fn sorted(mut json: Json) -> Json {
@@ -48,6 +51,7 @@ enum Kind {
 struct Case {
     kind: Kind,
     ty: String,
+    /// Empty for an `Err` whose `input` can't be written.
     json: String,
     input: Option<Value>,
     output: Option<Value>,
@@ -82,9 +86,12 @@ impl Case {
             _ => vec![],
         };
         Ok(Case {
-            kind,
             ty: text("type")?,
-            json: text("json")?,
+            json: match (&kind, fields.get("json"), fields.get("input")) {
+                (Kind::Err, None, Some(_)) => String::new(),
+                _ => text("json")?,
+            },
+            kind,
             input: fields.get("input").cloned(),
             output: fields.get("output").cloned(),
             code: text("code").ok(),
@@ -100,7 +107,10 @@ impl Case {
             Kind::Read => "Read",
             Kind::Err => "Err",
         };
-        format!("{kind} {} {}", self.ty, self.json)
+        match (&self.kind, &self.input) {
+            (Kind::Err, Some(input)) => format!("{kind} {} {}", self.ty, canonical(input)),
+            _ => format!("{kind} {} {}", self.ty, self.json),
+        }
     }
 
     /// None if the case passes, what went wrong otherwise.
@@ -116,7 +126,8 @@ impl Case {
             (Kind::Ok, Some(input), output) => {
                 let (written, refused) = match suite::schema_based::write(&self.ty, input) {
                     None => return Some(format!("no type {}", self.ty)),
-                    Some(Err(e)) => return Some(e),
+                    Some(Err(Unwritten::Input(e))) => return Some(format!("can't decode the input: {e}")),
+                    Some(Err(Unwritten::Value(e))) => return Some(format!("can't write it as JSON: {e}")),
                     Some(Ok(written)) => written,
                 };
                 // Without revealSecrets: refused at one of its secrets, or written as with it.
@@ -138,6 +149,17 @@ impl Case {
                 }
             }
             (Kind::Read, _, Some(output)) => expect_read(output),
+            (Kind::Err, Some(input), None) => match suite::schema_based::write(&self.ty, input) {
+                None => Some(format!("no type {}", self.ty)),
+                Some(Ok((written, _))) => Some(format!("written as {written}, expected an error")),
+                Some(Err(Unwritten::Input(e))) => Some(format!("can't decode the input: {e}")),
+                Some(Err(Unwritten::Value(e))) => {
+                    let (got, want) =
+                        ((e.code.as_str(), e.whole_place()), (self.code.as_deref(), self.path.as_deref()));
+                    (want != (Some(got.0), Some(got.1.as_str())))
+                        .then(|| format!("fails with {got:?} ({e}), expected {want:?}"))
+                }
+            },
             (Kind::Err, None, None) => match read() {
                 Ok(Ok(v)) => Some(format!("read as {}, expected an error", canonical(&v))),
                 Ok(Err(e)) if e.code().map(|c| c.as_str()) != self.code.as_deref() => {

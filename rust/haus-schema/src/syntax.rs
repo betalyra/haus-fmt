@@ -238,8 +238,6 @@ pub struct Spread {
     pub name: String,
     pub at: usize,
     pub pos: usize,
-    /// Attributes written before it, which `check` rejects.
-    pub attrs: Vec<Attribute>,
 }
 
 impl Ty {
@@ -710,6 +708,11 @@ impl<'t> Parser<'t> {
         }
         let closed = self.eat_keyword("closed")?;
         if !closed && let Some(name) = self.param()? {
+            if name == "_" {
+                let reason =
+                    "types are open by default, so there is no _: write < > for any tag, or use a type parameter";
+                return Err((pos, Code::UnderscoreType, reason.into()));
+            }
             return Ok(Some(Ty::Param { name, pos }));
         }
         match self.rest().as_bytes().first() {
@@ -747,7 +750,7 @@ impl<'t> Parser<'t> {
         loop {
             let attrs = self.attributes()?;
             if self.starts_with("...") {
-                spreads.push(self.spread(attrs, fields.len())?);
+                spreads.push(self.spread(&attrs, fields.len())?);
             } else {
                 let pos = self.at;
                 let Some(key) = self.key()? else {
@@ -791,7 +794,7 @@ impl<'t> Parser<'t> {
             let attrs = self.attributes()?;
             let pos = self.at;
             if self.starts_with("...") {
-                spreads.push(self.spread(attrs, cases.len())?);
+                spreads.push(self.spread(&attrs, cases.len())?);
             } else if let Some(tag) = self.upper()? {
                 cases.push(Case { tag, payload: self.atoms()?, pos, attrs });
             } else if !attrs.is_empty() {
@@ -809,13 +812,23 @@ impl<'t> Parser<'t> {
         Ok(Ty::Variant { closed, cases, spreads, pos })
     }
 
-    /// `...Name`, after `at` entries of its own; [`check`] rejects a lower-case `...r`. One token
+    /// `...Name`, after `at` entries of its own, without `attrs`. One token
     /// (spec §14): no whitespace, line break or comment between `...` and the name, `schema-syntax` after `...`.
-    fn spread(&mut self, attrs: Vec<Attribute>, at: usize) -> Result<Spread, Fail> {
+    fn spread(&mut self, attrs: &[Attribute], at: usize) -> Result<Spread, Fail> {
+        if let Some(a) = attrs.first() {
+            let reason = "a spread can't have attributes: the fields or tags it copies keep their own";
+            return Err((a.pos, Code::AttributeOnSpread, reason.into()));
+        }
         self.at += "...".len();
         let pos = self.at;
         match self.word(|b| !b.is_ascii_digit())? {
-            Some(name) => Ok(Spread { name, at, pos, attrs }),
+            Some(name) if name.starts_with(|c: char| c.is_ascii_uppercase()) => Ok(Spread { name, at, pos }),
+            Some(name) => {
+                let name = quote(&name);
+                let reason =
+                    format!("row parameters (...{name}) aren't supported; spread a named type instead: ...UserEvent");
+                Err((pos, Code::RowParameter, reason))
+            }
             None => self.fail(SPREAD_ONE_WORD),
         }
     }
@@ -933,34 +946,8 @@ fn check(file: &File) -> Result<(Vec<Fail>, usize), Fail> {
         }
     }
     fn ty(t: &Ty) -> Result<(), Fail> {
-        let rows = match t {
-            Ty::Record { spreads, .. } | Ty::Variant { spreads, .. } => spreads.as_slice(),
-            _ => &[],
-        };
-        if let Some(s) = rows.iter().find(|s| !s.name.starts_with(|c: char| c.is_ascii_uppercase())) {
-            return Err((
-                s.pos,
-                Code::RowParameter,
-                format!(
-                    "row parameters (...{}) aren't supported; spread a named type instead: ...UserEvent",
-                    quote(&s.name)
-                ),
-            ));
-        }
-        if let Some((s, a)) = rows.iter().find_map(|s| s.attrs.first().map(|a| (s, a))) {
-            return Err((
-                a.pos,
-                Code::AttributeOnSpread,
-                format!("a spread can't have attributes; the fields or tags of {} keep their own", quote(&s.name)),
-            ));
-        }
         match t {
             Ty::Name { args, .. } => args.iter().try_for_each(ty),
-            Ty::Param { name, pos } if name == "_" => Err((
-                *pos,
-                Code::UnderscoreType,
-                "types are open by default, so there is no _: write < > for any tag, or use a type parameter".into(),
-            )),
             Ty::Param { .. } => Ok(()),
             Ty::Record { fields, .. } => match first_duplicate(fields.iter().map(|f| (f.key.as_str(), f.pos))) {
                 Some((key, pos)) => Err((pos, Code::DuplicateField, format!("duplicate field {}", quote(key)))),

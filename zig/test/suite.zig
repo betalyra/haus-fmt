@@ -963,8 +963,18 @@ fn schemaJsonCase(arena: Allocator, s: *const haus.schema.Schema, case: haus.Var
     const fields = case.args[0];
     const type_name = get(fields, "type").?.string;
     const def = s.get(type_name) orelse return try std.fmt.allocPrint(arena, "no type {s}", .{type_name});
-    const json_text = get(fields, "json").?.string;
     var d: haus.Diagnostic = .{};
+    if (get(fields, "json") == null) {
+        // An `Err` with an `input`: it decodes, and can't be written.
+        const input = get(fields, "input").?;
+        const decoded = haus.decoding.decode(arena, def, input, .{ .diagnostic = &d }) catch return try std.fmt.allocPrint(arena, "{s}: input rejected: {f}", .{ type_name, d });
+        if (haus.json.toJson(arena, def, decoded, .{ .diagnostic = &d, .reveal_secrets = true })) |written| {
+            return try std.fmt.allocPrint(arena, "{s}: wrote {s}, want {s}", .{ type_name, written, get(fields, "code").?.string });
+        } else |_| {}
+        if (try errMismatch(arena, &d, fields)) |why| return try std.fmt.allocPrint(arena, "{s} {s}: {s}", .{ type_name, try canon(arena, input), why });
+        return null;
+    }
+    const json_text = get(fields, "json").?.string;
     if (std.mem.eql(u8, case.tag, "Ok")) {
         const input = get(fields, "input").?;
         const decoded = haus.decoding.decode(arena, def, input, .{ .diagnostic = &d }) catch return try std.fmt.allocPrint(arena, "{s}: input rejected: {f}", .{ type_name, d });

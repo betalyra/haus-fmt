@@ -56,10 +56,9 @@ type caseDef struct {
 }
 
 type spreadDef struct {
-	name  string
-	at    int // own fields or cases before it
-	pos   int
-	attrs []attribute // rejected: a spread has no attributes
+	name string
+	at   int // own fields or cases before it
+	pos  int
 }
 
 // attribute is @name or @name(value, …) (spec §14).
@@ -845,14 +844,22 @@ func (p *parser) atom() (*ty, *synErr) {
 		if endsType(w) {
 			return nil, nil
 		}
+		if w == "_" {
+			return nil, failAt(pos, haus.CodeUnderscoreType,
+				"types are open by default, so there is no _: write < > for any tag, or use a type parameter")
+		}
 		p.pos += len(w)
 		return &ty{kind: tyParam, name: w, pos: pos}, p.ws()
 	}
 	return nil, nil
 }
 
-// spread reads ...Name (a lowercase name is read too, for check to reject).
+// spread reads ...Name, before which no attributes may stand.
 func (p *parser) spread(at int, attrs []attribute) (spreadDef, *synErr) {
+	if len(attrs) > 0 {
+		return spreadDef{}, failAt(attrs[0].pos, haus.CodeAttributeOnSpread,
+			"a spread can't have attributes: the fields or tags it copies keep their own")
+	}
 	// ...Name is one token: nothing may come between the dots and the name (spec §14).
 	p.pos += 3
 	pos := p.pos
@@ -861,8 +868,12 @@ func (p *parser) spread(at int, attrs []attribute) (spreadDef, *synErr) {
 			"expected a type name right after '...', with nothing between: ...UserEvent, found %s", p.found(p.pos))
 	}
 	name := p.peekWord()
+	if !isUpper(name[0]) {
+		return spreadDef{}, failAt(pos, haus.CodeRowParameter,
+			"row parameters (...%s) aren't supported; spread a named type instead: ...UserEvent", name)
+	}
 	p.pos += len(name)
-	return spreadDef{name: name, at: at, pos: pos, attrs: attrs}, p.ws()
+	return spreadDef{name: name, at: at, pos: pos}, p.ws()
 }
 
 func (p *parser) record(closed bool) (*ty, *synErr) {
@@ -1128,29 +1139,12 @@ func check(f *file) (err *synErr) {
 }
 
 func checkTy(t *ty) *synErr {
-	for _, s := range t.spreads {
-		if !isUpper(s.name[0]) {
-			return failAt(s.pos, haus.CodeRowParameter,
-				"row parameters (...%s) aren't supported; spread a named type instead: ...UserEvent", s.name)
-		}
-	}
-	for _, s := range t.spreads {
-		if len(s.attrs) > 0 {
-			return failAt(s.attrs[0].pos, haus.CodeAttributeOnSpread,
-				"a spread can't have attributes; the fields or tags of %s keep their own", s.name)
-		}
-	}
 	switch t.kind {
 	case tyName:
 		for _, a := range t.args {
 			if err := checkTy(a); err != nil {
 				return err
 			}
-		}
-	case tyParam:
-		if t.name == "_" {
-			return failAt(t.pos, haus.CodeUnderscoreType,
-				"types are open by default, so there is no _: write < > for any tag, or use a type parameter")
 		}
 	case tyRecord:
 		seen := map[string]bool{}

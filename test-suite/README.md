@@ -126,8 +126,8 @@ format holds a value built in code. What happens when one is built (spec §7,
   a value at every default limit (256 levels, 1000-digit integers) is
   written and read back by a reader with the default limits;
 - in a binding whose language can't keep code from changing a value: a value
-  changed after it was built (an array that contains itself, an element
-  added) gives `value-changed`, and never a hang;
+  changed after it was built (an array that contains itself) gives
+  `value-changed`, and never a hang, a stack overflow or a crash;
 - encoding objects of the program whose parts share each other:
   `text-too-long` at `$`, and `cyclic-value` for one that contains itself.
 
@@ -252,6 +252,8 @@ haus, with JSON text in strings:
   decoded value), or, without `secrets`, gives `json` too (spec §15, "Encoding
   a secret").
   `Read { type, json, output }`: reading `json` gives `output`.
+  `Err { type, input, code, path }`: `input` decodes, and writing it (with
+  `revealSecrets`) fails with `code`, at `path` in the haus value.
   `Err { type, json, code }`: reading fails, with the error code `code`.
 - `self-describing.cases.haus`: self-describing JSON, without a type (`Ok { input, json }`, `Err { json, code }`).
   Every `valid/NAME.jsonl` is a case too, one envelope per value of the file.

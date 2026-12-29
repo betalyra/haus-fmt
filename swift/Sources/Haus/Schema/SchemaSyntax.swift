@@ -88,8 +88,6 @@ struct SpreadDef {
     /// The own fields or cases before it.
     let at: Int
     let pos: Int
-    /// Rejected: a spread has no attributes.
-    let attrs: [Attribute]
 }
 
 /// `@name` or `@name(value, …)` (spec §14).
@@ -622,6 +620,11 @@ struct SchemaParser {
                 }
             }
             if isReservedWord(w) { return nil }
+            if w == "_" {
+                throw SchemaFailure(
+                    at, .underscoreType,
+                    "types are open by default, so there is no _: write < > for any tag, or use a type parameter")
+            }
             pos += w.utf8.count
             try ws()
             return .leaf(TypeExpr(.param(w), pos: at))
@@ -640,9 +643,13 @@ struct SchemaParser {
         return t
     }
 
-    /// `...Name` (a lowercase name is read too, for the checks to reject).
+    /// `...Name`, before which no attributes may stand.
     @inline(never)
     mutating func spread(at: Int, _ attrs: [Attribute]) throws(SchemaFailure) -> SpreadDef {
+        if let a = attrs.first {
+            throw SchemaFailure(
+                a.pos, .attributeOnSpread, "a spread can't have attributes: the fields or tags it copies keep their own")
+        }
         // `...Name` is one token: nothing may come between the dots and the name (spec §14).
         pos += 3
         let start = pos
@@ -652,9 +659,14 @@ struct SchemaParser {
                 "expected a type name right after '...', with nothing between: ...UserEvent, found \(found(pos))")
         }
         let name = peekWord()
+        guard isUpper(c) else {
+            throw SchemaFailure(
+                start, .rowParameter,
+                "row parameters (...\(name)) aren't supported; spread a named type instead: ...UserEvent")
+        }
         pos += name.utf8.count
         try ws()
-        return SpreadDef(name: name, at: at, pos: start, attrs: attrs)
+        return SpreadDef(name: name, at: at, pos: start)
     }
 
     mutating func record(closed: Bool) throws(SchemaFailure) -> TypeExpr {

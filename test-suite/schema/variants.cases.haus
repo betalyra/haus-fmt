@@ -74,3 +74,22 @@ Err { type: "Node", input: { s: S(1) }, code: "wrong-payload", path: "$.s" },
 // A Map argument is positional: its entries are steps from the argument, $[0].
 Ok { type: "MapBox", input: Box({ a: 1 }) },
 Err { type: "MapBox", input: Box { a: "x" }, code: "type-mismatch", path: "$[0].a" },
+
+// ── a case with an empty record takes a record; one without a payload takes none ──
+Ok { type: "Hollow", input: Full {} },
+Ok { type: "Hollow", input: Full { x: 1 }, output: Full {} },
+Ok { type: "Hollow", input: Shut {} },
+Ok { type: "Hollow", input: Bare },
+Err { type: "Hollow", input: Full, code: "wrong-payload", path: "$" },
+Err { type: "Hollow", input: Full(1), code: "wrong-payload", path: "$" },
+Err { type: "Hollow", input: Shut, code: "wrong-payload", path: "$" },
+Err { type: "Hollow", input: Shut { x: 1 }, code: "unknown-field", path: "$.x" },
+Err { type: "Hollow", input: Bare {}, code: "wrong-payload", path: "$" },
+
+// ── a payload that lists `_tag`: its fields are the variant's own, whatever other fields the data has ──
+Ok { type: "Parity", input: Odd { _tag: 1, x: { y: 2 } } },
+Ok { type: "Parity", input: Odd { _tag: 1, value: 2 }, output: Odd { _tag: 1 } },
+Err { type: "Parity", input: Odd { _tag: "a" }, code: "type-mismatch", path: "$._tag" },
+Err { type: "Parity", input: Odd { _tag: "a", value: 1 }, code: "type-mismatch", path: "$._tag" },
+Err { type: "Parity", input: Odd { _tag: 1, value: { x: 1 }, x: { y: "a" } }, code: "type-mismatch", path: "$.x.y" },
+Err { type: "Parity", input: Odd { value: { _tag: 1 } }, code: "missing-field", path: "$" },

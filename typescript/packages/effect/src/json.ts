@@ -14,7 +14,7 @@
  */
 import type { JsonCase, JsonRecordType, JsonType } from "@haus-fmt/haus/internal"
 import { Option, SchemaAST } from "effect"
-import { BARE_TAG, CLOSED, DECIMAL, declarationId, members, NESTED, NUMBER, POSITIONAL, PRELUDE_TAG, SECRET, tagOf, UNKNOWN_TAG, UUID, VALUE, VALUES } from "./convert.js"
+import { BARE_TAG, CLOSED, DECIMAL, declarationId, EMPTY_RECORD, members, NESTED, NUMBER, POSITIONAL, PRELUDE_TAG, SECRET, tagOf, UNKNOWN_TAG, UUID, VALUE, VALUES } from "./convert.js"
 
 type AST = SchemaAST.AST
 
@@ -142,7 +142,7 @@ const variantCase = (ast: SchemaAST.Objects): JsonCase => {
     const payload = value === undefined ? undefined : jsonTypeOf(value)
     return payload?.kind === "record" ? { kind: "record", record: payload } : { kind: "positional", items: [none("a nested case without a record")] }
   }
-  if (props.length === 0 && ast.indexSignatures.length === 0) return unit
+  if (props.length === 0 && ast.indexSignatures.length === 0 && ast.annotations?.[EMPTY_RECORD] !== true) return unit
   if (ast.annotations?.[POSITIONAL] === true) return { kind: "positional", items: props.map((p) => jsonTypeOf(p.type)) }
   return { kind: "record", record: record(ast, true) }
 }
@@ -168,6 +168,19 @@ const union = (ast: SchemaAST.Union): JsonType => {
   return none("a union that isn't a haus variant (tagged structs and tag literals)")
 }
 
+/**
+ * The Maybes by the schema inside them. An annotation (a type's other name, `type Used = T`) copies a schema's first
+ * level: the copy of a Maybe that is inside itself (`type T = Maybe T`) is that Maybe, and not another one around it.
+ */
+const maybes = new WeakMap<AST, JsonType>()
+const maybeOf = (item: AST): JsonType => {
+  const known = maybes.get(item)
+  if (known !== undefined) return known
+  const maybe: JsonType = { kind: "maybe", item: jsonTypeOf(item) }
+  maybes.set(item, maybe)
+  return maybe
+}
+
 const declaration = (ast: SchemaAST.Declaration): JsonType => {
   const id = Option.getOrUndefined(declarationId(ast))
   const [param] = ast.typeParameters
@@ -181,7 +194,7 @@ const declaration = (ast: SchemaAST.Declaration): JsonType => {
     case "effect/schema/DateTimeZoned":
       return { kind: "time", tag: "ZonedDateTime" }
     case "effect/schema/Option":
-      return param ? { kind: "maybe", item: jsonTypeOf(param) } : none("Schema.Option without its type")
+      return param ? maybeOf(param) : none("Schema.Option without its type")
     case "effect/schema/Redacted": {
       const type = ast.annotations?.[SECRET]
       return param ? { kind: "secret", item: jsonTypeOf(param), expected: typeof type === "string" ? type : "a valid value" } : none("Schema.Redacted without its type")

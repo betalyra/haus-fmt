@@ -129,6 +129,7 @@ pub fn generate(file: &File, input: &Input) -> Result<TokenStream, Error> {
         input,
         recursion: recursion(&defs, input.imports),
         cyclic: cyclic_aliases(&defs),
+        used_params: used_params(&defs),
         tagged_maybes: tagged_maybes(&defs),
         defs,
         names: file.types.iter().map(|d| d.name.clone()).collect(),
@@ -590,6 +591,8 @@ struct Gen<'a> {
     /// Aliases that refer to themselves (`type Loop = Maybe Loop`): Rust
     /// type aliases can't, so they are newtypes.
     cyclic: HashSet<&'a str>,
+    /// See [`used_params`].
+    used_params: HashMap<&'a str, HashSet<&'a str>>,
     /// The `Maybe`s that always use the tagged form in JSON, by position.
     tagged_maybes: HashSet<usize>,
     codecs: HashMap<&'a str, TokenStream>,
@@ -986,8 +989,7 @@ impl<'a> Gen<'a> {
             return self.fail(def.pos, Code::InvalidParameter, reason);
         }
         // An alias may leave one out, a struct or an enum may not.
-        let mut used = HashSet::new();
-        params_in(&def.ty, &mut used);
+        let used = &self.used_params[def.name.as_str()];
         let alias = matches!(def.ty, Ty::Name { .. }) && !self.cyclic.contains(def.name.as_str());
         match def.params.iter().find(|p| !alias && !used.contains(p.as_str())) {
             Some(p) => {
@@ -1921,7 +1923,64 @@ fn deprecated<'a>(lists: impl IntoIterator<Item = &'a [Attribute]>) -> TokenStre
     }
 }
 
-/// The parameters a type expression uses.
+/// The parameters that each type uses, as Rust counts it: `a` isn't used in
+/// `type T a = Maybe (T a)`, nor by a name given it that doesn't use it.
+fn used_params<'a>(defs: &HashMap<&'a str, &'a TypeDef>) -> HashMap<&'a str, HashSet<&'a str>> {
+    type Used<'a> = HashMap<&'a str, HashSet<&'a str>>;
+    fn visit<'a>(ty: &'a Ty, defs: &HashMap<&'a str, &'a TypeDef>, used: &Used<'a>, out: &mut HashSet<&'a str>) {
+        match ty {
+            Ty::Param { name, .. } => {
+                out.insert(name);
+            }
+            Ty::Name { name, args, .. } => match defs.get(name.as_str()) {
+                Some(def) => {
+                    let taken = |p: &String| used[name.as_str()].contains(p.as_str());
+                    args.iter().zip(&def.params).filter(|(_, p)| taken(p)).for_each(|(a, _)| visit(a, defs, used, out));
+                }
+                None => args.iter().for_each(|a| visit(a, defs, used, out)),
+            },
+            Ty::Record { fields, .. } => fields.iter().for_each(|f| visit(&f.ty, defs, used, out)),
+            Ty::Variant { cases, .. } => {
+                cases.iter().flat_map(|c| &c.payload).for_each(|t| visit(t, defs, used, out));
+            }
+        }
+    }
+    fn names<'a>(ty: &'a Ty, out: &mut Vec<&'a str>) {
+        match ty {
+            Ty::Param { .. } => {}
+            Ty::Name { name, args, .. } => {
+                if !args.is_empty() {
+                    out.push(name);
+                }
+                args.iter().for_each(|a| names(a, out));
+            }
+            Ty::Record { fields, .. } => fields.iter().for_each(|f| names(&f.ty, out)),
+            Ty::Variant { cases, .. } => cases.iter().flat_map(|c| &c.payload).for_each(|t| names(t, out)),
+        }
+    }
+    let mut users: HashMap<&str, Vec<&'a TypeDef>> = HashMap::new();
+    for def in defs.values() {
+        let mut given = vec![];
+        names(&def.ty, &mut given);
+        given.into_iter().for_each(|name| users.entry(name).or_default().push(def));
+    }
+    let mut used: Used<'a> = defs.keys().map(|name| (*name, HashSet::new())).collect();
+    // One more look at a type each time that one it names turns out to use another parameter.
+    let mut waiting: Vec<&TypeDef> = defs.values().copied().filter(|d| !d.params.is_empty()).collect();
+    while let Some(def) = waiting.pop() {
+        let mut now = HashSet::new();
+        visit(&def.ty, defs, &used, &mut now);
+        let before = used.get_mut(def.name.as_str()).expect("every type has an entry");
+        if now.len() > before.len() {
+            *before = now;
+            let again = users.get(def.name.as_str()).into_iter().flatten().filter(|d| !d.params.is_empty());
+            waiting.extend(again);
+        }
+    }
+    used
+}
+
+/// The parameters a type expression names.
 pub(crate) fn params_in<'a>(ty: &'a Ty, out: &mut HashSet<&'a str>) {
     match ty {
         Ty::Param { name, .. } => {

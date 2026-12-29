@@ -314,8 +314,8 @@ test "conformance: json/schema-based.cases.haus" {
                                 match try to_schema_json(schema, di, dec, true, lim) {
                                     .Ok(_) => failures.push("sb[${idx}] ErrWrite(${tname}): expected ${want_code}, got Ok")
                                     .Err(e) => {
-                                        if e.code != want_code {
-                                            failures.push("sb[${idx}] ErrWrite(${tname}): got ${e.code}, want ${want_code}")
+                                        if e.code != want_code || e.path != want_path {
+                                            failures.push("sb[${idx}] ErrWrite(${tname}): got ${e.code} at ${e.path}, want ${want_code} at ${want_path}")
                                         }
                                     }
                                 }

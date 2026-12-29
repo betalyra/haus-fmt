@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
-  canonical, compileSchemaFile, equals, equalsJson, errorCode, formatPath, fromHausJson, fromHausJsonLines, HausDecodeError, HausRuleRejectedError, HausSyntaxError, importJson, parseAll, parseJson,
+  canonical, compileSchemaFile, equals, equalsJson, errorCode, formatPath, fromHausJson, fromHausJsonLines, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausSyntaxError, importJson, parseAll, parseJson,
   stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, type Json, type Value,
 } from "../src/index.js"
 import * as h from "../src/schema.js"
@@ -18,6 +18,7 @@ interface Case {
   readonly type?: string
   readonly input?: Value
   readonly output?: Value
+  /** Not there in an `Err` whose `input` can't be written; `""` then. */
   readonly json: string
   /** For `Err`: the error code (spec §17). */
   readonly code?: string
@@ -39,8 +40,8 @@ const cases = (text: string): Case[] =>
     const field = (k: string) => f.get(k)
     const type = field("type")
     const json = field("json")
-    if (json?.kind !== "string") throw new Error(`not a case: ${canonical(v)}`)
     const input = field("input")
+    if (json?.kind !== "string" && (v.tag !== "Err" || input === undefined)) throw new Error(`not a case: ${canonical(v)}`)
     const output = field("output") ?? input
     const code = field("code")
     const path = field("path")
@@ -56,10 +57,10 @@ const cases = (text: string): Case[] =>
       ...(type?.kind === "string" ? { type: type.value } : {}),
       ...(input ? { input } : {}),
       ...(output ? { output } : {}),
-      json: json.value,
+      json: json?.kind === "string" ? json.value : "",
       ...(code?.kind === "string" ? { code: code.value } : {}),
       ...(path?.kind === "string" ? { path: path.value } : {}),
-      name: `${v.tag} ${type?.kind === "string" ? type.value + " " : ""}${json.value}`,
+      name: `${v.tag} ${type?.kind === "string" ? type.value + " " : ""}${json?.kind === "string" ? json.value : canonical(input!)}`,
     }
   })
 
@@ -78,6 +79,18 @@ const rejects = (f: () => unknown, c: Case) => {
     checkHides(e, c.hides)
     // An error in the text has a line and column, and no path: it is at `$` (spec §8).
     if (c.path !== undefined) expect(e instanceof HausSyntaxError ? "$" : formatPath((e as HausDecodeError | HausRuleRejectedError).path), String(e)).toBe(c.path)
+    return
+  }
+  throw new Error("expected an error")
+}
+
+/** The value decodes, and can't be written: the error's place is in the haus value. */
+const unwritable = (write: () => unknown, c: Case) => {
+  try {
+    write()
+  } catch (e) {
+    expect(e, String(e)).toBeInstanceOf(HausEncodeError)
+    expect(`${errorCode(e)} ${formatPath((e as HausEncodeError).path)}`, String(e)).toBe(`${c.code} ${c.path}`)
     return
   }
   throw new Error("expected an error")
@@ -104,7 +117,8 @@ describe("schema-based (spec §16.3)", () => {
         expect(canonical(h.encode(s, h.fromJson(s, c.json), { revealSecrets: true }))).toBe(canonical(c.output!))
         return
       case "Err":
-        return rejects(() => h.fromJson(s, c.json), c)
+        if (c.input === undefined) return rejects(() => h.fromJson(s, c.json), c)
+        return unwritable(() => h.toJson(s, h.decode(s, c.input!), { revealSecrets: true }), c)
     }
   })
 })

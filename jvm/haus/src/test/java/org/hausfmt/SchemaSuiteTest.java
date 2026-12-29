@@ -123,6 +123,10 @@ class SchemaSuiteTest {
       Schema s = Schema.compile(without ? Sources.of(text).withoutAttributes() : Sources.of(text));
       for (Value.Variant c : Suite.cases(dir.resolve("schema-based.cases.haus"))) {
         SchemaType t = s.type(Suite.str(c, "type"));
+        if (field(c, "json") == null) {
+          checkUnwritable(failures, t, c);
+          continue;
+        }
         String json = Suite.str(c, "json");
         String label = c.tag() + " " + t.name() + " " + (json.length() > 60 ? json.substring(0, 60) + "…" : json);
         Value got = null;
@@ -163,6 +167,17 @@ class SchemaSuiteTest {
       }
     }
     assertEquals(List.of(), failures);
+  }
+
+  /** An {@code Err} case with an {@code input}: it decodes, and can't be written as JSON. */
+  private static void checkUnwritable(List<String> failures, SchemaType t, Value.Variant c) {
+    String want = Suite.str(c, "code") + " " + Suite.str(c, "path");
+    Value input = t.decode(field(c, "input")).reveal();
+    HausException e = catching(() -> t.toJson(input, REVEAL));
+    String got = e == null ? "written" : code(e) + " " + path(e);
+    if (!got.equals(want)) {
+      failures.add("Err " + t.name() + " " + Haus.canonical(field(c, "input")) + ": " + got + ", want " + want);
+    }
   }
 
   private static void checkRead(List<String> failures, String label, SchemaType t, Value got, HausException error, Value want) {

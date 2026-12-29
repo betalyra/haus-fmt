@@ -1622,6 +1622,263 @@ SchemaBased := [].{
 		Uuid(a0) => ToJson.tagged("Uuid", e, |e34| ToJson.str(a0, e34))
 	}
 
+	## a payload with a field `_tag` or `_args` has no schema-based JSON (spec §16.3): the schema is valid, writing such a value fails
+	##
+	## haus type `./schema-based#Formless`.
+	Formless := [Odd({ tag : I32 }), Args({ args : I32 }), Even, Unknown(Str, List(Value))]
+
+	decode_formless : Value -> Try(Formless, Decode.Error)
+	decode_formless = |v| Decode.within_depth(v, read_value_formless)
+
+	read_value_formless : Value -> Try(Formless, Decode.Error)
+	read_value_formless = |v| match v.view() {
+		Tag("Odd", [p]) => Decode.payload(
+			"Odd",
+			p,
+			|fs| {
+				Ok(Odd({ tag: Decode.field(fs, "_tag", Decode.i32)? }))
+			},
+		)
+		Tag("Args", [p]) => Decode.payload(
+			"Args",
+			p,
+			|fs| {
+				Ok(Args({ args: Decode.field(fs, "_args", Decode.i32)? }))
+			},
+		)
+		Tag("Even", []) => Ok(Even)
+		Tag("Odd", _) => Decode.arity("Odd", 1)
+		Tag("Args", _) => Decode.arity("Args", 1)
+		Tag("Even", _) => Decode.arity("Even", 0)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (Formless)", v)
+	}
+
+	encode_formless : Formless, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_formless = |v, e| match v {
+		Odd(r) => Encode.tagged_record("Odd", e, [("_tag", Present(|e51| Encode.number(r.tag.to_str(), e51)))])
+		Args(r) => Encode.tagged_record("Args", e, [("_args", Present(|e52| Encode.number(r.args.to_str(), e52)))])
+		Even => Encode.tag("Even", e)
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	from_json_formless : JsonValue -> Try(Formless, Decode.Error)
+	from_json_formless = |j| FromJson.within_depth(j, read_json_formless, encode_formless)
+
+	read_json_formless : JsonValue -> Try(Formless, Decode.Error)
+	read_json_formless = |j| {
+		(tag, ms) = FromJson.variant(j, "Formless")?
+		match tag {
+			"Odd" => FromJson.no_json_form("Odd", "_tag")
+			"Args" => FromJson.no_json_form("Args", "_args")
+			"Even" => match FromJson.args(ms, 0)? {
+				[] => Ok(Even)
+				_ => FromJson.arity("Even", 0)
+			}
+			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+		}
+	}
+
+	to_json_formless : Formless, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_formless = |v, e| match v {
+		Odd(_) => ToJson.no_json_form("Odd", "_tag")
+		Args(_) => ToJson.no_json_form("Args", "_args")
+		Even => ToJson.tag("Even", e)
+		Unknown(tag, args) => ToJson.unknown(tag, args, e)
+	}
+
+	## haus type `./schema-based#Formlesss`.
+	Formlesss : { list : [Missing, Present(List([None, Some(Formless)]))], map : [Missing, Present(List((Str, Formless)))], pair : [Missing, Present(FormlesssPair)], tagged : [Missing, Present([None, Some([None, Some(Formless)])])], key : [Missing, Present(Secret(Formless))], keys : [Missing, Present(List(Secret([None, Some(Formless)])))] }
+
+	decode_formlesss : Value -> Try(Formlesss, Decode.Error)
+	decode_formlesss = |v| Decode.within_depth(v, read_value_formlesss)
+
+	read_value_formlesss : Value -> Try(Formlesss, Decode.Error)
+	read_value_formlesss = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ list: Decode.optional_field(fs, "list", |x61| Decode.list(x61, |x53| Decode.maybe(x53, read_value_formless)))?, map: Decode.optional_field(fs, "map", |x62| Decode.map(x62, read_value_formless))?, pair: Decode.optional_field(fs, "pair", decode_formlesss_pair)?, tagged: Decode.optional_field(fs, "tagged", |x63| Decode.maybe(x63, |x55| Decode.maybe(x55, read_value_formless)))?, key: Decode.optional_field(fs, "key", |x64| Decode.secret(x64, "Secret Formless", read_value_formless))?, keys: Decode.optional_field(fs, "keys", |x65| Decode.list(x65, |x59| Decode.secret(x59, "Secret Maybe Formless", |x57| Decode.maybe(x57, read_value_formless))))? })
+	}
+
+	encode_formlesss : Formlesss, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_formlesss = |v, e| Encode.record(e, [("list", Encode.optional(v.list, |x66, e66| Encode.list(x66, e66, |x54, e54| Encode.maybe(x54, e54, encode_formless)))), ("map", Encode.optional(v.map, |x67, e67| Encode.map(x67, e67, encode_formless))), ("pair", Encode.optional(v.pair, encode_formlesss_pair)), ("tagged", Encode.optional(v.tagged, |x68, e68| Encode.maybe(x68, e68, |x56, e56| Encode.maybe(x56, e56, encode_formless)))), ("key", Encode.optional(v.key, |x69, e69| Encode.secret(x69, "Secret Formless", e69, encode_formless))), ("keys", Encode.optional(v.keys, |x70, e70| Encode.list(x70, e70, |x60, e60| Encode.secret(x60, "Secret Maybe Formless", e60, |x58, e58| Encode.maybe(x58, e58, encode_formless)))))])
+
+	from_json_formlesss : JsonValue -> Try(Formlesss, Decode.Error)
+	from_json_formlesss = |j| FromJson.within_depth(j, read_json_formlesss, encode_formlesss)
+
+	read_json_formlesss : JsonValue -> Try(Formlesss, Decode.Error)
+	read_json_formlesss = |j| {
+		fs = FromJson.object(j, "Formlesss")?
+		Ok({ list: FromJson.optional_field(fs, "list", |y43| FromJson.list(y43, |y35| FromJson.maybe(y35, False, read_json_formless)))?, map: FromJson.optional_field(fs, "map", |y44| FromJson.map(y44, read_json_formless))?, pair: FromJson.optional_field(fs, "pair", from_json_formlesss_pair)?, tagged: FromJson.optional_field(fs, "tagged", |y45| FromJson.maybe(y45, True, |y37| FromJson.maybe(y37, False, read_json_formless)))?, key: FromJson.optional_field(fs, "key", |y46| FromJson.secret(y46, "Secret Formless", read_json_formless))?, keys: FromJson.optional_field(fs, "keys", |y47| FromJson.list(y47, |y41| FromJson.secret(y41, "Secret Maybe Formless", |y39| FromJson.maybe(y39, False, read_json_formless))))? })
+	}
+
+	to_json_formlesss : Formlesss, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_formlesss = |v, e| ToJson.object(e, [("list", ToJson.optional(v.list, |y48, e48| ToJson.list(y48, e48, |y36, e36| ToJson.maybe(y36, e36, False, to_json_formless)))), ("map", ToJson.optional(v.map, |y49, e49| ToJson.map(y49, e49, to_json_formless))), ("pair", ToJson.optional(v.pair, to_json_formlesss_pair)), ("tagged", ToJson.optional(v.tagged, |y50, e50| ToJson.maybe(y50, e50, True, |y38, e38| ToJson.maybe(y38, e38, False, to_json_formless)))), ("key", ToJson.optional(v.key, |y51, e51| ToJson.secret(y51, "Secret Formless", e51, to_json_formless))), ("keys", ToJson.optional(v.keys, |y52, e52| ToJson.list(y52, e52, |y42, e42| ToJson.secret(y42, "Secret Maybe Formless", e42, |y40, e40| ToJson.maybe(y40, e40, False, to_json_formless)))))])
+
+	## a Maybe inside itself is tagged by whatever name it is reached; a Maybe around it isn't
+	##
+	## haus type `./schema-based#OtherLoop`.
+	OtherLoop : Loop
+
+	decode_other_loop : Value -> Try(OtherLoop, Decode.Error)
+	decode_other_loop = |v| Decode.within_depth(v, read_value_other_loop)
+
+	read_value_other_loop : Value -> Try(OtherLoop, Decode.Error)
+	read_value_other_loop = |v| read_value_loop(v)
+
+	encode_other_loop : OtherLoop, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_other_loop = |v, e| encode_loop(v, e)
+
+	from_json_other_loop : JsonValue -> Try(OtherLoop, Decode.Error)
+	from_json_other_loop = |j| FromJson.within_depth(j, read_json_other_loop, encode_other_loop)
+
+	read_json_other_loop : JsonValue -> Try(OtherLoop, Decode.Error)
+	read_json_other_loop = |j| read_json_loop(j)
+
+	to_json_other_loop : OtherLoop, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_other_loop = |v, e| to_json_loop(v, e)
+
+	## haus type `./schema-based#ThirdLoop`.
+	ThirdLoop : OtherLoop
+
+	decode_third_loop : Value -> Try(ThirdLoop, Decode.Error)
+	decode_third_loop = |v| Decode.within_depth(v, read_value_third_loop)
+
+	read_value_third_loop : Value -> Try(ThirdLoop, Decode.Error)
+	read_value_third_loop = |v| read_value_loop(v)
+
+	encode_third_loop : ThirdLoop, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_third_loop = |v, e| encode_loop(v, e)
+
+	from_json_third_loop : JsonValue -> Try(ThirdLoop, Decode.Error)
+	from_json_third_loop = |j| FromJson.within_depth(j, read_json_third_loop, encode_third_loop)
+
+	read_json_third_loop : JsonValue -> Try(ThirdLoop, Decode.Error)
+	read_json_third_loop = |j| read_json_loop(j)
+
+	to_json_third_loop : ThirdLoop, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_third_loop = |v, e| to_json_loop(v, e)
+
+	## haus type `./schema-based#OptOther`.
+	OptOther : [None, Some(OtherLoop)]
+
+	decode_opt_other : Value -> Try(OptOther, Decode.Error)
+	decode_opt_other = |v| Decode.within_depth(v, read_value_opt_other)
+
+	read_value_opt_other : Value -> Try(OptOther, Decode.Error)
+	read_value_opt_other = |v| Decode.maybe(v, read_value_loop)
+
+	encode_opt_other : OptOther, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_opt_other = |v, e| Encode.maybe(v, e, encode_loop)
+
+	from_json_opt_other : JsonValue -> Try(OptOther, Decode.Error)
+	from_json_opt_other = |j| FromJson.within_depth(j, read_json_opt_other, encode_opt_other)
+
+	read_json_opt_other : JsonValue -> Try(OptOther, Decode.Error)
+	read_json_opt_other = |j| FromJson.maybe(j, False, read_json_loop)
+
+	to_json_opt_other : OptOther, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_opt_other = |v, e| ToJson.maybe(v, e, False, to_json_loop)
+
+	## a case with an empty record is written as one: it isn't a case without a payload
+	##
+	## haus type `./schema-based#Hollow`.
+	Hollow := [Full({}), Bare, Unknown(Str, List(Value))]
+
+	decode_hollow : Value -> Try(Hollow, Decode.Error)
+	decode_hollow = |v| Decode.within_depth(v, read_value_hollow)
+
+	read_value_hollow : Value -> Try(Hollow, Decode.Error)
+	read_value_hollow = |v| match v.view() {
+		Tag("Full", [p]) => Decode.payload(
+			"Full",
+			p,
+			|_fs| {
+				Ok(Full({}))
+			},
+		)
+		Tag("Bare", []) => Ok(Bare)
+		Tag("Full", _) => Decode.arity("Full", 1)
+		Tag("Bare", _) => Decode.arity("Bare", 0)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (Hollow)", v)
+	}
+
+	encode_hollow : Hollow, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_hollow = |v, e| match v {
+		Full(_r) => Encode.tagged_record("Full", e, [])
+		Bare => Encode.tag("Bare", e)
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	from_json_hollow : JsonValue -> Try(Hollow, Decode.Error)
+	from_json_hollow = |j| FromJson.within_depth(j, read_json_hollow, encode_hollow)
+
+	read_json_hollow : JsonValue -> Try(Hollow, Decode.Error)
+	read_json_hollow = |j| {
+		(tag, ms) = FromJson.variant(j, "Hollow")?
+		match tag {
+			"Full" => {
+				Ok(Full({}))
+			}
+			"Bare" => match FromJson.args(ms, 0)? {
+				[] => Ok(Bare)
+				_ => FromJson.arity("Bare", 0)
+			}
+			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+		}
+	}
+
+	to_json_hollow : Hollow, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_hollow = |v, e| match v {
+		Full(_r) => ToJson.tagged_object("Full", e, [])
+		Bare => ToJson.tag("Bare", e)
+		Unknown(tag, args) => ToJson.unknown(tag, args, e)
+	}
+
+	## haus type `./schema-based#OnlyHollow`.
+	OnlyHollow := [Full({})]
+
+	decode_only_hollow : Value -> Try(OnlyHollow, Decode.Error)
+	decode_only_hollow = |v| Decode.within_depth(v, read_value_only_hollow)
+
+	read_value_only_hollow : Value -> Try(OnlyHollow, Decode.Error)
+	read_value_only_hollow = |v| match v.view() {
+		Tag("Full", [p]) => Decode.payload(
+			"Full",
+			p,
+			|_fs| {
+				Ok(Full({}))
+			},
+		)
+		Tag("Full", _) => Decode.arity("Full", 1)
+		Tag(tag, _) => Decode.unknown_tag(tag, ["Full"])
+		_ => Decode.expected("a variant (OnlyHollow)", v)
+	}
+
+	encode_only_hollow : OnlyHollow, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_only_hollow = |v, e| match v {
+		Full(_r) => Encode.tagged_record("Full", e, [])
+	}
+
+	from_json_only_hollow : JsonValue -> Try(OnlyHollow, Decode.Error)
+	from_json_only_hollow = |j| FromJson.within_depth(j, read_json_only_hollow, encode_only_hollow)
+
+	read_json_only_hollow : JsonValue -> Try(OnlyHollow, Decode.Error)
+	read_json_only_hollow = |j| {
+		(tag, _ms) = FromJson.variant(j, "OnlyHollow")?
+		match tag {
+			"Full" => {
+				Ok(Full({}))
+			}
+			_ => Decode.unknown_tag(tag, ["Full"])
+		}
+	}
+
+	to_json_only_hollow : OnlyHollow, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_only_hollow = |v, e| match v {
+		Full(_r) => ToJson.tagged_object("Full", e, [])
+	}
+
 	## `InlineSecretBoxBox`, inline in InlineSecretBox.
 	InlineSecretBoxBox : { w : I32 }
 
@@ -1723,6 +1980,49 @@ SchemaBased := [].{
 	to_json_in_place_item = |v, e| match v {
 		None => ToJson.tag("None", e)
 		Some(a0) => ToJson.tagged("Some", e, |e27| ToJson.i32(a0, e27))
+	}
+
+	## `FormlesssPair`, inline in Formlesss.
+	FormlesssPair : [P(I32, Formless), Q(Formless), Unknown(Str, List(Value))]
+
+	decode_formlesss_pair : Value -> Try(FormlesssPair, Decode.Error)
+	decode_formlesss_pair = |v| match v.view() {
+		Tag("P", [a0, a1]) => Ok(P(Decode.arg("P", 0, a0, Decode.i32)?, Decode.arg("P", 1, a1, read_value_formless)?))
+		Tag("Q", [a0]) => Ok(Q(Decode.arg("Q", 0, a0, read_value_formless)?))
+		Tag("P", _) => Decode.arity("P", 2)
+		Tag("Q", _) => Decode.arity("Q", 1)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (FormlesssPair)", v)
+	}
+
+	encode_formlesss_pair : FormlesssPair, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_formlesss_pair = |v, e| match v {
+		P(a0, a1) => Encode.tagged_args("P", e, [|e71| Encode.number(a0.to_str(), e71), |e72| encode_formless(a1, e72)])
+		Q(a0) => Encode.tagged("Q", e, |e73| encode_formless(a0, e73))
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	from_json_formlesss_pair : JsonValue -> Try(FormlesssPair, Decode.Error)
+	from_json_formlesss_pair = |j| {
+		(tag, ms) = FromJson.variant(j, "FormlesssPair")?
+		match tag {
+			"P" => match FromJson.args(ms, 2)? {
+				[a0, a1] => Ok(P(FromJson.arg(2, 0, a0, FromJson.i32)?, FromJson.arg(2, 1, a1, read_json_formless)?))
+				_ => FromJson.arity("P", 2)
+			}
+			"Q" => match FromJson.args(ms, 1)? {
+				[a0] => Ok(Q(FromJson.arg(1, 0, a0, read_json_formless)?))
+				_ => FromJson.arity("Q", 1)
+			}
+			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+		}
+	}
+
+	to_json_formlesss_pair : FormlesssPair, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_formlesss_pair = |v, e| match v {
+		P(a0, a1) => ToJson.tagged_args("P", e, [|e53| ToJson.i32(a0, e53), |e54| to_json_formless(a1, e54)])
+		Q(a0) => ToJson.tagged("Q", e, |e55| to_json_formless(a0, e55))
+		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
 }

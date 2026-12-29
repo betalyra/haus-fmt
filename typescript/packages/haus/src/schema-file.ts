@@ -598,7 +598,7 @@ class SchemaParser {
     }
     this.advance()
     const t = this.tok
-    if (t.t === "lower" && !this.keyword()) {
+    if (t.t === "lower") {
       return this.fail("row-parameter", `row parameters (...${quoteText(t.value)}) aren't supported; spread a named type instead: ...UserEvent`, t.pos)
     }
     if (t.t !== "upper") this.unexpected("a type name after '...': ...UserEvent")

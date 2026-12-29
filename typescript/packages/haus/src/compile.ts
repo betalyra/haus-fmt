@@ -55,6 +55,8 @@ export interface Folder {
   readonly path: string
   readonly packages: readonly Package[]
   readonly skipped: readonly string[]
+  /** Those with a manifest whose `schema.haus` can't be read, by name: an error where an import reaches one. */
+  readonly unreadable?: ReadonlyMap<string, ReadFailure>
 }
 
 /**
@@ -253,6 +255,8 @@ const fileIdOf = (path: string): string => `./${path.replace(/\.schema\.haus$/, 
 interface Collected {
   readonly byName: ReadonlyMap<string, Package>
   readonly skipped: readonly string[]
+  /** The packages of folders whose `schema.haus` can't be read, by name; also one that would be compared with another of its name. */
+  readonly unreadable: ReadonlyMap<string, ReadFailure>
   readonly count: (key: string | Package, ...texts: readonly string[]) => void
 }
 
@@ -339,8 +343,10 @@ const collect = (sources: Sources): Collected => {
   const byOwn = own !== undefined && sources.packages.filter((p) => p.name === own.name).length === 1
   let replaced: Package | undefined
   const skipped: string[] = []
+  const unreadable = new Map<string, ReadFailure>()
   for (const folder of sources.folders) {
     skipped.push(...folder.skipped)
+    for (const [name, failure] of folder.unreadable ?? []) if (!fromDirectory.has(name) && !unreadable.has(name)) unreadable.set(name, failure)
     for (const p of folder.packages) {
       if (official(p)) continue
       if (byOwn && p.name === own.name) same((replaced ??= p), p)
@@ -348,7 +354,7 @@ const collect = (sources: Sources): Collected => {
       add(p)
     }
   }
-  return { byName, skipped, count }
+  return { byName, skipped, unreadable, count }
 }
 
 /** The id of a package's schema: `@org/name@N`. */
@@ -401,6 +407,8 @@ const resolverOf = (sources: Sources, collected: Collected, reached: Map<string,
       collected.count(path, text)
       return { key: path, id: fileIdOf(path), text, path }
     }
+    const unread = collected.unreadable.get(module)
+    if (unread !== undefined) throw new ModuleError(unread.code ?? "import-not-found", unread.message)
     const p = collected.byName.get(module)
     if (p === undefined) {
       const skipped = collected.skipped.length === 0 ? "" : `; these packages could not be read: ${collected.skipped.join(", ")}`

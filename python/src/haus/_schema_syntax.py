@@ -658,7 +658,7 @@ class SchemaParser:
             )
         self.advance()
         t = self.tok
-        if t.kind == "lower" and not self.keyword():
+        if t.kind == "lower":
             self.fail(
                 "row-parameter",
                 f"row parameters (...{quote(t.value)}) aren't supported; spread a named type instead: ...UserEvent",

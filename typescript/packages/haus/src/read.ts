@@ -40,7 +40,7 @@
 import type { Folder, ReadFailure, Sources } from "./compile.js"
 import { HausPackageError, isHausError, type ErrorCode, type HausError } from "./errors.js"
 import type { FileKind, Files, FilesSync } from "./files.js"
-import { MAX_MANIFEST_BYTES, packageOf, readManifest, type Package } from "./package.js"
+import { MAX_MANIFEST_BYTES, packageOf, readManifest, type Manifest, type Package } from "./package.js"
 import { basename, dirname, inside, isAbsolute, join, relative, resolve } from "./paths.js"
 import { Result } from "./result.js"
 import { BuildTooLargeError, MAX_BUILD_BYTES, MAX_BUILD_ENTRIES, MAX_SCHEMA_BYTES, ModuleError, quoteText, schemaOutline } from "./schema-file.js"
@@ -340,29 +340,38 @@ const kindOrNone = function* (r: Reader, path: string): Step<FileKind | undefine
  * Throws ModuleError or HausPackageError; `shownAs` names the directory in
  * messages.
  */
-const packageIn = function* (r: Reader, dir: string, shownAs: string, origin: "directory" | "folder"): Step<Package> {
+const packageIn = function* (r: Reader, dir: string, shownAs: string): Step<Package> {
+  const { text, manifest } = yield* manifestIn(r, dir, shownAs)
+  return packageOf({ manifest: text, schema: yield* packageSchemaIn(r, dir, shownAs, manifest) }, { kind: "directory", path: shownAs })
+}
+
+const manifestIn = function* (r: Reader, dir: string, shownAs: string): Step<{ readonly text: string; readonly manifest: Manifest }> {
   const manifestPath = join(dir, MANIFEST)
   const got: Read = (yield* has(r, dir, MANIFEST)) ? yield* readFile(r, manifestPath, MAX_MANIFEST_BYTES) : { kind: "missing" }
   if (got.kind === "missing") throw new ModuleError("import-not-found", `${shownAs} is not a schema package: it has no ${MANIFEST}`)
   if (got.kind === "link" || got.kind === "special") return notRegular(r, "the manifest", manifestPath, got)
   if (got.kind === "large") throw new ModuleError("package-manifest", `${shownAs}/${MANIFEST} is not a valid manifest: it is larger than ${MAX_MANIFEST_BYTES / 1024} KiB`)
-  const manifest = readManifest(got.text, `${shownAs}/${MANIFEST}`)
+  return { text: got.text, manifest: readManifest(got.text, `${shownAs}/${MANIFEST}`) }
+}
+
+const packageSchemaIn = function* (r: Reader, dir: string, shownAs: string, manifest: Manifest): Step<string> {
   const schemaPath = join(dir, PACKAGE_SCHEMA)
   const schema: Read = (yield* has(r, dir, PACKAGE_SCHEMA)) ? yield* readFile(r, schemaPath, MAX_SCHEMA_BYTES) : { kind: "missing" }
   if (schema.kind === "missing") throw new ModuleError("import-not-found", `${manifest.name} has no ${PACKAGE_SCHEMA} next to its manifest (${shownAs})`)
   if (schema.kind === "link" || schema.kind === "special") return notRegular(r, `${manifest.name}: its ${PACKAGE_SCHEMA}`, schemaPath, schema)
   if (schema.kind === "large") throw new ModuleError("file-too-large", `${manifest.name}: its ${PACKAGE_SCHEMA} is larger than ${MAX_SCHEMA_BYTES / 1024 / 1024} MiB. It is not read`)
-  return packageOf({ manifest: got.text, schema: schema.text }, { kind: origin, path: shownAs })
+  return schema.text
 }
 
-/** A directory given (a package, a folder of packages, the build's root), resolved against `base`: its real path. */
-const givenDirectory = function* (r: Reader, base: string, path: string, what: string): Step<string> {
+/** A directory given (a package, a folder of packages, the build's root), resolved against `base`: its real path. `noDirectory`: the code when something else is there. */
+const givenDirectory = function* (r: Reader, base: string, path: string, what: string, noDirectory: ErrorCode = "import-not-found"): Step<string> {
   const dir = resolve(base, path)
   let at: string | undefined
   try {
     at = yield* realPathOf(dir)
-    if (at !== undefined && (yield* kindOf(r, at)) !== "directory") at = undefined
+    if (at !== undefined && (yield* kindOf(r, at)) !== "directory") throw new ModuleError(noDirectory, `the ${what} ${shown(r, dir)} is not a directory`)
   } catch (e) {
+    if (e instanceof ModuleError) throw e
     if (e instanceof BuildTooLargeError) throw e
     at = undefined
   }
@@ -381,7 +390,7 @@ export const packageWalk = (dir: string, cwd: string): Walk<Package> =>
   walking(function* () {
     const r = readerAt(dirname(yield* real(resolve(cwd, dir))), cwd)
     const at = yield* givenDirectory(r, cwd, dir, "package directory")
-    return yield* packageIn(r, at, shown(r, at), "directory")
+    return yield* packageIn(r, at, shown(r, at))
   })
 
 /**
@@ -395,12 +404,14 @@ export const readPackage = (dir: string, files: Files): Promise<Result<Package, 
 /**
  * The packages of a folder (packages.md §2): each direct subdirectory with a
  * `package.haus`. One whose manifest can't be read is skipped, and named
- * (by the folder's last name and its own) when an import isn't found.
+ * (by the folder's last name and its own) when an import isn't found. One
+ * whose `schema.haus` can't be is an error where an import reaches it.
  */
 const folderIn = function* (r: Reader, folder: string): Step<Folder> {
   const name = basename(folder)
   const packages: Package[] = []
   const skipped: string[] = []
+  const unreadable = new Map<string, ReadFailure>()
   // Its entries have a limit of their own, and don't count among those of the other directories.
   const all = r.listings.get(folder) ?? (yield* listed(folder, MAX_FOLDER_ENTRIES))
   const names = all && new Set(all)
@@ -418,13 +429,23 @@ const folderIn = function* (r: Reader, folder: string): Step<Folder> {
     }
     const shownAs = `${name}/${entry}`
     try {
-      packages.push(yield* packageIn(r, dir, quotePath(shownAs), "folder"))
+      const at = quotePath(shownAs)
+      const { text, manifest } = yield* manifestIn(r, dir, at)
+      let schema: string
+      try {
+        schema = yield* packageSchemaIn(r, dir, at, manifest)
+      } catch (e) {
+        if (!(e instanceof ModuleError) || e instanceof BuildTooLargeError) throw e
+        unreadable.set(manifest.name, { code: e.code, message: e.message })
+        continue
+      }
+      packages.push(packageOf({ manifest: text, schema }, { kind: "folder", path: at }))
     } catch (e) {
       if (!(e instanceof Error) || e instanceof BuildTooLargeError) throw e
       skipped.push(`${quotePath(shownAs)} (${e.message})`)
     }
   }
-  return { path: shown(r, folder), packages, skipped }
+  return { path: shown(r, folder), packages, skipped, unreadable }
 }
 
 /** The walk reading a folder of packages (relative to `cwd`). */
@@ -497,7 +518,7 @@ const sourcesFrom = (parts: Omit<Sources, "_tag">): Sources => Object.freeze({ _
 const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOptions): Step<Sources> {
   const key = yield* real(resolve(cwd, path))
   const entryDir = dirname(key)
-  const root = options.root === undefined ? entryDir : yield* givenDirectory(readerAt(entryDir, cwd), entryDir, options.root, "build's root")
+  const root = options.root === undefined ? entryDir : yield* givenDirectory(readerAt(entryDir, cwd), entryDir, options.root, "build's root", "import-outside-root")
   const r = readerAt(root, cwd, options.onOpen)
   if (!inside(root, key)) {
     throw new ModuleError("import-outside-root", `the build's root (${quotePath(fromRoot(entryDir, root))} from the entry file's directory) doesn't contain the entry file (${shown(r, key)}): give a root that does`)
@@ -512,7 +533,7 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
   // read and checked, the package's ids, among the schema's packages as one given by its directory (a package given
   // with its name is the same or a second one, `duplicate-package`; one in a folder is replaced), no files imported.
   if (basename(key) === PACKAGE_SCHEMA && (yield* has(r, entryDir, MANIFEST))) {
-    const pkg = yield* packageIn(r, entryDir, shown(r, entryDir), "directory")
+    const pkg = yield* packageIn(r, entryDir, shown(r, entryDir))
     texts.set(entry, pkg.schema)
     packages.push(pkg)
   } else {
@@ -569,7 +590,7 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
   for (const p of options.packages ?? []) {
     const dir = yield* givenDirectory(r, cwd, p, "package directory")
     if (!(yield* has(r, dir, MANIFEST))) throw new ModuleError("import-not-found", `${shown(r, dir)} is not a schema package: it has no ${MANIFEST}`)
-    packages.push(yield* packageIn(r, dir, shown(r, dir), "directory"))
+    packages.push(yield* packageIn(r, dir, shown(r, dir)))
   }
   const folders: Folder[] = []
   for (const f of options.folders ?? []) folders.push(yield* folderIn(r, yield* givenDirectory(r, cwd, f, "folder of packages")))

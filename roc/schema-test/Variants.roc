@@ -152,6 +152,78 @@ Variants := [].{
 	encode_any_tag : AnyTag, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_any_tag = |v, e| Encode.any_tag(v, e)
 
+	## A case with an empty record isn't one without a payload.
+	##
+	## haus type `./variants#Hollow`.
+	Hollow := [Full({}), Shut({}), Bare, Unknown(Str, List(Value))]
+
+	decode_hollow : Value -> Try(Hollow, Decode.Error)
+	decode_hollow = |v| Decode.within_depth(v, read_value_hollow)
+
+	read_value_hollow : Value -> Try(Hollow, Decode.Error)
+	read_value_hollow = |v| match v.view() {
+		Tag("Full", [p]) => Decode.payload(
+			"Full",
+			p,
+			|_fs| {
+				Ok(Full({}))
+			},
+		)
+		Tag("Shut", [p]) => Decode.payload(
+			"Shut",
+			p,
+			|fs| {
+				Decode.closed(fs, [])?
+				Ok(Shut({}))
+			},
+		)
+		Tag("Bare", []) => Ok(Bare)
+		Tag("Full", _) => Decode.arity("Full", 1)
+		Tag("Shut", _) => Decode.arity("Shut", 1)
+		Tag("Bare", _) => Decode.arity("Bare", 0)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (Hollow)", v)
+	}
+
+	encode_hollow : Hollow, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_hollow = |v, e| match v {
+		Full(_r) => Encode.tagged_record("Full", e, [])
+		Shut(_r) => Encode.tagged_record("Shut", e, [])
+		Bare => Encode.tag("Bare", e)
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	## A payload that lists a field `_tag`: a field like any other.
+	##
+	## haus type `./variants#Parity`.
+	Parity := [Odd({ tag : I32, x : [Missing, Present(ParityOddX)] }), Even, Unknown(Str, List(Value))]
+
+	decode_parity : Value -> Try(Parity, Decode.Error)
+	decode_parity = |v| Decode.within_depth(v, read_value_parity)
+
+	read_value_parity : Value -> Try(Parity, Decode.Error)
+	read_value_parity = |v| match v.view() {
+		Tag("Odd", [p]) => Decode.payload(
+			"Odd",
+			p,
+			|fs| {
+				Ok(Odd({ tag: Decode.field(fs, "_tag", Decode.i32)?, x: Decode.optional_field(fs, "x", decode_parity_odd_x)? }))
+			},
+		)
+		Tag("Even", []) => Ok(Even)
+		Tag("Odd", _) => Decode.arity("Odd", 1)
+		Tag("Even", _) => Decode.arity("Even", 0)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (Parity)", v)
+	}
+
+	encode_parity : Parity, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_parity = |v, e| match v {
+		Odd(r) => Encode.tagged_record("Odd", e, [("_tag", Present(|e7| Encode.number(r.tag.to_str(), e7))), ("x", Encode.optional(r.x, encode_parity_odd_x))])
+		Even => Encode.tag("Even", e)
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
 	## haus type `./variants#Holder`.
 	Holder : { shape : Shape, any : List(AnyTag) }
 
@@ -161,11 +233,11 @@ Variants := [].{
 	read_value_holder : Value -> Try(Holder, Decode.Error)
 	read_value_holder = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ shape: Decode.field(fs, "shape", read_value_shape)?, any: Decode.field(fs, "any", |x7| Decode.list(x7, read_value_any_tag))? })
+		Ok({ shape: Decode.field(fs, "shape", read_value_shape)?, any: Decode.field(fs, "any", |x9| Decode.list(x9, read_value_any_tag))? })
 	}
 
 	encode_holder : Holder, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_holder = |v, e| Encode.record(e, [("shape", Encode.required(v.shape, encode_shape)), ("any", Present(|e8| Encode.list(v.any, e8, encode_any_tag)))])
+	encode_holder = |v, e| Encode.record(e, [("shape", Encode.required(v.shape, encode_shape)), ("any", Present(|e10| Encode.list(v.any, e10, encode_any_tag)))])
 
 	## A record that reaches its own record case by name (found by the schema-file fuzzer).
 	##
@@ -208,7 +280,7 @@ Variants := [].{
 
 	read_value_map_box : Value -> Try(MapBox, Decode.Error)
 	read_value_map_box = |v| match v.view() {
-		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, |x11| Decode.map(x11, Decode.int))?))
+		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, |x13| Decode.map(x13, Decode.int))?))
 		Tag("Box", _) => Decode.arity("Box", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (MapBox)", v)
@@ -216,9 +288,21 @@ Variants := [].{
 
 	encode_map_box : MapBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_map_box = |v, e| match v {
-		Box(a0) => Encode.tagged("Box", e, |e12| Encode.map(a0, e12, Encode.int))
+		Box(a0) => Encode.tagged("Box", e, |e14| Encode.map(a0, e14, Encode.int))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
+
+	## `ParityOddX`, inline in Parity.
+	ParityOddX : { y : I32 }
+
+	decode_parity_odd_x : Value -> Try(ParityOddX, Decode.Error)
+	decode_parity_odd_x = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ y: Decode.field(fs, "y", Decode.i32)? })
+	}
+
+	encode_parity_odd_x : ParityOddX, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_parity_odd_x = |v, e| Encode.record(e, [("y", Present(|e8| Encode.number(v.y.to_str(), e8)))])
 
 	## `NodeS`, inline in Node.
 	NodeS : [S(Next), N, Unknown(Str, List(Value))]
@@ -235,7 +319,7 @@ Variants := [].{
 
 	encode_node_s : NodeS, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_node_s = |v, e| match v {
-		S(a0) => Encode.record_case("S", e, |e9| encode_next(a0, e9))
+		S(a0) => Encode.record_case("S", e, |e11| encode_next(a0, e11))
 		N => Encode.tag("N", e)
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
@@ -253,7 +337,7 @@ Variants := [].{
 
 	encode_node_o : NodeO, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_node_o = |v, e| match v {
-		T(a0) => Encode.record_case("T", e, |e10| encode_next(a0, e10))
+		T(a0) => Encode.record_case("T", e, |e12| encode_next(a0, e12))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 

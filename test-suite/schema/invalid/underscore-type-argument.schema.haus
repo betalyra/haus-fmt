@@ -1,0 +1,2 @@
+// `_` where the name of a type goes, with an argument after it: the `_` is the mistake.
+type A = _ Int

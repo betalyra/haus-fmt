@@ -59,7 +59,7 @@ import {
 } from "./errors.js"
 import { withCodecs } from "./schema-file.js"
 import {
-  checkEncodable, checkSchema, compile, compileEncoder, concealed, ConversionError, dateTimeText, DECIMAL, decimalText, decoding, encoding, hausKeys, isStackOverflow, NUMBER, POSITIONAL, PRELUDE_TAG, UNKNOWN_TAG,
+  checkEncodable, checkSchema, compile, compileEncoder, concealed, ConversionError, dateTimeText, DECIMAL, decimalText, decoding, encoding, hausKeys, isNestedCase, isStackOverflow, NUMBER, POSITIONAL, PRELUDE_TAG, UNKNOWN_TAG,
   VALUE,
 } from "./convert.js"
 import { jsonTypeOf } from "./json.js"
@@ -106,7 +106,10 @@ export type { ErrorCode, ErrorJson } from "@haus-fmt/haus/internal"
 
 /**
  * Where a decode error is in the haus value: the innermost value the error's
- * path leads to (parse with `parseWithLocations` to get offsets).
+ * path leads to (parse with `parseWithLocations` to get offsets). It knows
+ * the value only, not its schema: in a payload that lists `_tag`, a path's
+ * `value` is an unlisted field of that name if the data has one. The error's
+ * `place` is always right.
  */
 export const locateIssue = (value: Value, path: ReadonlyArray<string | number>): Value => {
   let v = value
@@ -478,6 +481,7 @@ export const decodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
   checkSchema(ast)
   const convert = compile(ast)
   const decode = Schema.decodeUnknownEffect(s)
+  const readFrom = (value: Value): Source => ({ input: value, nested: (path) => isNestedCase(ast, value, path) })
   let plain: ((value: Value, limits: Limits) => Effect.Effect<unknown, unknown, unknown>) | undefined
   /**
    * A codec rejects only what the schema accepts (spec §13.4). Effect reports an error of the codec's base schema (a
@@ -494,9 +498,9 @@ export const decodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
     withLimits(
       limits,
       // Conversion work is bounded by the size of the input (see convert.ts).
-      fromSync(() => decoding(value, limits, convert), conversionErrorOf(value, s.ast)).pipe(
+      fromSync(() => decoding(value, limits, convert), conversionErrorOf(readFrom(value), s.ast)).pipe(
         Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions), isContainer(value))),
-        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, value, "decode"))),
+        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, readFrom(value), "decode"))),
         Effect.catch((e) => (codecs.length > 0 && e instanceof HausCodecRejected ? ofSchema(e, value, limits) : Effect.fail(e))),
       ),
     ) as Effect.Effect<Decoded<S, C>, DecodeError<C>, S["DecodingServices"]>

@@ -1,0 +1,2 @@
+// The attribute is the first mistake: what follows the three dots doesn't matter.
+type A = < @deprecated ... >

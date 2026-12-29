@@ -71,7 +71,13 @@ struct SchemaJSONSuiteTests {
         #expect(cases.count > 150)
         for c in cases {
             let type = try schema.type(try #require(c.string("type")))
-            let text = try #require(c.string("json"))
+            guard let text = c.string("json") else {
+                // An `Err` with an `input`: it decodes, and can't be written.
+                #expect(c.tag == "Err")
+                let decoded = try type.decode(try #require(c.fields["input"]))
+                c.check(Result { () throws(HausError) in _ = try type.toJSON(decoded, revealSecrets: true) }.failure)
+                continue
+            }
             let read = Result { () throws(HausError) in try type.fromJSON(text) }
             switch c.tag {
             case "Ok":

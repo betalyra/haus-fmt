@@ -4,7 +4,7 @@
  * suite doesn't check: each file read once, a relative import that can't be
  * read reported at the import when compiling, file ids, no lookup.
  */
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { describe, expect, it } from "vitest"
@@ -37,6 +37,33 @@ describe("readSources", () => {
     const message = compiled._tag === "Failure" ? compiled.failure.message : ""
     expect(message).toContain(`${`${names}/x`.slice(0, 255)}…`)
     expect(message).not.toContain(names)
+  })
+
+  it("a root that is the entry file itself is no directory that contains it", async () => {
+    const root = tree({ "a.schema.haus": "type T = Int" })
+    const r = await readSources(join(root, "a.schema.haus"), { root: "a.schema.haus" })
+    expect(r._tag === "Failure" ? r.failure.code : "read").toBe("import-outside-root")
+  })
+
+  it("a package of a folder whose schema.haus is no regular file is an error where an import reaches it, and only there", async () => {
+    const manifest = (name: string) => `{ name: "@a/${name}", version: "1.0.0", description: "", license: "MIT", spec_version: "0.1" }`
+    const root = tree({
+      "uses.schema.haus": "import @a/link (T)\ntype Root = T",
+      "other.schema.haus": "import @a/good (T)\ntype Root = T",
+      "elsewhere.haus": "type T = Int",
+      "schemas/link/package.haus": manifest("link"),
+      "schemas/dir/package.haus": manifest("dir"),
+      "schemas/dir/schema.haus/x": "",
+      "schemas/good/package.haus": manifest("good"),
+      "schemas/good/schema.haus": "type T = Int",
+    })
+    symlinkSync(join(root, "elsewhere.haus"), join(root, "schemas/link/schema.haus"))
+    const compiled = async (file: string) => {
+      const c = Schema.compile(ok(await readSources(join(root, file), { folders: [join(root, "schemas")] })))
+      return c._tag === "Failure" ? c.failure.code : "compiled"
+    }
+    expect(await compiled("uses.schema.haus")).toBe("package-path")
+    expect(await compiled("other.schema.haus")).toBe("compiled")
   })
 
   it("reads the entry file and its relative imports, each once, as plain data", async () => {
