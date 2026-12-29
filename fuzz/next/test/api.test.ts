@@ -154,7 +154,16 @@ describe("build", () => {
     // The same number is on two lists of numbers, and a short text is also a tag.
     assert.isAbove(Array.dedupe(lines).length, 10_000)
   })
-  it("a known difference is about some of the listed cases", () => assert.isTrue(Array.every(KNOWN_BUILT, (k) => Array.some(hostCases, k.like))))
+  it("a changed value may go unnoticed, but one that contains itself may not, and none may crash", () => {
+    const judged = (line: string, got: Said) => Option.map(Array.findFirst(hostCases, (c) => builtLine(c) === line), (c) => built.compare?.(c, Option.getOrThrow(wanted(c)), "typescript", got))
+    const says = (code: string) => Said.Rejected({ error: Option.some({ code, line: 0, column: 0, path: "$" }) })
+    const done = accepted({ outcome: "done" })
+    assert.isTrue(Option.exists(judged("changed record longer itself canonical", done), (x) => x !== undefined && isBeyond(x)))
+    assert.isTrue(Option.exists(judged("changed record longer itself canonical", says("value-changed")), (x) => x !== undefined && isBeyond(x)))
+    assert.isTrue(Option.exists(judged("changed record longer itself canonical", says("crash")), (x) => x !== undefined && isWrong(x)))
+    assert.isTrue(Option.exists(judged("changed record self itself canonical", done), (x) => x !== undefined && isWrong(x)))
+  })
+  it("no difference is known", () => assert.isEmpty(KNOWN_BUILT))
   it("the random cases are the generator's", () => {
     const rng = new Rng(3)
     assert.deepStrictEqual(Array.map(Array.fromIterable(Iterable.take(built.random(3, 1), 100)), builtLine), Array.makeBy(100, () => line(buildCase(rng))))
@@ -197,7 +206,7 @@ describe("imports", () => {
     const counts = Record.map(Array.groupBy(importLists, (t) => t.kind), Array.length)
     assert.strictEqual(counts["every graph of three files"], 2192)
     assert.strictEqual(counts["every short path"], 1110)
-    assert.isTrue(Array.every(KNOWN_IMPORTS, (k) => Array.some(importLists, k.like)))
+    assert.isEmpty(KNOWN_IMPORTS)
   })
 })
 

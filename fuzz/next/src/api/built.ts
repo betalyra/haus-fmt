@@ -159,6 +159,9 @@ export const SURROGATE = "a value with an unpaired surrogate, which Lean can't h
 const NO_TOKEN = "a number's text that is no token (`\" 1\"`, `NaN`), which Lean can't be asked: spec §11 says invalid-number"
 const SEVERAL = "another code than lean's for a value with several mistakes: spec §11 allows each of them"
 const NORMALIZED = "a number whose literal is long as it is written: the TypeScript binding normalized it before Lean read it"
+/** The kind of the values changed in a way that a binding need not notice (§11): it must only end. */
+export const MAY_PASS = "changed after it was built, which may go unnoticed (§11)"
+const UNNOTICED = "a changed value that is written: spec §11 asks only that it ends without a crash"
 const LARGE = "a compact text over the default limits, which Lean's writer can't read: it must be the canonical form but for blanks"
 
 /** Why the spec's word is taken and not Lean's; none where Lean was asked. */
@@ -192,6 +195,7 @@ const compare = (c: BuiltCase, judge: Said, got: Said): Comparison =>
   Option.getOrElse(withoutBlanks(c, judge, got), () => {
     const comparison = compared(judge, got)
     if (Comparison.$is("Right")(comparison)) return beyondLean(c)
+    if (c.kind === MAY_PASS && got._tag === "Accepted") return Comparison.Beyond({ why: UNNOTICED })
     return Option.match(Option.all([errorOf(judge), errorOf(got)]), {
       onNone: () => comparison,
       onSome: ([right, error]) => (isAnotherMistake(c, right, error) ? Option.match(without(c), { onNone: () => Comparison.Beyond({ why: SEVERAL }), onSome: (why) => Comparison.Beyond({ why }) }) : comparison),

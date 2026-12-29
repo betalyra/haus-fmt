@@ -12,7 +12,7 @@ import { type Complete, upTo } from "../grammar/list.ts"
 import { between, inTurn, type Long, longMap } from "../grammar/parts.ts"
 import { brokenTypes, imports, loadingTypes, moreFiles, packages, schemaTypes, typeDefinitions, wrongFiles } from "../grammar/schema-types.ts"
 import type { Grammar } from "../grammar/w3c.ts"
-import { KNOWN_SCHEMAS, NOT_PARAMETERS } from "../known.ts"
+import { KNOWN_SCHEMAS } from "../known.ts"
 import type { Mode } from "../run/fuzz.ts"
 import type { SchemaText } from "./schema-runners.ts"
 import { showText } from "./text.ts"
@@ -34,11 +34,16 @@ const byTokens = (grammar: Grammar): ReadonlyArray<{ readonly kind: string; read
 ]
 
 const one = (code: string) => (text: string): TextCase => ({ text, expected: Expected.Wrong({ codes: [code] }), derivation: Option.none() })
+/** Words that are no parameter (rules.syntax.words-not-parameters). */
+const NOT_PARAMETERS = "import closed type fn pattern chars where is otherwise in by ok bad tag if then else and or not div mod has len digit upper lower alpha alnum"
 /** Words that are no name, where a name goes. */
 const reserved: ReadonlyArray<TextCase> = [
   one("underscore-type")("type T = _ Int"),
   one("attribute-on-spread")("type T = < @deprecated ... >"),
-  ...Array.flatMap(String.split(NOT_PARAMETERS, " "), (word) => Array.map([`type T = { ...${word} }`, `type T = < ...${word} >`, `type T ${word} = Int`, `type T = Array ${word}`], one("schema-syntax"))),
+  ...Array.flatMap(String.split(NOT_PARAMETERS, " "), (word) => [
+    ...Array.map([`type T = { ...${word} }`, `type T = < ...${word} >`], one("row-parameter")),
+    ...Array.map([`type T ${word} = Int`, `type T = Array ${word}`], one("schema-syntax")),
+  ]),
 ]
 
 const whole = (grammar: Grammar): ReadonlyArray<ListedSchema> => [
