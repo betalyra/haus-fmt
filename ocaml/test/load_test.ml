@@ -100,10 +100,10 @@ let time text =
 let linear () =
   List.iter
     (fun (name, shape) ->
-      (* four times the size takes about four times as long; the least of a few runs *)
+      (* 16 times the size takes about 16 times as long, quadratic 256 times; the least of a few runs *)
       let least text = List.fold_left min infinity (List.init 3 (fun _ -> time text)) in
-      let small = least (shape 2500) and large = least (shape 10_000) in
-      ok (Printf.sprintf "%s: linear (%.4f s, then %.4f s)" name small large) (large < 0.02 || large < 9. *. small))
+      let small = least (shape 625) and large = least (shape 10_000) in
+      ok (Printf.sprintf "%s: linear (%.4f s, then %.4f s)" name small large) (large < 0.02 || large < 64. *. small))
     shapes
 
 (* Nothing follows the input's references or lengths on the stack. *)

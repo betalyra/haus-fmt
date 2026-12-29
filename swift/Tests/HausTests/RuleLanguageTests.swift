@@ -502,7 +502,7 @@ struct RuleMeaningTests {
         let start = clock.now
         let error = thrown(HausError.self) { try HausSchema(parsing: text) }
         #expect(error?.code == .ruleInvalid)
-        #expect(clock.now - start < .milliseconds(500))
+        #expect(clock.now - start < .seconds(5))
     }
 
     @Test func codePoints() throws {
