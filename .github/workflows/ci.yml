@@ -1162,7 +1162,7 @@ jobs:
     # 15 minutes instead of an hour (the nightly counts take longer). The timing
     # suite, the scaling matrix and the broken runners run the same inputs every time, longer than a pull request's modes: 30.
     # The matrix's nightly form takes the longest: 120.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && (startsWith(matrix.mode, 'scaling') && 120 || 60) || (matrix.mode == 'timing' || startsWith(matrix.mode, 'scaling') || startsWith(matrix.mode, 'broken')) && 30 || 15 }}
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && (contains(matrix.mode, 'scaling') && 120 || 60) || (endsWith(matrix.mode, 'timing') || contains(matrix.mode, 'scaling') || startsWith(matrix.mode, 'broken')) && 30 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1182,6 +1182,12 @@ jobs:
           - { mode: broken-7, run: "node fuzz/src/broken-table.ts --modes next-schema-lean,next-json-lean,next-all-errors-lean", pr: 0, nightly: 0 }
           - { mode: broken-8, run: "node fuzz/src/broken-table.ts --modes next-schema-files,next-schema-lists,next-schema-files-lean,next-rules,next-rule-files,next-rule-files-lean", pr: 0, nightly: 0 }
           - { mode: broken-9, run: "node fuzz/src/broken-table.ts --modes next-rule-lists,next-hostile,next-limits,next-limits-lean", pr: 0, nightly: 0 }
+          - { mode: broken-10, run: "node fuzz/src/broken-table.ts --modes next-build,next-imports,next-strings", pr: 0, nightly: 0 }
+          - { mode: broken-11, run: "node fuzz/src/broken-table.ts --modes next-build-lean,next-imports-lean,next-strings-lean", pr: 0, nightly: 0 }
+          - { mode: broken-12, run: "node fuzz/src/broken-table.ts --modes next-build-list", pr: 0, nightly: 0 }
+          - { mode: broken-13, run: "node fuzz/src/broken-table.ts --modes next-imports-list", pr: 0, nightly: 0 }
+          # One at a time: they measure.
+          - { mode: broken-14, run: "node fuzz/src/broken-table.ts --modes next-timing,next-scaling,next-flat,next-worst --jobs 1", pr: 0, nightly: 0 }
           - { mode: parser, run: "node fuzz/src/main.ts", pr: 100000, nightly: 1000000 }
           - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
@@ -1209,6 +1215,10 @@ jobs:
           - { mode: next-hostile, run: "node fuzz/next/src/main.ts hostile", pr: 200, nightly: 5000, only-reports: true }
           - { mode: next-limits, run: "node fuzz/next/src/main.ts limits", pr: 20000, nightly: 800000, only-reports: true }
           - { mode: next-big-limits, run: "node fuzz/next/src/main.ts big-limits", pr: 14, nightly: 14, only-reports: true }
+          # What takes no text: values built in code, trees of files on disk, and host strings, each after a complete list.
+          - { mode: next-build, run: "node fuzz/next/src/main.ts build", pr: 20000, nightly: 500000, only-reports: true }
+          - { mode: next-imports, run: "node fuzz/next/src/main.ts imports", pr: 1500, nightly: 20000, only-reports: true }
+          - { mode: next-strings, run: "node fuzz/next/src/main.ts strings", pr: 50000, nightly: 2000000, only-reports: true }
           # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
           # (TypeScript's always), compared with Lean's model line by line; the count is per schema.
           - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 30000, nightly: 700000 }
@@ -1243,6 +1253,14 @@ jobs:
           - { mode: scaling-2, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners typescript,blood", pr: 0, nightly: 0 }
           - { mode: scaling-3, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners jvm,swift${{ (github.event_name == 'schedule' || inputs.nightly) && ',lean' || '' }}", pr: 0, nightly: 0 }
           - { mode: scaling-4, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners python,ocaml", pr: 0, nightly: 0 }
+          # The new fuzzer's modes for cost, on the same inputs with the same judge (fuzz/next/src/cost). They only report.
+          - { mode: next-timing, run: "node fuzz/next/src/main.ts timing --quick", pr: 0, nightly: 0, only-reports: true }
+          - { mode: next-scaling-1, run: "node fuzz/next/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners rust,go,zig,roc", pr: 0, nightly: 0, only-reports: true }
+          - { mode: next-scaling-2, run: "node fuzz/next/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners typescript,blood", pr: 0, nightly: 0, only-reports: true }
+          - { mode: next-scaling-3, run: "node fuzz/next/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners jvm,swift${{ (github.event_name == 'schedule' || inputs.nightly) && ',lean' || '' }}", pr: 0, nightly: 0, only-reports: true }
+          - { mode: next-scaling-4, run: "node fuzz/next/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners python,ocaml", pr: 0, nightly: 0, only-reports: true }
+          - { mode: next-flat, run: "node fuzz/next/src/main.ts flat --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc,blood", pr: 0, nightly: 0, only-reports: true }
+          - { mode: next-worst, run: "node fuzz/next/src/main.ts worst --quick", pr: 0, nightly: 0, only-reports: true }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
