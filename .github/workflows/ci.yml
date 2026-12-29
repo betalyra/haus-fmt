@@ -1291,8 +1291,9 @@ jobs:
       - name: Fuzz
         run: |
           count=${{ (github.event_name == 'schedule' || inputs.nightly) && matrix.nightly || matrix.pr }}
-          # A new seed every run, printed in the log; the same for every mode, as before.
-          seed=$(( ${{ github.run_id }} % 1000000 ))
+          # A pull request gets the same cases every time, so that it only turns red for what it changes: new cases are
+          # the nightly run's, with a seed of its own, printed in the log. What it finds becomes a shared case.
+          seed=${{ (github.event_name == 'schedule' || inputs.nightly) && '$(( GITHUB_RUN_ID % 1000000 ))' || '1' }}
           if [ "$count" = 0 ]; then set -x; ${{ matrix.run }}; exit; fi
           set -x
           ${{ matrix.run }} --count "$count" --seed "$seed"
@@ -1353,7 +1354,7 @@ jobs:
       - name: Fuzz
         run: |
           nightly=${{ github.event_name == 'schedule' || inputs.nightly == true }}
-          seed=$(( ${{ github.run_id }} % 1000000 ))
+          seed=${{ (github.event_name == 'schedule' || inputs.nightly) && '$(( GITHUB_RUN_ID % 1000000 ))' || '1' }}
           fuzz() {
             count=$1; if [ "$nightly" = true ]; then count=$2; fi; shift 2
             (set -x; node fuzz/src/main.ts "$@" --runners lean,typescript,python --count "$count" --seed "$seed")

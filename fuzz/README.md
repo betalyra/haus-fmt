@@ -33,7 +33,8 @@ against the checkout; it finds the schema files and extensions through the
 path it was built from, as the Rust runners do. The JVM runner, [`jvm/`](jvm),
 is a project of the Gradle build in [`../jvm`](../jvm), installed into
 `.build/jvm-runner` (`jvm-runner MODE …`, the same protocol as Go's). CI ([`ci.yml`](../.github/workflows/ci.yml)) runs every
-fuzzer on every pull request with a new seed, and much longer every night;
+fuzzer on every pull request with the same seed each time, so that a pull request
+only turns red for what it changes, and much longer every night with a new one;
 a failure prints the seed and keeps the shrunk inputs as an artifact.
 
 ## How it works

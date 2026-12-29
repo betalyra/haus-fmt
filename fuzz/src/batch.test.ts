@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync } from "node:fs"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -51,6 +51,8 @@ test("a folder is for one run at a time", () => {
   const dir = mkdtempSync(join(tmpdir(), "haus-folder-"))
   claimFolder(dir)
   claimFolder(dir)
+  // After the mark in it, which goes at the exit too.
+  process.on("exit", () => rmSync(dir, { recursive: true, force: true }))
   const other = (code: string) => spawnSync(process.execPath, ["--input-type=module", "-e", `import { claimFolder } from ${JSON.stringify(new URL("./folder.ts", import.meta.url).href)}; ${code}`], { encoding: "utf8" })
   assert.match(other(`claimFolder(${JSON.stringify(dir)})`).stderr, /in use by another run/)
   assert.equal(other(`claimFolder(${JSON.stringify(join(dir, "own"))})`).status, 0)

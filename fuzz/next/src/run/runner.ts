@@ -101,7 +101,7 @@ export const asking = Effect.fn("asking")(function* <Case>(runner: Runner<Case>,
           Effect.catchTag("RunFailed", ({ failure }) => explain(asked, cases, failure)),
         ))
 
-  const searchPart = (asked: Question<Case>, cases: Batch<Case>) => Effect.andThen(writeCases(input, cases, own), Effect.suspend(() => search(asked, cases, own)))
+  const searchPart = (asked: Question<Case>, cases: Batch<Case>) => Effect.scoped(Effect.andThen(writeCases(input, cases, own), Effect.suspend(() => search(asked, cases, own))))
 
   /** Looks for the smallest part of `cases` that fails, and notes it: a part, or else `cases` themselves. */
   const explain = Effect.fn("explain")(function* (asked: Question<Case>, cases: Batch<Case>, failure: Failure) {

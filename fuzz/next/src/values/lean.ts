@@ -24,4 +24,4 @@ export const results = Effect.fn("results")(function* <Case>(lean: Runner<Case>,
   )
   const answers = yield* Effect.fromResult(Result.mapError(readAnswers(output, cases.length, valueLine((text) => Option.some({ text }))), (f) => failed(f._tag)))
   return Array.map(answers, (answer) => Option.flatMap(said(answer), Said.$match({ Accepted: ({ result }) => Option.fromUndefinedOr(result["text"]), Rejected: () => Option.none() })))
-})
+}, Effect.scoped)
