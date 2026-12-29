@@ -648,7 +648,8 @@ struct SchemaParser {
     mutating func spread(at: Int, _ attrs: [Attribute]) throws(SchemaFailure) -> SpreadDef {
         if let a = attrs.first {
             throw SchemaFailure(
-                a.pos, .attributeOnSpread, "a spread can't have attributes: the fields or tags it copies keep their own")
+                a.pos, .attributeOnSpread, "a spread can't have attributes: the fields or tags it copies keep their own"
+            )
         }
         // `...Name` is one token: nothing may come between the dots and the name (spec §14).
         pos += 3
