@@ -51,7 +51,7 @@ export interface Tree {
 /** One input, for the operation of its cell. */
 export interface Input {
   /** The schema file. */
-  readonly schema?: string
+  readonly schema?: string | undefined
   readonly tree?: Tree
   /** `data`'s type; `Root` if left out. */
   readonly type?: string
@@ -84,7 +84,7 @@ export interface Cell {
    * input either way, where only the amount tells a leak from what the input needs.
    */
   readonly mostMb?: (n: number) => number
-  /** The stack of the runner's main thread, in KiB, for the bindings that read on it (matrix.ts, `OWN_STACK`). */
+  /** The stack of the runner's main thread, in KiB, for the bindings that read on it (matrix-tools.ts, `OWN_STACK`). */
   readonly stackKb?: number
 }
 

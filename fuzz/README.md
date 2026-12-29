@@ -1012,7 +1012,8 @@ with less output to print). On a laptop (M-series): Rust, Go and Zig about
 TypeScript 45 s, Python 70 s; all ten about 4 minutes.
 
 The code that runs, measures and judges is in
-[`src/measure.ts`](src/measure.ts). The scaling matrix uses it too.
+[`src/measure.ts`](src/measure.ts). The scaling matrix uses it too, and so does the [new fuzzer](next/README.md#cost).
+The families are in [`src/families.ts`](src/families.ts), the streams in [`src/flat.ts`](src/flat.ts).
 
 ## The scaling matrix
 
@@ -1067,7 +1068,7 @@ quadratic, although it is linear in the data for any one schema.
 `--imports`, the batch format of the rule runners (also for `decode`: a value
 of any schema), `--all-errors`, `--json`, `--format` and `--build`. A binding
 whose runner has no mode for a cell sits it out, and the end of the output says
-why (`BINDING_TOOLS` in [`src/matrix.ts`](src/matrix.ts)).
+why (`BINDING_TOOLS` in [`src/matrix-tools.ts`](src/matrix-tools.ts)).
 
 ### Known failures
 

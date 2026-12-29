@@ -85,12 +85,17 @@ function macReader(): MemoryReader {
       waiting.shift()?.({ now, peak })
     }
   })
+  let gone = false
   helper.on("exit", () => {
+    gone = true
     for (const w of waiting.splice(0)) w({ now: -1, peak: -1 })
   })
+  // Writing to a helper that has just ended fails: its exit says it.
+  helper.stdin.on("error", () => {})
   return {
     read: (pid) =>
       new Promise((resolve) => {
+        if (gone) return resolve({ now: -1, peak: -1 })
         waiting.push(resolve)
         helper.stdin.write(`${pid}\n`)
       }),

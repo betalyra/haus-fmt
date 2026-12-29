@@ -25,15 +25,15 @@ export interface Run {
   readonly lines: number
   readonly stderr: string
   /** Why the watchdog killed it. */
-  readonly killed?: "time" | "rss"
+  readonly killed?: "time" | "rss" | undefined
   /** The highest resident memory seen (the high-water mark at the last poll), in MB; undefined when it ended before the first poll. */
-  readonly peakMb?: number
+  readonly peakMb?: number | undefined
 }
 
 let memory: MemoryReader | undefined
-/** Starts reading the runners' memory; false if nothing here can. */
-export async function watchMemory(): Promise<boolean> {
-  memory = await memoryReader()
+/** Starts reading the runners' memory; false if nothing here can. `reader`: one that the caller has, and closes. */
+export async function watchMemory(reader?: MemoryReader): Promise<boolean> {
+  memory = reader ?? (await memoryReader())
   return memory !== undefined
 }
 export const stopWatching = () => memory?.close()
@@ -70,10 +70,12 @@ const signalName = (n: number) => Object.entries(constants.signals).find(([, x])
 /**
  * Runs a program with a time limit and an RSS watchdog: both kill its whole
  * process group with SIGKILL. `feed` writes its standard input (ignored
- * without), and must end it.
+ * without), and must end it. `signal` kills it too, for a caller that is
+ * interrupted. What it leaves behind in its process group is killed at its end.
  */
-export function runWatched(program: string, args: readonly string[], limitMs: number, rssLimitMb: number, feed?: (stdin: Writable) => Promise<void>): Promise<Run> {
+export function runWatched(program: string, args: readonly string[], limitMs: number, rssLimitMb: number, feed?: (stdin: Writable) => Promise<void>, signal?: AbortSignal): Promise<Run> {
   return new Promise((resolve) => {
+    signal?.throwIfAborted()
     calls++
     const start = process.hrtime.bigint()
     const [command, all] = measured ? [PYTHON, ["-I", "-S", "-c", USAGE, String(Math.ceil(limitMs / 1000)), program, ...args]] : [program, args]
@@ -93,6 +95,8 @@ export function runWatched(program: string, args: readonly string[], limitMs: nu
         child.kill("SIGKILL")
       }
     }
+    const interrupted = () => kill("time")
+    signal?.addEventListener("abort", interrupted)
     let kept = 0, lines = 0
     child.stdout!.on("data", (b: Buffer) => {
       for (let at = b.indexOf(10); at >= 0; at = b.indexOf(10, at + 1)) lines++
@@ -117,14 +121,20 @@ export function runWatched(program: string, args: readonly string[], limitMs: nu
       if (m.now > 0) peakKb = Math.max(peakKb ?? 0, m.peak)
       if (m.now > rssLimitMb * 1024) kill("rss")
     }, POLL_MS)
-    const done = (status: number | null, signal: NodeJS.Signals | null) => {
+    const done = (status: number | null, by: NodeJS.Signals | null) => {
       const ms = Number(process.hrtime.bigint() - start) / 1e6
       clearTimeout(timer)
       clearInterval(poll)
+      signal?.removeEventListener("abort", interrupted)
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL")
+      } catch {
+        // Nothing is left of it.
+      }
       const [exit, wall, cpu, kb] = usage === "" ? [] : usage.split(" ").map(Number)
       const peak = Math.max(peakKb ?? 0, kb ?? 0)
       const peakMb = peak === 0 ? undefined : Math.round(peak / 1024)
-      const ended = exit === undefined ? { status, signal } : exit < 0 ? { status: null, signal: signalName(-exit) } : { status: exit, signal: null }
+      const ended = exit === undefined ? { status, signal: by } : exit < 0 ? { status: null, signal: signalName(-exit) } : { status: exit, signal: null }
       if (cpu !== undefined && cpu >= limitMs * 0.98 && ended.status !== 0) killed ??= "time"
       resolve({ ms: wall === undefined ? ms : Math.min(wall, cpu!), ...ended, stdout: Buffer.concat(out).toString(), lines, stderr: err, killed, peakMb })
     }
@@ -142,7 +152,7 @@ export function runWatched(program: string, args: readonly string[], limitMs: nu
 export interface Case {
   readonly bytes: number
   /** What it may cost, if that isn't its size: time and memory are judged against this. */
-  readonly cost?: number
+  readonly cost?: number | undefined
   /** Writes its files (if they aren't there) and gives the runner's arguments for them. */
   readonly write: () => readonly string[]
   /** Removes its files. */
@@ -189,9 +199,9 @@ export interface Step {
   /** Whether the ratio is judged (both steps above the floor). */
   judged?: boolean
   /** Memory: the smallest peak RSS of its runs minus the baseline's, in MB; undefined when no run lasted until a poll. */
-  mem?: number
+  mem?: number | undefined
   /** The memory's ratio to the previous step, on the scale of `ratio`; undefined where either step's memory is. */
-  memRatio?: number
+  memRatio?: number | undefined
   /** Whether the memory ratio is judged (both steps' memory at least the memory floor). */
   memJudged?: boolean
 }
@@ -231,7 +241,7 @@ export const fmtSize = (b: number) => (b >= 1024 * MI ? `${+(b / MI / 1024).toFi
 export const fmtMs = (ms: number) => (ms >= 10_000 ? `${(ms / 1000).toFixed(0)}s` : ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`)
 
 /** Why a run ended badly, in one line. */
-const ending = (r: Run) => {
+export const ending = (r: Run) => {
   const lines = r.stderr.trim().split("\n")
   const telling = lines.filter((l) => /error|overflow|panic|exceeded/i.test(l)).slice(0, 1)
   return `${r.signal ? `signal ${r.signal}` : `exit ${r.status}`} ${(telling.length ? telling : lines.slice(-2)).join(" | ").trim().slice(0, 200)}`
@@ -244,6 +254,8 @@ export class Target {
   baseline = 0
   /** The baseline's peak RSS in MB (0 when it ended before the first poll, as the fast runners' does: a few MB). */
   baselineMb = 0
+  /** Aborted when nobody waits for its runs any more: they are killed. */
+  signal: AbortSignal | undefined = undefined
   constructor(program: string, s: Settings) {
     this.program = program
     this.s = s
@@ -251,7 +263,7 @@ export class Target {
 
   /** Runs it with the time limit on top of the baseline. */
   async run(c: Case, limitMs = this.s.timeoutMs + this.baseline): Promise<Run> {
-    const r = await runWatched(this.program, c.write(), limitMs, this.s.rssMb)
+    const r = await runWatched(this.program, c.write(), limitMs, this.s.rssMb, undefined, this.signal)
     // Nothing takes less than the baseline: it was measured while the machine was busy.
     if (this.baseline > 0 && !r.killed && r.status === 0) this.baseline = Math.min(this.baseline, r.ms)
     return r
@@ -276,8 +288,27 @@ export class Target {
   }
 }
 
-/** Runs one series on one program. */
-export async function measure(t: Target, series: Series): Promise<Result> {
+/** What the judge wants to know next: the time and memory of an input, from so many runs. */
+export interface Ask {
+  readonly input: Case
+  readonly runs: number
+}
+
+/** The fastest time and the smallest memory of the runs, or the run that failed. `peakMb`: the most memory of any of them. */
+export type Measured = ({ readonly ms: number; readonly mem?: number | undefined; readonly said: Outcome } | { readonly failed: Run }) & { readonly peakMb: number }
+
+/** What the judge needs of a target: its settings, and a time without its baseline (which may still fall). */
+export interface Judged {
+  readonly s: Settings
+  readonly work: (ms: number) => number
+}
+
+/**
+ * Judges how the time and memory of one series grow. It runs nothing: it asks
+ * for one measurement after the other and is given it (`measure`), so that it
+ * can be tested with recorded ones.
+ */
+export function* judging(t: Judged, series: Series): Generator<Ask, Result, Measured> {
   const { s } = t
   const { strict } = series
   const row: Result = { steps: [], verdict: { kind: "pass" }, notes: [], peakMb: 0 }
@@ -288,25 +319,11 @@ export async function measure(t: Target, series: Series): Promise<Result> {
   /** Growth above the threshold that a refusal at a larger size would forgive. */
   let pending: string | undefined
 
-  /**
-   * The time of `c`: the fastest of `runs` runs, and its memory: the smallest peak of the runs minus the baseline's (noise,
-   * a late garbage collection, only adds); or the run that failed.
-   */
-  const time = async (c: Case, runs: number): Promise<{ ms: number; mem?: number; said: Outcome } | { failed: Run }> => {
-    let best = Infinity
-    let mem: number | undefined
-    let said: Outcome | undefined
-    for (let k = 0; k < runs; k++) {
-      const r = await t.run(c)
-      row.peakMb = Math.max(row.peakMb, r.peakMb ?? 0)
-      if (r.killed || r.status !== 0) return { failed: r }
-      said ??= series.outcome(r)
-      if (said === undefined) return { failed: r }
-      best = Math.min(best, r.ms)
-      if (r.peakMb !== undefined) mem = Math.min(mem ?? Infinity, Math.max(0, r.peakMb - t.baselineMb))
-      if (r.ms - t.baseline > (strict ? 1_000 : 5_000)) break // long enough to be its own average
-    }
-    return { ms: best, mem, said: said! }
+  /** Asks for the time and the memory of `c`. */
+  function* time(c: Case, runs: number): Generator<Ask, Measured, Measured> {
+    const m = yield { input: c, runs }
+    row.peakMb = Math.max(row.peakMb, m.peakMb)
+    return m
   }
 
   /**
@@ -364,7 +381,7 @@ export async function measure(t: Target, series: Series): Promise<Result> {
       break
     }
     // While the work is tiny one run says enough; a suspected failure is measured again below.
-    const r = await time(c, prev && prev.work >= s.floorMs / 2 ? s.repeats : 1)
+    const r = yield* time(c, prev && prev.work >= s.floorMs / 2 ? s.repeats : 1)
     if ("failed" in r) {
       c.dispose?.()
       const { killed, stdout } = r.failed
@@ -399,7 +416,7 @@ export async function measure(t: Target, series: Series): Promise<Result> {
     if (failing(j) || memFailing(j)) {
       // Measure the last three steps again before it counts.
       for (const k of [j - 2, j - 1, j]) {
-        const remeasured = await time(cases.get(row.steps[k]!)!, again)
+        const remeasured = yield* time(cases.get(row.steps[k]!)!, again)
         if ("failed" in remeasured) continue
         const st = row.steps[k]!
         st.ms = Math.min(st.ms, remeasured.ms)
@@ -430,7 +447,7 @@ export async function measure(t: Target, series: Series): Promise<Result> {
     // The last ratio alone is high: a size between the two decides.
     const input = series.at(Math.round(Math.sqrt(a.x * b.x)))
     const c = input.make()
-    const [first, middle, last] = [await time(cases.get(a)!, again), await time(c, again), await time(cases.get(b)!, again)]
+    const [first, middle, last] = [yield* time(cases.get(a)!, again), yield* time(c, again), yield* time(cases.get(b)!, again)]
     c.dispose?.()
     if (!("failed" in first) && !("failed" in middle) && !("failed" in last) && refusal(middle.said) === a.refused) {
       a.ms = Math.min(a.ms, first.ms)
@@ -448,23 +465,56 @@ export async function measure(t: Target, series: Series): Promise<Result> {
   return row
 }
 
+/**
+ * The time of `c`: the fastest of `runs` runs, and its memory: the smallest peak of the runs minus the baseline's (noise,
+ * a late garbage collection, only adds); or the run that failed.
+ */
+export async function fastest(t: Target, series: Series, { input: c, runs }: Ask): Promise<Measured> {
+  let best = Infinity
+  let mem: number | undefined
+  let said: Outcome | undefined
+  let peakMb = 0
+  for (let k = 0; k < runs; k++) {
+    const r = await t.run(c)
+    peakMb = Math.max(peakMb, r.peakMb ?? 0)
+    if (r.killed || r.status !== 0) return { failed: r, peakMb }
+    said ??= series.outcome(r)
+    if (said === undefined) return { failed: r, peakMb }
+    best = Math.min(best, r.ms)
+    if (r.peakMb !== undefined) mem = Math.min(mem ?? Infinity, Math.max(0, r.peakMb - t.baselineMb))
+    if (r.ms - t.baseline > (series.strict ? 1_000 : 5_000)) break // long enough to be its own average
+  }
+  return { ms: best, mem, said: said!, peakMb }
+}
+
+/** Runs one series on one program. */
+export async function measure(t: Target, series: Series): Promise<Result> {
+  const judge = judging(t, series)
+  let step = judge.next()
+  while (!step.done) step = judge.next(await fastest(t, series, step.value))
+  return step.value
+}
+
 // ── The report ──────────────────────────────────────────────────────────
+
+/** What the report shows of a result, before its verdict. */
+export const RESULT_HEAD: readonly string[] = ["steps", "bytes", "work", "MB", "ratios (2 = linear; judged unless in parentheses)", "memory ratios"]
+export function resultColumns(r: Result): readonly string[] {
+  const ratio = (r: number | undefined, judged: boolean | undefined) => (r === undefined ? "?" : judged ? r.toFixed(1) : `(${r.toFixed(1)})`)
+  const first = r.steps[0], last = r.steps.at(-1)
+  const sizes = first ? (first === last ? first.label : `${first.label}→${last!.label}`) : "-"
+  const bytes = last ? fmtSize(last.bytes) : "-"
+  const work = last ? fmtMs(last.work) : "-"
+  const mem = last?.mem !== undefined ? `${last.mem}` : r.peakMb ? `(${r.peakMb})` : "-"
+  const ratios = r.steps.slice(1).map((s) => ratio(s.ratio, s.judged)).join(" ")
+  const memRatios = r.steps.slice(1).map((s) => ratio(s.memRatio, s.memJudged)).join(" ")
+  return [sizes, bytes, work, mem, ratios, memRatios]
+}
 
 /** `columns` name what a row is about (binding, mode, family). */
 export function report(columns: readonly string[], rows: readonly (Result & { readonly names: readonly string[] })[]): string {
-  const ratio = (r: number | undefined, judged: boolean | undefined) => (r === undefined ? "?" : judged ? r.toFixed(1) : `(${r.toFixed(1)})`)
-  const cells = rows.map((r) => {
-    const first = r.steps[0], last = r.steps.at(-1)
-    const sizes = first ? (first === last ? first.label : `${first.label}→${last!.label}`) : "-"
-    const bytes = last ? fmtSize(last.bytes) : "-"
-    const work = last ? fmtMs(last.work) : "-"
-    const mem = last?.mem !== undefined ? `${last.mem}` : r.peakMb ? `(${r.peakMb})` : "-"
-    const ratios = r.steps.slice(1).map((s) => ratio(s.ratio, s.judged)).join(" ")
-    const memRatios = r.steps.slice(1).map((s) => ratio(s.memRatio, s.memJudged)).join(" ")
-    const notes = r.notes.length ? `  [${r.notes.join("; ")}]` : ""
-    return [...r.names, sizes, bytes, work, mem, ratios, memRatios, verdictText(r.verdict) + unjudged(r) + notes]
-  })
-  return table([...columns, "steps", "bytes", "work", "MB", "ratios (2 = linear; judged unless in parentheses)", "memory ratios", "verdict"], cells)
+  const notes = (r: Result) => (r.notes.length ? `  [${r.notes.join("; ")}]` : "")
+  return table([...columns, ...RESULT_HEAD, "verdict"], rows.map((r) => [...r.names, ...resultColumns(r), verdictText(r.verdict) + unjudged(r) + notes(r)]))
 }
 
 /** Of a series that passes: that nothing was judged, when its work stayed too small to say how it grows. */
