@@ -1,8 +1,9 @@
 /**
  * The new fuzzer, one subcommand for each mode:
  *
- *   node fuzz/next/src/main.ts time|parser|streams|canonical|format|schema-files|schema-lists|rules|rule-files|rule-lists|hostile|limits|big-limits
+ *   node fuzz/next/src/main.ts time|parser|streams|canonical|format|schema-files|schema-lists|rules|rule-files|rule-lists|hostile|build|imports|strings|limits|big-limits
  *     [--count N] [--seed S] [--runners rust,go] [--root DIR] [--out DIR] [--jobs N]
+ *   node fuzz/next/src/main.ts timing|scaling|flat|worst   (./cost/subcommands.ts)
  *
  * Exits 0 only when every runner was compared with Lean on every case, and nothing was found.
  */
@@ -11,7 +12,13 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Clock, Config, Console, Duration, Effect, Layer, Option, String } from "effect"
 import { Command, Flag } from "effect/cli"
+import { builtCampaign } from "./api/built-runners.ts"
+import { importCampaign } from "./api/import-runners.ts"
+import { stringRunners } from "./api/string-runners.ts"
+import { stringMode } from "./api/strings.ts"
 import { spoilt } from "./broken.ts"
+import { costCommands } from "./cost/subcommands.ts"
+import { everywhere } from "./flags.ts"
 import { formatRunners } from "./modes/format-runners.ts"
 import { format } from "./modes/format.ts"
 import { bigLimitRunners, limitRunners } from "./modes/limits-runners.ts"
@@ -43,13 +50,7 @@ const flags = (name: string, batch: number, jobs: number) => ({
   count: atLeastOne("count").pipe(Flag.withDescription("How many random cases"), Flag.withDefault(20_000)),
   seed: Flag.Int("seed").pipe(Flag.withDescription("Repeats a run; default: a new one"), Flag.optional),
   batch: atLeastOne("batch").pipe(Flag.withDescription("Cases for each run of a runner; no influence on which cases, but for modes whose batches are all of one kind: format, rules, hostile"), Flag.withDefault(batch)),
-  runners: Flag.String("runners").pipe(Flag.withDescription("Only these, comma-separated; Lean always judges"), Flag.optional),
-  root: Flag.String("root").pipe(
-    Flag.withDescription("The checkout whose built runners are tested; default: this one"),
-    Flag.withFallbackConfig(Config.String("HAUS_FUZZ_ROOT")),
-    Flag.withDefault(`${import.meta.dirname}/../../..`),
-  ),
-  out: Flag.String("out").pipe(Flag.withDescription("The run's folder, for this run alone"), Flag.withDefault(`fuzz/.out/next-${name}`)),
+  ...everywhere(name),
   jobs: atLeastOne("jobs").pipe(Flag.withDescription("How many runners at once"), Flag.withDefault(jobs)),
   shrinkSeconds: Flag.Int("shrink-seconds").pipe(
     Flag.withDescription("Time for making findings smaller"),
@@ -107,9 +108,13 @@ const command = Command.make("fuzz").pipe(
     subcommand("rule-files", 500, "Random files of rules and their values, by every rule engine", () => Effect.succeed(ruleFiles), fileRunners),
     subcommand("rule-lists", 500, "Every small file of rules, and every operator with every edge number", ruleLists, fileRunners),
     subcommand("hostile", 4, "Files of rules that are made to cost much", () => Effect.succeed(hostile), hostileRunners),
+    campaign("build", 5000, "Values built in code with every binding's constructors, and written", builtCampaign),
+    campaign("imports", 1000, "Schema files that import each other, and packages, on disk", importCampaign),
+    subcommand("strings", 20_000, "Text as the language's own string, also with half a character", (list) => Effect.succeed(stringMode(list)), stringRunners),
     subcommand("limits", 10_000, "The limits, each case with its own", (list) => Effect.succeed(limits(list)), limitRunners),
     // One runner at a time: each may take 4 GB.
     subcommand("big-limits", 1, "Texts around the limit of 16 Mi characters; --count 14 is all of them", () => Effect.succeed(bigLimits), bigLimitRunners, 1),
+    ...costCommands,
   ]),
 )
 

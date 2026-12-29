@@ -10,7 +10,7 @@ import { type Grammar, reached, rowsIn } from "../grammar/w3c.ts"
 import { IN_COMMENTS } from "../grammar/words.ts"
 
 /** The parts of the table. A mode fills one or more of them, and a run checks those of its modes. */
-export type Table = Record.ReadonlyRecord<"haus" | "schema" | "rules" | "values" | "json" | "built", ReadonlyArray<string>>
+export type Table = Record.ReadonlyRecord<"haus" | "schema" | "rules" | "values" | "json" | "built" | "files", ReadonlyArray<string>>
 
 export const codeRow = (code: string): string => `code: ${code}`
 
@@ -21,11 +21,14 @@ const codesOf = (catalogue: string): ReadonlyArray<{ readonly code: string; read
 /** Codes of other categories that only the check of a value with a schema gives: that it is one value, and the hints about it. */
 const OF_VALUES = ["not-one-value", "deprecated", "unlisted-field", "unlisted-tag"]
 /**
- * Codes of decoding that no text can have, so no mode that reads texts answers for them: they come from a value built in
- * code or an application's codec (spec §11, §13.4), which the old build mode tests (../../../src/build.ts). `step-budget`
- * is always a mistake of the binding (§15), so a runner that gives it has failed (../values/lines.ts).
+ * Codes that no text can have, so no mode that reads texts answers for them: they come from a value built in code or an
+ * application's codec (spec §11, §13.4; ../api/built.ts). `step-budget` is always a mistake of the binding (§15), so a
+ * runner that gives it has failed (../values/lines.ts).
  */
-const OF_BUILT = ["codec-rejected", "cannot-encode", "cyclic-value", "value-changed", "step-budget"]
+const OF_BUILT = ["codec-rejected", "cannot-encode", "cyclic-value", "value-changed", "codec-unreachable", "unused-codec", "step-budget"]
+
+/** Codes that only a tree of files or packages has, and no schema's text alone (../api/imports.ts). */
+const OF_FILES = ["import-not-found", "import-outside-root", "import-cycle", "duplicate-package", "package-manifest", "package-path", "too-many-files", "file-too-large"]
 
 /** Where the definitions of the rule language are entered from the rest of the schema language. */
 const RULE_LANGUAGE = ["rule", "fndef", "patdef", "charsdef"]
@@ -39,7 +42,7 @@ export const tableOf = (grammar: Grammar, catalogue: string): Table => {
 
   const codes = codesOf(catalogue)
   const isRule = String.startsWith("rule-")
-  const elsewhere = [...OF_VALUES, ...OF_BUILT]
+  const elsewhere = [...OF_VALUES, ...OF_BUILT, ...OF_FILES]
   const codeRows = (...categories: ReadonlyArray<string>): ReadonlyArray<string> =>
     Array.map(Array.filter(codes, (c) => Array.contains(categories, c.category) && !isRule(c.code) && !Array.contains(elsewhere, c.code)), (c) => codeRow(c.code))
   return {
@@ -49,5 +52,6 @@ export const tableOf = (grammar: Grammar, catalogue: string): Table => {
     values: [...codeRows("Decoding"), ...Array.map(OF_VALUES, codeRow)],
     json: codeRows("Json"),
     built: Array.map(OF_BUILT, codeRow),
+    files: Array.map(OF_FILES, codeRow),
   }
 }
