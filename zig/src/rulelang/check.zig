@@ -290,6 +290,10 @@ const Loader = struct {
     /// The sets of `in { … }`, each once: the literals' numbers.
     sets: std.ArrayList([]const u32) = .empty,
     set_index: std.HashMapUnmanaged([]const u32, u32, SetContext, 80) = .empty,
+    /// The literals, and the operations on literals alone, that conditions
+    /// of the file need, each once, with what it counts (§7.4). In a key,
+    /// `a`, `b` and `c` are places here.
+    literal_operations: std.AutoArrayHashMapUnmanaged(Programs.Key, u64) = .empty,
 
     const Literal = union(enum) {
         num: struct { neg: bool, n: Num },
@@ -318,6 +322,20 @@ const Loader = struct {
     /// cost, before the work they stand for.
     fn charge(l: *Loader, at: u32, entries: u64, pairs: u64) Error!void {
         if (!l.b.charge(entries, pairs)) return l.b.tooLarge(l.s, at);
+    }
+
+    /// Adds the operations on literals alone of `more` to `all`, those that
+    /// aren't there yet.
+    fn addLiterals(l: *Loader, at: u32, all: *std.AutoArrayHashMapUnmanaged(u32, void), more: []const u32) Error!void {
+        try l.step(at, more.len);
+        for (more) |x| try all.put(l.temp, x, {});
+    }
+
+    /// What operations on literals alone count, each once.
+    fn literalCount(l: *const Loader, all: []const u32) u64 {
+        var count: u64 = 0;
+        for (all) |x| count +|= l.literal_operations.values()[x];
+        return count;
     }
 
     /// Counts `n` steps, before they are taken.
@@ -575,6 +593,10 @@ const Loader = struct {
         const used = try programs.finish(reads, &.{});
         if (d.conds.len > 0) {
             size.operations +|= 1 +| used.operations;
+            var literals: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
+            try l.addLiterals(d.at, &literals, size.literals);
+            try l.addLiterals(d.at, &literals, programs.literals.items);
+            size.literals = literals.keys();
             size.character_steps +|= used.capture_steps;
         }
         size.tagged = size.tagged or d.conds.len > 0;
@@ -730,6 +752,7 @@ const Loader = struct {
         };
         const parts = try l.temp.alloc(Part, nodes.len);
         var out: PatternSize = .{};
+        var literals: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
         for (nodes, 0..) |n, k| parts[k] = switch (n.data) {
             .lit => |t| blk: {
                 const c = eval.codePoints(t);
@@ -741,6 +764,7 @@ const Loader = struct {
                     const x = &l.patterns.items[p].size;
                     out.rule_entries +|= x.rule_entries;
                     out.operations +|= x.operations;
+                    try l.addLiterals(n.at, &literals, x.literals);
                     out.character_steps +|= x.character_steps;
                     out.tagged = out.tagged or x.tagged;
                     break :blk .{ .nodes = x.use.nodes, .positions = x.use.positions, .runs = x.use.runs, .longest = x.longest, .bound = x.bound };
@@ -804,6 +828,7 @@ const Loader = struct {
         out.use = .{ .nodes = x.nodes, .positions = x.positions, .runs = x.runs, .width = 1 };
         out.longest = x.longest;
         out.bound = x.bound;
+        out.literals = literals.keys();
         try l.charge(ps.pat.at, x.nodes +| out.rule_entries, x.positions *| (x.positions +| x.runs));
         // The ends of its captures' ranges, each a program of its own.
         const cost = l.b.cost;
@@ -935,8 +960,12 @@ const PatternSize = struct {
     /// The entries of the conditions and ranges in it (§7.2).
     rule_entries: u64 = 0,
     /// The operations after a match: captures, ranges, and uses of named
-    /// patterns with their conditions (§7.4).
+    /// patterns with their conditions (§7.4). Without `literals`.
     operations: u64 = 0,
+    /// The operations on literals alone that its named patterns' conditions
+    /// need, each once (`Loader.literal_operations`): their operands are the
+    /// same at every use, so a clause has each of them once (§7.2).
+    literals: []const u32 = &.{},
     /// The steps for each character that the conditions of its named
     /// patterns take (§7.5).
     character_steps: u64 = 0,
@@ -1132,11 +1161,12 @@ const TypeCheck = struct {
             .tag => |x| {
                 try l.textLength(c.syntax.at, x.otherwise);
                 c.tag.?.size = try l.patternSize(&c.tag.?.ps);
-                try t.limit(c, limits.tag_operations, 1 +| c.tag.?.size.operations);
+                try t.limit(c, limits.tag_operations, 1 +| c.tag.?.size.operations +| l.literalCount(c.tag.?.size.literals));
             },
             .case => |x| {
                 c.programs = .{ .l = l, .scope = &c.scope, .slots = &c.slots };
                 var operations: u64 = 0;
+                var literals: std.AutoArrayHashMapUnmanaged(u32, void) = .empty;
                 for (c.nodes[0 .. c.nodes.len - 1]) |_| operations += 1;
                 for (x.conds, c.conds) |cond, *o| {
                     try l.textLength(cond.at, cond.otherwise);
@@ -1145,6 +1175,7 @@ const TypeCheck = struct {
                             try l.charge(cond.at, 1, 0);
                             is.size = try l.patternSize(&is.ps);
                             operations +|= 1 +| is.size.operations;
+                            try l.addLiterals(cond.at, &literals, is.size.literals);
                         },
                         .again => unreachable,
                         .expr => |*body| {
@@ -1157,6 +1188,8 @@ const TypeCheck = struct {
                     }
                 }
                 operations +|= try c.programs.operations();
+                try l.addLiterals(c.syntax.at, &literals, c.programs.literals.items);
+                operations +|= l.literalCount(literals.keys());
                 try t.limit(c, limits.case_operations, operations);
                 c.operations = operations;
             },
@@ -1207,7 +1240,7 @@ const TypeCheck = struct {
                 const steps = 2 * @as(u64, found.width) +| tag.size.character_steps;
                 if (steps > limits.character_steps) return t.tooManySteps(c, steps);
                 tag_steps = steps;
-                rule.tag = .{ .use = used, .operations = 1 + tag.size.operations, .steps = steps, .otherwise = x.otherwise };
+                rule.tag = .{ .use = used, .operations = 1 +| tag.size.operations +| l.literalCount(tag.size.literals), .steps = steps, .otherwise = x.otherwise };
             },
             .case => |x| {
                 cases[c.case.?] = try t.caseRule(c, x.conds);
@@ -1686,6 +1719,14 @@ const Programs = struct {
     /// By node, once the conditions are read (`need`): the condition that
     /// needs it first, plus 1; 0 if none does.
     needed: []u32 = &.{},
+    /// By node, once the conditions are read: what a literal or an operation
+    /// on literals alone is in `Loader.literal_operations`; `not_literal`
+    /// for any other, and for those that no condition needs.
+    literal: []u32 = &.{},
+    /// The operations among them.
+    literals: std.ArrayList(u32) = .empty,
+
+    const not_literal = std.math.maxInt(u32);
 
     const Value = u32;
 
@@ -1845,7 +1886,7 @@ const Programs = struct {
     // ── what the conditions need ─────────────────────────────
 
     /// Marks the operations that the conditions' results need, and sums
-    /// their count (§7.4).
+    /// their count (§7.4), but for those on literals alone (`literals`).
     fn operations(p: *Programs) Error!u64 {
         const a = p.l.temp;
         p.needed = try a.alloc(u32, p.nodes.items.len);
@@ -1859,11 +1900,42 @@ const Programs = struct {
                 p.needed[i] = @intCast(which);
                 const n = &p.nodes.items[i];
                 if (n.key.op.isValue()) continue;
-                count +|= if (n.key.op == .in_set) lookupCost(p.l.sets.items[n.key.b].len) else 1;
                 try work.appendSlice(a, n.operands());
             }
         }
+        p.literal = try a.alloc(u32, p.nodes.items.len);
+        // Operands stand before what takes them.
+        for (p.nodes.items, p.needed, p.literal) |*n, needed, *id| {
+            id.* = not_literal;
+            if (needed == 0) continue;
+            const cost: u64 = if (n.key.op.isValue()) 0 else if (n.key.op == .in_set) lookupCost(p.l.sets.items[n.key.b].len) else 1;
+            const key = p.literalKey(n) orelse {
+                count +|= cost;
+                continue;
+            };
+            const gop = try p.l.literal_operations.getOrPut(a, key);
+            gop.value_ptr.* = cost;
+            id.* = @intCast(gop.index);
+            if (cost > 0) try p.literals.append(a, id.*);
+        }
         return count;
+    }
+
+    /// The key of a literal or an operation on literals alone, the same in
+    /// every program of the file; null for any other.
+    fn literalKey(p: *const Programs, n: *const Node) ?Key {
+        switch (n.key.op) {
+            .num, .str => return n.key,
+            .binder, .capture, .has, .default => return null,
+            else => {},
+        }
+        var key = n.key;
+        const all: *[3]u32 = @ptrCast(&key.a);
+        for (n.operands(), 0..) |x, k| {
+            if (p.literal[x] == not_literal) return null;
+            all[k] = p.literal[x];
+        }
+        return key;
     }
 
     // ── intervals (§6.5) ─────────────────────────────────────
@@ -2007,6 +2079,15 @@ const Programs = struct {
             }
         }.before);
         var emit: Emit = .{ .p = p, .registers = try l.temp.alloc(u32, nodes.len) };
+        // The operations on literals alone are worked out here: a value
+        // takes none of them, however often a pattern is used.
+        for (nodes, p.literal, 0..) |*n, id, i| if (id != not_literal and !n.key.op.isValue()) {
+            emit.registers[i] = @intCast(emit.ops.items.len);
+            try emit.ops.append(l.arena, try emit.operation(n));
+        };
+        const results = try l.temp.alloc(i64, emit.ops.items.len);
+        eval.literalOperations(&.{ .ops = emit.ops.items, .constants = emit.constants.items, .conds = &.{} }, results);
+        emit = .{ .p = p, .registers = emit.registers, .results = results };
         const conds = try l.arena.alloc(eval.Cond, p.conds.items.len);
         var done: u32 = 1;
         for (order) |i| {
@@ -2017,7 +2098,7 @@ const Programs = struct {
                 .num, .str => {},
                 .binder => binders[n.key.a] = true,
                 .capture => captures[n.key.a] = true,
-                else => {
+                else => if (p.literal[i] == not_literal) {
                     if (n.key.op == .has or n.key.op == .default) captures[n.key.a] = true;
                     emit.registers[i] = @intCast(emit.ops.items.len);
                     try emit.ops.append(l.arena, try emit.operation(n));
@@ -2074,14 +2155,20 @@ const Programs = struct {
         registers: []u32,
         ops: std.ArrayList(eval.Op) = .empty,
         constants: std.ArrayList(i64) = .empty,
+        /// The results of the operations on literals alone, by their
+        /// registers, once they are worked out.
+        results: ?[]const i64 = null,
+
+        fn constant(e: *Emit, x: i64) Error!eval.Ref {
+            try e.constants.append(e.p.l.arena, x);
+            return .{ .kind = .constant, .index = @intCast(e.constants.items.len - 1) };
+        }
 
         fn ref(e: *Emit, i: u32) Error!eval.Ref {
             const n = &e.p.nodes.items[i];
+            if (e.results) |results| if (!n.key.op.isValue() and e.p.literal[i] != not_literal) return e.constant(results[e.registers[i]]);
             return switch (n.key.op) {
-                .num => blk: {
-                    try e.constants.append(e.p.l.arena, e.p.number(n.key.a));
-                    break :blk .{ .kind = .constant, .index = @intCast(e.constants.items.len - 1) };
-                },
+                .num => e.constant(e.p.number(n.key.a)),
                 .binder => .{ .kind = .binder, .index = n.key.a },
                 .capture => .{ .kind = .capture, .index = n.key.a },
                 .str => unreachable,

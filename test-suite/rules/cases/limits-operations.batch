@@ -954,3 +954,251 @@ T 787878787878787878787878787878787878787878787878787878787878787878787878787878
 00062 6 no 707a
 00062 7 no 7061
 00062 8 no 646f6573206e6f74206d61746368
+
+=== rules operations on literals alone are one, wherever in the clause: 91 in a pattern used twice, 2 captures, 2 uses and the is: 96
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: lower*1..}
+  where c(x) >= 3 otherwise "q"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is q "-" q
+  ok  T("a-b")
+  bad T("a")
+=== cases
+T 612d62 "a-b"
+T 61 "a"
+T 612d31 "a-1"
+=== expected
+00063 load ok
+00063 0 ok
+00063 1 no 646f6573206e6f74206d61746368
+00063 2 no 646f6573206e6f74206d61746368
+
+=== rules ... 97
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: lower*1..}
+  where c(x) >= 3 otherwise "q"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is q "-" q
+  ok  T("a-b")
+  bad T("a")
+=== expected
+00064 load err rule-too-large
+
+=== rules ... of a pattern and of a condition of the clause: 96
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: lower*1..}
+  where c(x) >= 3 otherwise "q"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is q,
+    c(s) >= 3 otherwise "c"
+  ok  T("a")
+  bad T("1")
+=== cases
+T 61 "a"
+T 31 "1"
+=== expected
+00065 load ok
+00065 0 ok
+00065 1 no 646f6573206e6f74206d61746368
+
+=== rules ... 97
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: lower*1..}
+  where c(x) >= 3 otherwise "q"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is q,
+    c(s) >= 3 otherwise "c"
+  ok  T("a")
+  bad T("1")
+=== expected
+00066 load err rule-too-large
+
+=== rules ... of two patterns, with a comparison each: 96
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: lower*1..}
+  where c(x) >= 3 otherwise "q"
+
+pattern r = {y: digit*1..}
+  where c(y) >= 4 otherwise "r"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is q "-" r
+  ok  T("a-1")
+  bad T("a")
+=== cases
+T 612d31 "a-1"
+T 612d62 "a-b"
+=== expected
+00067 load ok
+00067 0 ok
+00067 1 no 646f6573206e6f74206d61746368
+
+=== rules ... 97
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: lower*1..}
+  where c(x) >= 3 otherwise "q"
+
+pattern r = {y: digit*1..}
+  where c(y) >= 4 otherwise "r"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is q "-" r
+  ok  T("a-1")
+  bad T("a")
+=== expected
+00068 load err rule-too-large
+
+=== rules ... of a pattern used twice in one that is used twice: 96
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: lower*1..}
+  where c(x) >= 3 otherwise "q"
+
+pattern p = q "-" q
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is p "+" p
+  ok  T("a-b+c-d")
+  bad T("a")
+=== cases
+T 612d622b632d64 "a-b+c-d"
+T 612d62 "a-b"
+=== expected
+00069 load ok
+00069 0 ok
+00069 1 no 646f6573206e6f74206d61746368
+
+=== rules ... 97
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: lower*1..}
+  where c(x) >= 3 otherwise "q"
+
+pattern p = q "-" q
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is p "+" p
+  ok  T("a-b+c-d")
+  bad T("a")
+=== expected
+00070 load err rule-too-large
+
+=== rules ... in a tag clause: 32
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = "A" {x: digit*1..}
+  where c(x) >= 3 otherwise "q"
+
+type T = < A1A2 >
+  by "test"
+  where tag is q q
+  ok  A1A2
+  bad A1
+=== cases
+@T 41314132 A1A2
+@T 4131 A1
+=== expected
+00071 load ok
+00071 0 ok
+00071 1 no 646f6573206e6f74206d61746368
+
+=== rules ... 33
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+pattern q = "A" {x: digit*1..}
+  where c(x) >= 3 otherwise "q"
+
+type T = < A1A2 >
+  by "test"
+  where tag is q q
+  ok  A1A2
+  bad A1
+=== expected
+00072 load err rule-too-large
+
+=== rules ... but not those with a capture: 87 on literals, 2 lengths and 2 comparisons, 2 captures, 2 uses and the is: 96
+fn c(x) = 3 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0
+
+pattern q = {x: lower*1..}
+  where len(x) >= c(x) otherwise "q"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is q "-" q
+  ok  T("abc-abc")
+  bad T("a-abc")
+=== cases
+T 6162632d616263 "abc-abc"
+T 612d616263 "a-abc"
+T 6162632d61 "abc-a"
+=== expected
+00073 load ok
+00073 0 ok
+00073 1 no 71
+00073 2 no 71
+
+=== rules ... 97
+fn c(x) = 3 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0
+
+pattern q = {x: lower*1..}
+  where len(x) >= c(x) otherwise "q"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is q "-" q
+  ok  T("abc-abc")
+  bad T("a-abc")
+=== expected
+00074 load err rule-too-large
+
+=== rules ... that hold for no text, in a part that may not be there
+fn c(x) = 0 + 1 + 1 + 1 + 1 + 1
+
+pattern q = {x: digit*1..}
+  where c(x) >= 6 otherwise "q"
+
+type T = closed < T String >
+  by "test"
+  where T(s):
+    s is "a" q? ("b" q)?
+  ok  T("a")
+  bad T("a1")
+=== cases
+T 61 "a"
+T 6131 "a1"
+T 616231 "ab1"
+T 62 "b"
+=== expected
+00075 load ok
+00075 0 ok
+00075 1 no 71
+00075 2 no 71
+00075 3 no 646f6573206e6f74206d61746368

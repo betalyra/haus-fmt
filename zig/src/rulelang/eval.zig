@@ -436,6 +436,12 @@ fn conditions(program: *const Program, gpa: Allocator, own: []const u32, values:
     return null;
 }
 
+/// Works out the operations of a program that takes nothing of a value.
+pub fn literalOperations(program: *const Program, results: []i64) void {
+    var run: Run = .{ .program = program, .values = .{}, .regs = results };
+    std.debug.assert(run.compute(0, @intCast(results.len)));
+}
+
 /// The number decimal digits spell (an integer capture: at most 18 digits,
 /// §5.4).
 fn digitsValue(text: []const u8) i64 {
