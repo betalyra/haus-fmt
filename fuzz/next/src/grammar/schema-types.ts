@@ -93,7 +93,7 @@ export const loadingTypes = (grammar: Grammar, gap = " "): Complete<TextCase> =>
 const syntaxErrors = (tokens: Tokens, at: number, wanted: ReadonlyArray<string>): ReadonlyArray<string> => {
   const { found: { text: found, glued }, before } = around(tokens, at)
   const isAttribute = String.startsWith("@")
-  if (glued && before === "..." && /^[a-z_]/.test(found) && found !== "closed") return ["row-parameter"]
+  if (glued && before === "..." && /^[a-z_]/.test(found)) return ["row-parameter"]
   if (isAttribute(before) && found === "...") return ["attribute-on-spread"]
   if (isAttribute(before) && found === "(") return ["attribute-space"]
   if (Array.countBy(tokens, (t) => isAttribute(t.text)) > 1) return ["schema-syntax", "attribute-twice"]

@@ -5,7 +5,7 @@ import { Array, Effect, Iterable, Option, Result, String } from "effect"
 import { Hex } from "effect/encoding"
 import { completeList, DEFAULTS, type Limits } from "../../src/limits-gen.ts"
 import { Answer, type HausError, Said } from "../src/core/answer.ts"
-import { knownAs } from "../src/core/known.ts"
+import { type Known, knownAs } from "../src/core/known.ts"
 import { compared, Comparison, mistakesIn, verdict } from "../src/core/judge.ts"
 import { readAnswers } from "../src/core/lines.ts"
 import { between, firstOfEach, inTurn } from "../src/grammar/parts.ts"
@@ -15,6 +15,7 @@ import { type LimitCase, limits } from "../src/modes/limits.ts"
 import { type RuleFile, ruleFiles, smallerFiles } from "../src/modes/rule-files.ts"
 import { byFile, byValue, fileLine, linesOf, valueLine, wantsAll } from "../src/modes/rule-lines.ts"
 import { schemaFiles } from "../src/modes/schema-files.ts"
+import type { SchemaText } from "../src/modes/schema-runners.ts"
 
 const err = (code: string, details?: HausError["details"], line = 0, column = 0) => Answer.Rejected({ error: Option.some({ code, line, column, ...(details === undefined ? {} : { details }) }) })
 const verdicts = (text: string) => Answer.Accepted({ result: { verdicts: text } })
@@ -107,17 +108,17 @@ describe("schema files", () => {
 })
 
 describe("known differences", () => {
-  const is = knownAs(KNOWN_SCHEMAS)
+  const entry: Known<SchemaText> = { example: "type T = _ Int", why: "a test", runners: ["go"], codes: { judge: "underscore-type", says: "schema-syntax" }, like: ({ text: t }) => /\b_\b/.test(new TextDecoder().decode(t)) }
+  const is = knownAs([entry])
   const text = (t: string) => ({ text: new TextEncoder().encode(t) })
   const refused = (code: string) => Said.Rejected({ error: Option.some({ code, line: 0, column: 0 }) })
   const known = (t: string, runner: string, lean: string, says: string) => Option.isSome(is(text(t), runner, refused(lean), refused(says)))
-  it("are these three, by input, runner and both codes", () => {
-    assert.strictEqual(KNOWN_SCHEMAS.length, 3)
+  it("are told by input, runner and both codes, and there is none today", () => {
+    assert.isEmpty(KNOWN_SCHEMAS)
     assert.isTrue(known("type T = _ Int", "go", "underscore-type", "schema-syntax"))
     assert.isFalse(known("type T = _ Int", "zig", "underscore-type", "schema-syntax"))
     assert.isFalse(known("type T = _ Int", "go", "underscore-type", "unknown-type"))
     assert.isFalse(known("type T = Int", "go", "underscore-type", "schema-syntax"))
-    assert.isFalse(known("type T = { ...inner }", "go", "schema-syntax", "row-parameter"))
     assert.isFalse(Option.isSome(is(text("type T = _ Int"), "go", refused("underscore-type"), Said.Accepted({ result: {} }))))
   })
 })

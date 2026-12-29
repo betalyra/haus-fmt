@@ -19,7 +19,7 @@ import { Processes } from "../src/run/processes.ts"
 import { compareIssues } from "../src/values/all-errors.ts"
 import { oneTruth } from "../src/values/all-errors-runners.ts"
 import { isThere, type JsonCase, jsonMode, jsonText, randomCases } from "../src/values/json.ts"
-import { KNOWN, knownIn } from "../src/values/known.ts"
+import { knownIn, type KnownValue } from "../src/values/known.ts"
 import { valueLine } from "../src/values/lines.ts"
 import { schemaMode, type SchemaCase } from "../src/values/schema.ts"
 import { agreedTruth } from "../src/values/schema-runners.ts"
@@ -32,10 +32,14 @@ import { catalogue, grammar } from "./spec.ts"
 
 const ROOT = `${import.meta.dirname}/../../..`
 
-/** SHA-256 of the old modes' cases, a line for each as the runners get it, at 611357b3: 20,000 of `--schema` and `--all-errors`, and the 4000 of `--json` that write with a schema. */
+/**
+ * SHA-256 of the old modes' cases, a line for each as the runners get it: 20,000 of `--schema` and `--all-errors`, and the 4000 of `--json` that write with a schema.
+ * They were the same before and after the generators moved (611357b3). They change with each schema file in test-suite and
+ * fuzz: then write the new ones here. When none of those has changed, a generator has.
+ */
 const OLD = [
-  { seed: 7, schema: "b672f54b2bd65b9049c85b1878da9f81557336cd60f554553d3f1d2e8c66d1a5", allErrors: "bbf50a5959033011b0e13cdabbcbd36ba58d5218c515520c1d126224690c5883", write: "f42ab9178b827ad59175b9e195ed9836f5694c8953af1839f9a94e2bac2d01c2" },
-  { seed: 536646, schema: "8647b13e378dbe0d6cd8d679bbf90f25a46b700cd92dff5150a73e3a0761a9ab", allErrors: "23021d5e026d8d92b3fc6d0104dc4c2d5dd6cad363a3f455efd9c57d7f5d0f21", write: "47cb13b0660d371fe8108f9c129c1c1d4ad86c0ed30a3fa2fb7efb25d8b5d00e" },
+  { seed: 7, schema: "ebc9db8e4f72afb158df93d48baf274a6199ec13eadd62add52fe6993a443004", allErrors: "007fda8a88916d380047599965eba08403a9b9748e4a07a0ede070ffd41d64fd", write: "2bbc2ca4f42cc273c19a0d7e0c1c878818545f8e5d0d4c7bd664052c09f5b376" },
+  { seed: 536646, schema: "238db93e40c331e94dcae83cae4a7b40508fc14486957f0b7c10c9cc7ca5bb5e", allErrors: "9126afddf4d6afbb6ce0f0ba4fdc611e473571ba7589b11a133a5c906bee217d", write: "c6a2a357390fec5bc1d922a54917e6c29711901a523c8e19c14b0ffb822b1e9d" },
 ] as const
 
 const hash = Effect.fn("hash")(function* (lines: Iterable<string>) {
@@ -251,7 +255,8 @@ describe("all-errors", () => {
 })
 
 describe("known differences", () => {
-  const of = knownIn("schema", (at: { readonly schema: string; readonly type: string }) => at)
+  const entry: KnownValue = { example: "type T = < A {} >", why: "a test", runners: ["effect"], modes: ["schema"], schema: /^type T = < A \{ \} >$/m }
+  const of = knownIn("schema", (at: { readonly schema: string; readonly type: string }) => at, [entry, { ...entry, example: "another", modes: ["json"] }])
   const [yes, no] = [Said.Accepted({ result: {} }), Said.Rejected({ error: Option.none() })]
   it("are those of a runner and a type", () => {
     const at = { schema: "type T = < A { } >\n", type: "T" }
@@ -259,7 +264,7 @@ describe("known differences", () => {
     assert.deepStrictEqual([isKnown("effect", at), isKnown("go", at), isKnown("effect", { ...at, schema: "type T = < A >\n" })], [true, false, false])
   })
   it("must be seen in a run with that runner", () => {
-    assert.strictEqual(repaired(of, ["effect"], {}).length, Array.countBy(KNOWN, (k) => Array.contains(k.runners, "effect") && Array.contains(k.modes, "schema")))
+    assert.strictEqual(repaired(of, ["effect"], {}).length, 1)
     assert.isEmpty(repaired(of, ["effect"], { "type T = < A {} >: effect": 1 }))
     assert.isEmpty(repaired(of, ["go"], {}))
   })

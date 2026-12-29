@@ -8,7 +8,7 @@ import { Array, Formatter, Option } from "effect"
 import { Hex } from "effect/encoding"
 import { DEFAULTS } from "../../../src/limits-gen.ts"
 import { Said } from "../core/answer.ts"
-import { BuiltCase, rejected } from "./built.ts"
+import { BuiltCase, MAY_PASS, rejected } from "./built.ts"
 
 const TYPESCRIPT = ["typescript"]
 const PYTHON = ["python"]
@@ -41,14 +41,14 @@ const SHAPES = ["array", "record", "tag", "tag-record"]
 
 /**
  * TypeScript's constructors freeze arrays, so there only the fields of a record can be changed; an array that was parsed
- * can be, but has no recorded length (§7.2), so only one that contains itself must be noticed.
+ * can be, but has no recorded length (§7.2). Only a value that contains itself has no text, so only that must be refused.
  */
 const changers = (shape: string, change: string): ReadonlyArray<string> => (shape === "record" || shape === "tag-record" || change === "self" ? [...TYPESCRIPT, ...PYTHON] : PYTHON)
 
 const changed: ReadonlyArray<BuiltCase> = Array.flatMap(SHAPES, (shape) =>
   Array.flatMap(CHANGES, (change) =>
     Array.flatMap(["itself", "inside"], (where) =>
-      Array.map(WRITERS, ([writer, place]) => host("changed after it was built (§11)", { words: ["changed", shape, change, where, writer] }, changers(shape, change), "value-changed", [place])))))
+      Array.map(WRITERS, ([writer, place]) => host(change === "self" ? "changed to contain itself (§11)" : MAY_PASS, { words: ["changed", shape, change, where, writer] }, changers(shape, change), "value-changed", [place])))))
 
 // ── parts in more than one place (§7.2) ──────────────────────
 
