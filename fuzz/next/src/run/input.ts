@@ -1,5 +1,5 @@
 /** The files that a runner reads its cases from. */
-import { Array, Data, Effect, FileSystem, Path, type PlatformError, String } from "effect"
+import { Array, Data, Effect, FileSystem, Path, type PlatformError, type Scope, String } from "effect"
 
 export type Batch<Case> = Array.NonEmptyReadonlyArray<Case>
 
@@ -23,8 +23,8 @@ export const Input = Data.taggedEnum<InputDefinition>()
 /** The names the runners of `DIR N` expect: 00000.haus, 00001.haus, … */
 const fileName = (i: number): string => `${String.padStart(5, "0")(`${i}`)}.haus`
 
-/** Writes the cases to `path`: one file with a line for each, or a folder with files. */
-export const writeCases = <Case>(input: Input<Case>, cases: Batch<Case>, path: string): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path> =>
+/** Writes the cases to `path`: one file with a line for each, or a folder with files. Trees are there as long as the scope. */
+export const writeCases = <Case>(input: Input<Case>, cases: Batch<Case>, path: string): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path | Scope.Scope> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const { dirname, join } = yield* Path.Path
@@ -41,10 +41,9 @@ export const writeCases = <Case>(input: Input<Case>, cases: Batch<Case>, path: s
       Lines: ({ line }) => fs.writeFileString(path, Array.join(Array.map(cases, (c) => `${line(c)}\n`), "")),
       Files: ({ bytes }) => folder(cases, (c, i) => fs.writeFile(join(path, fileName(i)), bytes(c))),
       Folder: ({ texts }) => folder(texts(cases), ([name, text]) => fs.writeFileString(join(path, name), text)),
-      // A new folder each time, which nothing here deletes: the system does.
       Trees: ({ entries, line }) =>
         Effect.gen(function* () {
-          const trees = yield* fs.makeTempDirectory({ prefix: "haus-trees-" })
+          const trees = yield* fs.makeTempDirectoryScoped({ prefix: "haus-trees-" })
           const lines = yield* Effect.forEach(cases, (c, i) => Effect.as(Effect.forEach(entries(c), (e) => entry(join(trees, `${i}`), e), { discard: true, concurrency: 1 }), line(c, join(trees, `${i}`))), { concurrency: 32 })
           yield* fs.writeFileString(path, Array.join(Array.map(lines, (l) => `${l}\n`), ""))
         }),

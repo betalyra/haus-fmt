@@ -17,7 +17,7 @@
  * `ok OWN IMPORTED` (the entry file's own type names and those it imports,
  * sorted and joined by `,`, `-` for none) or `err CODE` (spec §17).
  */
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -163,8 +163,9 @@ export async function run(argv: readonly string[]): Promise<number> {
   const runners: LineRunner[] = []
   for (const n of wanted.filter((n) => n !== "lean")) runners.push(await runner(n))
   const allNames = [...(useLean ? ["lean"] : []), ...runners.map((r) => r.name)]
-  // Each run's trees in a directory of their own, which nothing deletes (the system cleans $TMPDIR).
+  // Each run's trees in a directory of their own, deleted when it ends.
   const trees = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "haus-imports-"))
+  process.on("exit", () => rmSync(trees, { recursive: true, force: true }))
   const file = join(out, "cases.txt")
   let written = 0
 

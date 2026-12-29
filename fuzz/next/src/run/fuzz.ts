@@ -126,7 +126,7 @@ const answering = Effect.fn("answering")(function* <Case>(mode: Mode<Case>, { ju
         return { runner: name, answer, ...Option.match(Option.all([said(truth), said(answer)]), { onNone: () => ({}), onSome: ([right, what]) => ({ against: against(c, name, right, what) }) }) }
       }),
     }))
-  })
+  }, Effect.scoped)
 })
 
 /** The parts of a batch that are asked apart, each in its order. */
