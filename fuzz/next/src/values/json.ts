@@ -131,8 +131,16 @@ const STEP = /\.([^\s.[\]":]+)|\[(\d+)\]|\["((?:[^"\\]|\\.)*)"\]/g
 const isItems = (j: J): j is ReadonlyArray<J> => Array.isArray(j)
 
 const stepsOf = (path: string) => Array.fromIterable(String.matchAll(STEP)(path))
+/** A character as JSON writes it with escapes: above U+FFFF as two. */
+const unicodeEscape = (code: number): string => {
+  const units = code < 0x10000 ? [code] : [0xd800 + ((code - 0x10000) >> 10), 0xdc00 + ((code - 0x10000) & 0x3ff)]
+  return Array.join(Array.map(units, (unit) => `\\u${String.padStart(4, "0")(unit.toString(16))}`), "")
+}
+/** The JSON string for a name in quotes: a place is written with haus's escapes, and `\u{0}` isn't one of JSON's. */
+const inJson = (quoted: string): string =>
+  `"${Array.join(Array.map(Array.fromIterable(String.matchAll(/\\u\{([0-9A-Fa-f]+)\}|\\.|[^\\]+/gs)(quoted)), ([part, code]) => (code === undefined ? part : unicodeEscape(parseInt(code, 16)))), "")}"`
 /** The name that a step means; none for an index. */
-const nameOf = ([, name, , quoted]: RegExpMatchArray): Option.Option<J> => Option.fromUndefinedOr(name ?? (quoted === undefined ? undefined : parseJ(`"${quoted}"`)))
+const nameOf = ([, name, , quoted]: RegExpMatchArray): Option.Option<J> => Option.fromUndefinedOr(name ?? (quoted === undefined ? undefined : parseJ(inJson(quoted))))
 
 /** JSON without the member at a place; none if there is no such member. */
 const without = (j: J, steps: ReadonlyArray<RegExpMatchArray>): Option.Option<J> => {
@@ -181,6 +189,13 @@ const isKept = (claims: ReadonlyArray<Claim>, runner: string, got: Said): boolea
     onSome: ({ code, path }) => Option.exists(errorOf(got), (e) => e.code === code && (e.path ?? "$") === path),
   })
 
+/** What a place is in: JSON, and for JSON Lines the list of what its lines hold, as a place there starts with the line's index. */
+const jsonOf = (kind: JsonCase["kind"], text: string): Option.Option<J> => {
+  if (kind !== "text json-lines") return Option.fromUndefinedOr(parseJ(text))
+  const lines = String.split("\n")(text)
+  return Option.all(Array.map(Array.filter(lines, (line) => String.trim(line) !== ""), (line) => Option.fromUndefinedOr(parseJ(line))))
+}
+
 /** An error at another place than Lean's, where the case may have several mistakes. */
 const elsewhere = (check: Check, c: JsonCase, right: HausError, error: HausError): Comparison => {
   const wrong = Comparison.Wrong({ kind: "another place" })
@@ -189,7 +204,7 @@ const elsewhere = (check: Check, c: JsonCase, right: HausError, error: HausError
     if (hasMistake(check(c.suite, c.type, c.text), error.code, error.path ?? "$")) return Comparison.Beyond({ why: CONFIRMED })
     return error.code === "no-json-form" ? Comparison.Beyond({ why: ANOTHER }) : wrong
   }
-  const j = Option.flatMap(decode(c.text), (text) => Option.fromUndefinedOr(parseJ(String.replace(/^\ufeff/, "")(text))))
+  const j = Option.flatMap(decode(c.text), (text) => jsonOf(c.kind, String.replace(/^\ufeff/, "")(text)))
   return Option.match(j, {
     onNone: () => Comparison.Beyond({ why: IN_THE_TEXT }),
     onSome: (value) => (isThere(value, error.path ?? "$") ? Comparison.Beyond({ why: Option.isSome(withoutMember(c, right)) ? ASKED_AGAIN : ANOTHER }) : wrong),
