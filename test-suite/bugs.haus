@@ -793,3 +793,9 @@
   kind: Grammar,
   everywhere: ["test-suite/invalid/trailing-slash.haus#1 /"],
 },
+{
+  bug: "Operations on literals alone were counted, and taken, at each use of a pattern, not once for the clause",
+  in: [Zig],
+  kind: Limits,
+  everywhere: ["test-suite/rules/cases/limits-operations.batch#operations on literals alone are one, wherever in the clause"],
+},
