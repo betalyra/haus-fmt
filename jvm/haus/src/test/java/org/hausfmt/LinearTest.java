@@ -14,9 +14,11 @@ import org.junit.jupiter.api.TestFactory;
 /**
  * The parser and the writers take time linear in the input (spec §7, §9.8): a duplicate-key check
  * that scans a list, or hashes with a known hash, would make crafted records quadratic; so would
- * copying a container at every level. Each case runs at n and at 4n; linear time grows about 4×,
- * quadratic 16×, and the test asks for less than 8×. The best of a few runs of each counts, after
- * the JIT has warmed up, and a busy machine gets a few more tries.
+ * copying a container at every level. Each case runs at n/4 and at 4n; linear time grows about
+ * 16×, quadratic 256×, and the test asks for less than 64×: caches and collections alone make
+ * linear work look up to twice as slow at the larger size, so the limit is far from both. The best
+ * of a few runs of each counts, after the JIT has warmed up, and a busy machine gets a few more
+ * tries.
  */
 class LinearTest {
   private static final int RUNS = 5;
@@ -47,9 +49,9 @@ class LinearTest {
     return best;
   }
 
-  /** Checks that work(4n) takes less than 8× work(n). */
+  /** Checks that work(4n) takes less than 64× work(n/4). */
   private static void assertLinear(int n, IntFunction<Runnable> work) {
-    Runnable small = work.apply(n);
+    Runnable small = work.apply(n / 4);
     Runnable large = work.apply(4 * n);
     for (int i = 0; i < 3; i++) { // warm up
       small.run();
@@ -58,11 +60,11 @@ class LinearTest {
     double ratio = 0;
     for (int i = 0; i < TRIES; i++) {
       ratio = (double) fastest(large) / Math.max(fastest(small), 1000);
-      if (ratio < 8) {
+      if (ratio < 64) {
         return;
       }
     }
-    fail(String.format("4× the input took %.1f× the time", ratio));
+    fail(String.format("16× the input took %.1f× the time", ratio));
   }
 
   private static String joined(int n, String open, String closer, IntFunction<String> entry) {
