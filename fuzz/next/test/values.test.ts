@@ -5,6 +5,7 @@ import { Array, Crypto, Effect, FileSystem, Iterable, Layer, Option, Record, Str
 import { Hex } from "effect/encoding"
 import { allErrorsCases, type Issue } from "../../src/all-errors-cases.ts"
 import { Rng } from "../../src/generate.ts"
+import { Obj } from "../../src/json-gen.ts"
 import type { Env } from "../../src/schema-gen.ts"
 import { parseSchemaFile } from "../../../typescript/packages/haus/dist/index.js"
 import { Answer, answerText, type HausError, Said } from "../src/core/answer.ts"
@@ -170,6 +171,12 @@ describe("json", () => {
   it("knows which places there are", () => {
     Array.forEach(["$", "$[1]", "$[1][0]"], (at) => assert.isTrue(isThere([true, [false]], at), at))
     assert.isFalse(isThere([true], "$[1]"))
+    // The names in a place have haus's escapes.
+    const strange = ["\u0000", "\u202e", "\ud83d\ude00\u007f", 'a"\\\n']
+    Array.forEach([String.raw`\u{0}`, String.raw`\u{202E}`, String.raw`😀\u{7F}`, String.raw`a\"\\\n`], (shown, i) => {
+      assert.isTrue(isThere(new Obj([[strange[i] ?? "", true]]), `$["${shown}"]`), shown)
+      assert.isFalse(isThere(new Obj([["another", true]]), `$["${shown}"]`), shown)
+    })
     assert.isFalse(isThere([true], "$.a"))
   })
   it("a place with one mistake must be Lean's, else it must at least be there", () => {
@@ -178,6 +185,11 @@ describe("json", () => {
     assert.isTrue(isWrong(against(two, error("type-mismatch", "$.a"), error("type-mismatch", "$.c"))))
     assert.isTrue(isWrong(against(two, error("type-mismatch", "$.a"), error("missing-field", "$.a"))))
     assert.isTrue(isRight(against(two, error("nesting-too-deep", "$.a"), error("nesting-too-deep", "$"))))
+  })
+  it("in JSON Lines a place starts with the line's index", () => {
+    const lines = c("text json-lines", '[1,{"a":2}]\n[3]\n')
+    assert.isTrue(isBeyond(against(lines, error("haus-json-number", "$[0][1].a"), error("number-too-long", "$[0][0]"))))
+    assert.isTrue(isWrong(against(lines, error("haus-json-number", "$[0][1].a"), error("number-too-long", "$[0][2]"))))
   })
   it("in JSON Lines the first wrong line counts", () => {
     const lines = c("text json-lines", "1\n2\n")
@@ -264,7 +276,7 @@ describe("lists", () => {
     const { values, json, built } = tableOf(grammar, catalogue)
     const codes = Array.map(examples(catalogue), (e) => `code: ${e.code}`)
     assert.deepStrictEqual(Array.difference([...values, ...json], codes), ["code: not-one-value", "code: deprecated", "code: unlisted-field", "code: unlisted-tag", "code: no-json-form"])
-    assert.strictEqual(built.length, 5)
+    assert.strictEqual(built.length, 7)
   })
   it("what the schema mode leaves to all-errors is in the table", () =>
     assert.isEmpty(Array.difference(Array.map(LEFT_TO_ALL_ERRORS, (e) => e.row), Record.get(tableOf(grammar, catalogue), "values").pipe(Option.getOrElse(() => [])))))

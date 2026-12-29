@@ -16,6 +16,8 @@ export type Finding = Data.TaggedEnum<{
   RunFailed: { readonly runner: string; readonly failure: Failure; readonly cases: number; readonly first: string }
   /** The runner used up its budget of failed runs. */
   Stopped: { readonly runner: string; readonly failedRuns: number; readonly hangingSeconds: number; readonly last: Failure }
+  /** What an input costs grows too fast, is too much, or wasn't measured (../cost). */
+  Costly: { readonly runner: string; readonly cell: string; readonly why: string }
   /** The runner was built again during the run: its answers are of two programs. */
   Changed: { readonly runner: string; readonly file: string }
 }>
@@ -37,5 +39,6 @@ export const findingText: (f: Finding) => string = Finding.$match({
       ? `FAILED: ${f.runner} on ${f.first}: ${failureText(f.failure)}`
       : `FAILED: ${f.runner} on a batch of ${f.cases} cases, from ${f.first} on, but on no smaller part that was tried: ${failureText(f.failure)}`,
   Stopped: (f) => `STOPPED: ${f.runner}: ${f.failedRuns} failed runs, ${f.hangingSeconds} s without an answer; the last: ${failureText(f.last)}`,
+  Costly: (f) => `COSTLY: ${f.runner} ${f.cell}: ${f.why}`,
   Changed: (f) => `CHANGED: ${f.runner}: ${f.file} was replaced during the run; run again`,
 })

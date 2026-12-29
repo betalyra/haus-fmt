@@ -206,8 +206,15 @@
           },
           {
             "include": [
+              "../src/families.ts",
+              "../src/flat.ts",
+              "../src/matrix-tools.ts",
+              "../src/measure.ts",
               "../src/memory.ts",
-              "../src/rule-ref.ts"
+              "../src/rule-ref.ts",
+              "../src/rule-runners.ts",
+              "../src/timing-runners.ts",
+              "../src/worst-cells.ts"
             ],
             "options": {
               "diagnosticSeverity": {
@@ -216,7 +223,8 @@
                 "newPromise": "off",
                 "extendsNativeError": "off",
                 "processEnv": "off",
-                "globalConsole": "off"
+                "globalConsole": "off",
+                "globalTimers": "off"
               }
             }
           }
