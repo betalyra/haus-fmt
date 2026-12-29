@@ -16,15 +16,18 @@ const services = Layer.merge(NodeServices.layer, Processes.layerNode)
 
 /** Takes so many ms of CPU time. */
 const BURN = "const burn = (ms) => { const c = process.cpuUsage(); for (;;) { const { user, system } = process.cpuUsage(c); if ((user + system) / 1000 > ms) return; for (let i = 0; i < 1e4; i++) Math.sqrt(i) } }"
+/** Takes CPU time until the process has had so many ms of it. */
+const BURNT = "const burnt = (ms) => { const { user, system } = process.cpuUsage(); burn(ms - (user + system) / 1000) }"
 /** Holds so many MB. */
 const HOLD = "const hold = (mb) => Array.from({ length: mb }, () => Buffer.alloc(1 << 20, 1))"
-const js = (body: string) => `${BURN}; ${HOLD}; const x = Number(process.argv[1]); ${body}`
+const js = (body: string) => `${BURN}; ${BURNT}; ${HOLD}; const x = Number(process.argv[1]); ${body}`
 
 /** Runners that get a number, 0 for the baseline and then 1, 2, 4 and 8. */
 const SCRIPTS = {
   linear: js("burn(40 * x); console.log('ok')"),
   quadratic: js("burn(30 * x * x); console.log('ok')"),
-  "quadratic memory": js("hold(35 * x * x); burn(1); console.log('ok')"),
+  // Its time grows as its input does, however slowly the machine hands out memory: what it took for that is part of the burning.
+  "quadratic memory": js("hold(35 * x * x); burnt(150 * x); console.log('ok')"),
   "a memory hog": js("hold(x > 3 ? 2000 : 1); burn(30 * x); console.log('ok')"),
   "crashes at a size": js("if (x > 3) { console.error('boom'); process.exit(1) } burn(40 * x); console.log('ok')"),
   "hangs at a size": js("if (x > 3) burn(1e9); burn(40 * x); console.log('ok')"),
