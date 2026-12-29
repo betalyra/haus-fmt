@@ -189,6 +189,11 @@ describe("json", () => {
     assert.isTrue(isWrong(against(two, error("type-mismatch", "$.a"), error("type-mismatch", "$.c"))))
     assert.isTrue(isWrong(against(two, error("type-mismatch", "$.a"), error("missing-field", "$.a"))))
     assert.isTrue(isRight(against(two, error("nesting-too-deep", "$.a"), error("nesting-too-deep", "$"))))
+    // Two secrets that have no JSON form: either may be named (CI's seed 977030).
+    const secrets = c("write", "{ keys: [Args { _args: 0 }], key: Args { _args: 9 } }")
+    assert.isTrue(isBeyond(against(secrets, error("invalid-secret", "$.keys[0]"), error("invalid-secret", "$.key"))))
+    assert.isTrue(isWrong(against({ ...secrets, single: true }, error("invalid-secret", "$.keys[0]"), error("invalid-secret", "$.key"))))
+    assert.isTrue(isWrong(against(secrets, error("type-mismatch", "$.keys[0]"), error("invalid-secret", "$.key"))))
   })
   it("in JSON Lines a place starts with the line's index", () => {
     const lines = c("text json-lines", '[1,{"a":2}]\n[3]\n')

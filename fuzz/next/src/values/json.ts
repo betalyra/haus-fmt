@@ -202,7 +202,8 @@ const elsewhere = (check: Check, c: JsonCase, right: HausError, error: HausError
   // The places of a value that is written are the haus value's.
   if (c.kind === "write") {
     if (hasMistake(check(c.suite, c.type, c.text), error.code, error.path ?? "$")) return Comparison.Beyond({ why: CONFIRMED })
-    return error.code === "no-json-form" ? Comparison.Beyond({ why: ANOTHER }) : wrong
+    // The check knows the schema, not what has no JSON form (§16.3): inside a Secret that is `invalid-secret`.
+    return error.code === "no-json-form" || (error.code === "invalid-secret" && right.code === "invalid-secret") ? Comparison.Beyond({ why: ANOTHER }) : wrong
   }
   const j = Option.flatMap(decode(c.text), (text) => jsonOf(c.kind, String.replace(/^\ufeff/, "")(text)))
   return Option.match(j, {

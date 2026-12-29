@@ -10,8 +10,8 @@ import type { Asks, Limits, Question, Runner } from "./run/runner.ts"
 export const NODE = process.execPath
 
 export const LIMITS: Limits = {
-  // Most of it is for a slow start on a busy machine. For the cases: 1 ms each, and 5 where each is a file.
-  time: (cases) => Duration.millis(20_000 + cases),
+  // It is there to end a program that hangs, not to judge its speed: Lean needs 20 s for some lists on a busy machine.
+  time: (cases) => Duration.millis(60_000 + cases),
   outputBytes: 2 ** 28,
   // Finding one case that breaks a runner in a batch of 100,000 takes about 17.
   failedRuns: 40,
