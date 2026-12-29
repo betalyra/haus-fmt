@@ -25,7 +25,8 @@ JSON_SUITE = SUITE / "json"
 class Case:
     kind: str
     """`Ok`, `Read` or `Err`."""
-    json: str
+    json: str | None
+    """None for an `Err` whose `input` can't be written."""
     type: str | None = None
     input: Value | None = None
     output: Value | None = None
@@ -40,8 +41,14 @@ class Case:
     limits: Limits = haus.DEFAULT_LIMITS
 
     @property
+    def text(self) -> str:
+        assert self.json is not None
+        return self.json
+
+    @property
     def name(self) -> str:
-        return f"{self.kind} {self.type or ''} {self.json}"[:120]
+        shown = self.json if self.json is not None or self.input is None else haus.canonical(self.input)
+        return f"{self.kind} {self.type or ''} {shown}"[:120]
 
 
 def strings(v: Value | None) -> tuple[str, ...]:
@@ -53,7 +60,9 @@ def load(name: str) -> list[Case]:
     out: list[Case] = []
     for v in haus.parse_all((JSON_SUITE / name).read_text("utf-8")):
         match v:
-            case Variant(("Ok" | "Read" | "Err") as kind, (Record(fields),)) if isinstance(j := fields["json"], String):
+            case Variant(("Ok" | "Read" | "Err") as kind, (Record(fields),)) if isinstance(
+                j := fields.get("json"), String
+            ) or (j is None and kind == "Err" and "input" in fields):
                 t = fields.get("type")
                 input_ = fields.get("input")
                 code = fields.get("code")
@@ -63,7 +72,7 @@ def load(name: str) -> list[Case]:
                 out.append(
                     Case(
                         kind,
-                        j.value,
+                        j.value if isinstance(j, String) else None,
                         t.value if isinstance(t, String) else None,
                         input_,
                         fields.get("output", input_),
@@ -120,26 +129,32 @@ def schema_based() -> Schema:
 def test_schema_based(case: Case) -> None:
     assert case.type is not None
     t = schema_based()[case.type]
+    if case.json is None:  # an `Err` with an `input`: it can't be written
+        assert case.input is not None
+        with pytest.raises(HausEncodeError) as unwritable:
+            t.to_json(t.decode(case.input), reveal_secrets=True)
+        assert (unwritable.value.code, format_path(unwritable.value.path)) == (case.code, case.path)
+        return
     match case.kind:
         case "Ok":
             assert case.input is not None
             written = t.to_json(t.decode(case.input), reveal_secrets=True)
-            assert data(written) == data(case.json)
-            read = t.from_json(case.json)
+            assert data(written) == data(case.text)
+            read = t.from_json(case.text)
             assert canonical(t.encode(read, reveal_secrets=True)) == canonical(case.output)
-            assert data(t.to_json(read, reveal_secrets=True)) == data(case.json)  # round trip (§16.3)
+            assert data(t.to_json(read, reveal_secrets=True)) == data(case.text)  # round trip (§16.3)
             if case.secrets:
                 with pytest.raises(HausEncodeError) as refused:
                     t.to_json(read)
                 assert refused.value.code == "cannot-encode"
                 assert format_path(refused.value.path) in case.secrets
             else:
-                assert data(t.to_json(read)) == data(case.json)
+                assert data(t.to_json(read)) == data(case.text)
         case "Read":
-            assert canonical(t.encode(t.from_json(case.json), reveal_secrets=True)) == canonical(case.output)
+            assert canonical(t.encode(t.from_json(case.text), reveal_secrets=True)) == canonical(case.output)
         case _:
             with pytest.raises((HausDecodeError, HausJsonError)) as e:
-                t.from_json(case.json)
+                t.from_json(case.text)
             expect_error(e.value, case)
 
 
@@ -150,11 +165,11 @@ def test_schema_based(case: Case) -> None:
 def test_self_describing(case: Case) -> None:
     if case.kind == "Ok":
         assert case.input is not None
-        assert data(haus.to_haus_json(case.input)) == data(case.json)
-        assert haus.equals(haus.from_haus_json(case.json), case.input)
+        assert data(haus.to_haus_json(case.input)) == data(case.text)
+        assert haus.equals(haus.from_haus_json(case.text), case.input)
     else:
         with pytest.raises(HausJsonError) as e:
-            haus.from_haus_json(case.json)
+            haus.from_haus_json(case.text)
         expect_error(e.value, case)
 
 
@@ -172,11 +187,11 @@ def lines_cases() -> list[Case]:
 def test_json_lines(case: Case) -> None:
     if case.kind == "Ok":
         assert isinstance(case.output, haus.Array)
-        read = list(haus.from_haus_json_lines(case.json, limits=case.limits))
+        read = list(haus.from_haus_json_lines(case.text, limits=case.limits))
         assert [haus.canonical(v) for v in read] == [haus.canonical(v) for v in case.output.items]
     else:
         with pytest.raises(HausError) as e:
-            list(haus.from_haus_json_lines(case.json, limits=case.limits))
+            list(haus.from_haus_json_lines(case.text, limits=case.limits))
         expect_error(e.value, case)
 
 
@@ -212,8 +227,8 @@ def test_every_valid_file_has_json_lines() -> None:
 def test_import(case: Case) -> None:
     if case.kind == "Read":
         assert case.output is not None
-        assert haus.equals(haus.import_json(case.json), case.output)
+        assert haus.equals(haus.import_json(case.text), case.output)
     else:
         with pytest.raises(HausJsonError) as e:
-            haus.import_json(case.json)
+            haus.import_json(case.text)
         expect_error(e.value, case)

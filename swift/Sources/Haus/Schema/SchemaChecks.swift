@@ -61,21 +61,7 @@ func checkParameters(_ d: TypeDef) throws(SchemaFailure) {
 }
 
 func checkTypeExpr(_ t: TypeExpr) throws(SchemaFailure) {
-    if let s = t.spreads.first(where: { $0.name.utf8.first.map(isUpper) != true }) {
-        throw SchemaFailure(
-            s.pos, .rowParameter,
-            "row parameters (...\(s.name)) aren't supported; spread a named type instead: ...UserEvent")
-    }
-    if let s = t.spreads.first(where: { !$0.attrs.isEmpty }) {
-        throw SchemaFailure(
-            s.attrs[0].pos, .attributeOnSpread,
-            "a spread can't have attributes; the fields or tags of \(s.name) keep their own")
-    }
     switch t.form {
-    case .param("_"):
-        throw SchemaFailure(
-            t.pos, .underscoreType,
-            "types are open by default, so there is no _: write < > for any tag, or use a type parameter")
     case .record:
         var seen = Set<CodePointKey>()
         for f in t.fields where !seen.insert(CodePointKey(string: f.key)).inserted {

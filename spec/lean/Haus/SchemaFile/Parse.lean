@@ -180,7 +180,7 @@ def spread : P String := do
   let w := ident t
   match t with
   | c :: _ =>
-    if isLowerIdentStart c && !isKeyword w then
+    if isLowerIdentStart c then
       fail .rowParameter s!"row parameters (...{msgText (String.ofList w)}) aren't supported; spread a named type instead: ...UserEvent"
     else if isUpper c then return String.ofList (← takeWhile isIdentChar)
     else if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '/' then
@@ -485,6 +485,8 @@ private def codeOf (src : String) : Option Code :=
 #guard codeOf "type B = { x: Int }\ntype A = { @deprecated ...B }" == some .attributeOnSpread
 #guard codeOf "type A = closed < >" == some .closedEmptyVariant
 #guard codeOf "type A r = { x: Int, ...r }" == some .rowParameter
+#guard codeOf "type A = { x: Int, ...in }" == some .rowParameter
+#guard codeOf "type A = < ...closed >" == some .rowParameter
 #guard codeOf "type B = { x: Int }\ntype A = { ... B }" == some .schemaSyntax
 #guard codeOf "type B = { x: Int }\ntype A = { .../*c*/B }" == some .schemaSyntax
 #guard codeOf "type B = < X >\ntype A = < ...\nB >" == some .schemaSyntax

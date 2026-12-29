@@ -120,6 +120,9 @@ func TestRootOption(t *testing.T) {
 	}
 	_, err = schema.ReadSources(entry, schema.Root(filepath.Join(root, "proj", "shared")))
 	wantCode(t, err, haus.CodeImportOutsideRoot)
+	// The entry file itself is no directory that contains it.
+	_, err = schema.ReadSources(entry, schema.Root("a.schema.haus"))
+	wantCode(t, err, haus.CodeImportOutsideRoot)
 	// A relative root is relative to the entry file's real directory, not
 	// the working directory.
 	sources, err := schema.ReadSources(entry, schema.Root(".."))

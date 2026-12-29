@@ -1,0 +1,2 @@
+// `_` is no type.
+type A = { x: _ }

@@ -649,6 +649,20 @@ def runSchemaBasedCases (env : Schema.Env) (cases : List Value) : Array String :
     let shown := canonicalText c
     let some (tag, fs) := jsonCase c | failures := failures.push s!"schema-based: not a case: {shown}"
     let some type := strField fs "type" | failures := failures.push s!"schema-based: no type: {shown}"
+    if tag == "Err" && (fs.lookup "json").isNone then
+      -- `input` decodes, and writing it (with `revealSecrets`) fails with `code`, at `path` in the haus value.
+      let some input := fs.lookup "input" | failures := failures.push s!"schema-based: no json and no input: {shown}"
+      let some want := (strField fs "code").bind fun c => (strField fs "path").map fun p => s!"{c} at {p}"
+        | failures := failures.push s!"schema-based: no code or no path: {shown}"
+      match Schema.decode env (.ref type) input with
+      | .error e => failures := failures.push s!"schema-based: {shown}: decoding failed: {schemaErrorText e}"
+      | .ok x =>
+        match Schema.toJsonRevealed env (.ref type) x with
+        | .ok got => failures := failures.push s!"schema-based: {shown}: wrote {jsonText got}"
+        | .error e =>
+          let got := s!"{codeText e.code} at {e.place}"
+          if got != want then failures := failures.push s!"schema-based: {shown}: {got} instead of {want}"
+      continue
     let some json := strField fs "json" | failures := failures.push s!"schema-based: no json: {shown}"
     match tag with
     | "Ok" =>

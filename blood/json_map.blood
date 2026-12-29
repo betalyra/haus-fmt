@@ -1206,17 +1206,16 @@ priv fn to_schema_json_rec(
                     return if uses_null { .Null } else { .Obj([JsonMember { key: "_tag", value: .Str("None") }]) }
                 }
                 if tag == "Some" && args.len() == 1 {
+                    path.push(.Idx(0))
+                    let jv = to_schema_json_rec(schema, inner_tid, args[0], mut path)?
+                    path.truncate(path.len() - 1)
                     if uses_null {
-                        return to_schema_json_rec(schema, inner_tid, args[0], mut path)?
-                    } else {
-                        path.push(.Key("value"))
-                        let jv = to_schema_json_rec(schema, inner_tid, args[0], mut path)?
-                        path.truncate(path.len() - 1)
-                        return .Obj([
-                            JsonMember { key: "_tag", value: .Str("Some") },
-                            JsonMember { key: "value", value: move jv },
-                        ])
+                        return move jv
                     }
+                    return .Obj([
+                        JsonMember { key: "_tag", value: .Str("Some") },
+                        JsonMember { key: "value", value: move jv },
+                    ])
                 }
                 fail err_at_path("type-mismatch", path.view_of(), "expected None or Some(…)")
             }
@@ -1290,7 +1289,7 @@ priv fn to_schema_json_rec(
                         return .Obj([JsonMember { key: "_tag", value: .Str(tag.clone()) }])
                     }
                     if atys.len() == 1 {
-                        path.push(.Key("value"))
+                        path.push(.Idx(0))
                         let jv = to_schema_json_rec(schema, atys[0], args[0], mut path)?
                         path.truncate(path.len() - 1)
                         return .Obj([
@@ -1298,14 +1297,12 @@ priv fn to_schema_json_rec(
                             JsonMember { key: "value", value: move jv },
                         ])
                     }
-                    path.push(.Key("values"))
                     let vals: Vec<JsonValue> = Vec.with_capacity(args.len())
                     for i in 0..args.len() {
                         path.push(.Idx(i))
                         vals.push(to_schema_json_rec(schema, atys[i], args[i], mut path)?)
                         path.truncate(path.len() - 1)
                     }
-                    path.truncate(path.len() - 1)
                     .Obj([
                         JsonMember { key: "_tag", value: .Str(tag.clone()) },
                         JsonMember { key: "values", value: .Arr(move vals) },

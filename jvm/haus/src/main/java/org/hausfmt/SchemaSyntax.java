@@ -81,7 +81,7 @@ final class SchemaSyntax {
   }
 
   /** {@code ...Name}: {@code at} own fields or cases come before it. */
-  record SpreadDef(String name, int at, int pos, List<Attribute> attrs) {}
+  record SpreadDef(String name, int at, int pos) {}
 
   /** {@code @name} or {@code @name(value, …)} (spec §14). */
   record Attribute(String name, List<Value> args, int pos) {}
@@ -675,6 +675,10 @@ final class SchemaSyntax {
         if (KEYWORDS.contains(w) || RuleParser.isReserved(w)) {
           return null;
         }
+        if (w.equals("_")) {
+          throw new Fail(at, ErrorCode.UNDERSCORE_TYPE,
+              "types are open by default, so there is no _: write < > for any tag, or use a type parameter");
+        }
         pos += w.length();
         Ty t = new Ty(TyKind.PARAM, at);
         t.name = w;
@@ -684,8 +688,12 @@ final class SchemaSyntax {
       return null;
     }
 
-    /** {@code ...Name} (a lowercase name is read too, for the checks to reject). */
+    /** {@code ...Name}, before which no attributes may stand. */
     SpreadDef spread(int at, List<Attribute> attrs) {
+      if (!attrs.isEmpty()) {
+        throw new Fail(attrs.get(0).pos(), ErrorCode.ATTRIBUTE_ON_SPREAD,
+            "a spread can't have attributes: the fields or tags it copies keep their own");
+      }
       // ...Name is one token: nothing may come between the dots and the name (spec §14).
       pos += 3;
       int start = pos;
@@ -694,9 +702,13 @@ final class SchemaSyntax {
             "expected a type name right after '...', with nothing between: ...UserEvent, found " + found(pos));
       }
       String name = peekWord();
+      if (!isUpper(name.charAt(0))) {
+        throw new Fail(start, ErrorCode.ROW_PARAMETER, "row parameters (..." + name
+            + ") aren't supported; spread a named type instead: ...UserEvent");
+      }
       pos += name.length();
       ws();
-      return new SpreadDef(name, at, start, attrs);
+      return new SpreadDef(name, at, start);
     }
 
     Ty record(boolean closed) {
@@ -940,18 +952,6 @@ final class SchemaSyntax {
   }
 
   private static void checkTy(Ty t) {
-    for (SpreadDef sp : t.spreads) {
-      if (!isUpper(sp.name().charAt(0))) {
-        throw new Fail(sp.pos(), ErrorCode.ROW_PARAMETER, "row parameters (..." + sp.name()
-            + ") aren't supported; spread a named type instead: ...UserEvent");
-      }
-    }
-    for (SpreadDef sp : t.spreads) {
-      if (!sp.attrs().isEmpty()) {
-        throw new Fail(sp.attrs().get(0).pos(), ErrorCode.ATTRIBUTE_ON_SPREAD,
-            "a spread can't have attributes; the fields or tags of " + sp.name() + " keep their own");
-      }
-    }
     switch (t.kind) {
       case NAME:
         for (Ty a : t.args) {
@@ -959,10 +959,6 @@ final class SchemaSyntax {
         }
         break;
       case PARAM:
-        if (t.name.equals("_")) {
-          throw new Fail(t.pos, ErrorCode.UNDERSCORE_TYPE,
-              "types are open by default, so there is no _: write < > for any tag, or use a type parameter");
-        }
         break;
       case RECORD: {
         Set<String> seen = new HashSet<>();

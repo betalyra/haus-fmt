@@ -768,7 +768,8 @@ const Writer = struct {
             .variant => |vt| {
                 if (vt.uses_null) {
                     if (d.variant.args.len == 0) return w.put("null");
-                    return w.write(vt.payloads[1].args[0], d.variant.args[0], path);
+                    const p = path.index(0);
+                    return w.write(vt.payloads[1].args[0], d.variant.args[0], &p);
                 }
                 return w.variant(vt, d, path);
             },
@@ -802,7 +803,11 @@ const Writer = struct {
             // §15, "Encoding a secret"), as `toJson`'s check already did.
             .Secret => {
                 if (!w.reveal_secrets) return failAt(w.arena, w.diag, .@"cannot-encode", path, "a Secret is not written unless the writer is told to reveal secrets (reveal_secrets); the value is not shown", .{});
-                try w.write(arg, d.reveal(), path);
+                // Its error would say something of the value (spec §15).
+                w.write(arg, d.reveal(), path) catch |e| switch (e) {
+                    error.Haus => return failAt(w.arena, w.diag, .@"invalid-secret", path, "the value of this Secret can't be written for its type (the value is not shown)", .{}),
+                    else => return e,
+                };
             },
             .Array => {
                 try w.put("[");
@@ -888,14 +893,13 @@ const Writer = struct {
                 try appendString(w.gpa, w.out, t.tag);
                 if (types.len == 1) {
                     try w.put(",\"value\":");
-                    const p = path.key("value");
+                    const p = path.index(0);
                     try w.write(types[0], t.args[0], &p);
                 } else {
                     try w.put(",\"values\":[");
-                    const vp = path.key("values");
                     for (t.args, 0..) |a, i| {
                         if (i > 0) try w.put(",");
-                        const p = vp.index(i);
+                        const p = path.index(i);
                         try w.write(types[i], a, &p);
                     }
                     try w.put("]");

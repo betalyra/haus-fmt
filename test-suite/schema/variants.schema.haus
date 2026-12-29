@@ -5,6 +5,10 @@ type Level = closed < Debug | Info >
 type Strict = closed < A | B Int | C { x: Int } >
 type ClosedPayload = closed < Circle closed { r: Int } >
 type AnyTag = < >
+// A case with an empty record isn't one without a payload.
+type Hollow = < Full {} | Shut closed {} | Bare >
+// A payload that lists a field `_tag`: a field like any other.
+type Parity = < Odd { _tag: Int32, x?: { y: Int32 } } | Even >
 type Holder = { shape: Shape, any: Array AnyTag }
 // A record that reaches its own record case by name (found by the schema-file fuzzer).
 type Node = { s: < S Next | N >, o?: < T Next > }

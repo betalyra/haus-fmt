@@ -101,7 +101,8 @@ JsonTest := [].{
 	## `secrets`, or gives `json` if there are none; `Read { type, json,
 	## output }` reads `json` as `output`; `Err { type, json, code }`
 	## doesn't read, and fails with the error code `code` (spec §17), at the
-	## place `path` in the JSON when the case gives one (§16.3 "Places").
+	## place `path` in the JSON when the case gives one (§16.3 "Places");
+	## `Err { type, input, code, path }`: `input` decodes, and can't be written.
 	schema_based : Str, U64 -> Bool
 	schema_based = |cases, i| report(schema_based_case(cases, i))
 
@@ -164,16 +165,20 @@ schema_based_case : Str, U64 -> Try({}, Str)
 schema_based_case = |cases, i| {
 	(tag, fields) = case(cases, i)?
 	ty = text(fields, "type")?
+	if tag == "Err" and value(fields, "json").is_err() {
+		return unwritable(write(ty, value(fields, "input")?)?, fields)
+	}
 	json = text(fields, "json")?
 	match tag {
 		"Ok" => {
 			input = value(fields, "input")?
 			got = write(ty, input)?
-			if same_json(got.revealed, json)? {
+			revealed = got.revealed.map_err(|e| "can't write it: ${Encode.message(e)}")?
+			if same_json(revealed, json)? {
 				secrets_refused(got, fields)?
 				read_as(ty, json, value(fields, "output") ?? input)
 			} else {
-				Err("wrote ${got.revealed}")
+				Err("wrote ${revealed}")
 			}
 		}
 		"Read" => read_as(ty, json, value(fields, "output")?)
@@ -356,6 +361,13 @@ write = |ty, v| match ty {
 	"NestedId" => writings(SchemaBased.decode_nested_id(v), SchemaBased.to_json_nested_id)
 	"SecretId" => writings(SchemaBased.decode_secret_id(v), SchemaBased.to_json_secret_id)
 	"UserUuid" => writings(SchemaBased.decode_user_uuid(v), SchemaBased.to_json_user_uuid)
+	"Formless" => writings(SchemaBased.decode_formless(v), SchemaBased.to_json_formless)
+	"Formlesss" => writings(SchemaBased.decode_formlesss(v), SchemaBased.to_json_formlesss)
+	"OtherLoop" => writings(SchemaBased.decode_other_loop(v), SchemaBased.to_json_other_loop)
+	"ThirdLoop" => writings(SchemaBased.decode_third_loop(v), SchemaBased.to_json_third_loop)
+	"OptOther" => writings(SchemaBased.decode_opt_other(v), SchemaBased.to_json_opt_other)
+	"Hollow" => writings(SchemaBased.decode_hollow(v), SchemaBased.to_json_hollow)
+	"OnlyHollow" => writings(SchemaBased.decode_only_hollow(v), SchemaBased.to_json_only_hollow)
 	_ => Err("no type ${ty}")
 }
 
@@ -415,6 +427,13 @@ read = |ty, j| match ty {
 	"NestedId" => encoded(SchemaBased.from_json_nested_id(j), SchemaBased.encode_nested_id)
 	"SecretId" => encoded(SchemaBased.from_json_secret_id(j), SchemaBased.encode_secret_id)
 	"UserUuid" => encoded(SchemaBased.from_json_user_uuid(j), SchemaBased.encode_user_uuid)
+	"Formless" => encoded(SchemaBased.from_json_formless(j), SchemaBased.encode_formless)
+	"Formlesss" => encoded(SchemaBased.from_json_formlesss(j), SchemaBased.encode_formlesss)
+	"OtherLoop" => encoded(SchemaBased.from_json_other_loop(j), SchemaBased.encode_other_loop)
+	"ThirdLoop" => encoded(SchemaBased.from_json_third_loop(j), SchemaBased.encode_third_loop)
+	"OptOther" => encoded(SchemaBased.from_json_opt_other(j), SchemaBased.encode_opt_other)
+	"Hollow" => encoded(SchemaBased.from_json_hollow(j), SchemaBased.encode_hollow)
+	"OnlyHollow" => encoded(SchemaBased.from_json_only_hollow(j), SchemaBased.encode_only_hollow)
 	_ => Decode.fail("no-type", "no type ${ty}")
 }
 
@@ -430,13 +449,25 @@ encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value),
 encoded = |read_value, encode| Encode.value(read_value?, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
 
 ## A value written as JSON text, revealing its secrets (spec §15, "Encoding a secret"), and not.
-Writings : { revealed : Str, refusing : Try(Str, Encode.Error) }
+Writings : { revealed : Try(Str, Encode.Error), refusing : Try(Str, Encode.Error) }
 
 writings : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Writings, Str)
 writings = |decoded, to_json| {
-	revealed = written(decoded, Encode.reveal_secrets(to_json))?
-	x = decoded.map_err(Decode.message)?
-	Ok({ revealed, refusing: ToJson.to_str(x, to_json) })
+	x = decoded.map_err(|e| "can't decode the input: ${Decode.message(e)}")?
+	Ok({ revealed: ToJson.to_str(x, Encode.reveal_secrets(to_json)), refusing: ToJson.to_str(x, to_json) })
+}
+
+## Writing failed with the case's `code`, at its `path` in the haus value.
+unwritable : Writings, List((Str, Value)) -> Try({}, Str)
+unwritable = |got, fields| {
+	want = "${text(fields, "code")?} at ${text(fields, "path")?}"
+	match got.revealed {
+		Ok(json) => Err("wrote ${json}, expected ${want}")
+		Err(e) => {
+			failed = "${e.code} at ${ErrorCode.place(e.path)}"
+			if (failed == want) Ok({}) else Err("failed with ${failed}, expected ${want}: ${Encode.message(e)}")
+		}
+	}
 }
 
 ## Writing without revealing secrets: `cannot-encode` at one of the case's
@@ -445,7 +476,7 @@ secrets_refused : Writings, List((Str, Value)) -> Try({}, Str)
 secrets_refused = |got, fields| {
 	secrets = value(fields, "secrets").map_ok(|v| Decode.list(v, Decode.str)) ?? Ok([])
 	match (secrets, got.refusing) {
-		(Ok([]), Ok(json)) if json == got.revealed => Ok({})
+		(Ok([]), Ok(json)) if Ok(json) == got.revealed.map_err(|_| {}) => Ok({})
 		(Ok([]), Err(e)) => Err("holds no secret, but failed with ${Encode.message(e)}")
 		(Ok(places), Err(e)) if e.code == ErrorCode.cannot_encode and places.contains(ErrorCode.place(e.path)) => Ok({})
 		(Ok(places), Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected cannot-encode at ${Str.join_with(places, " or ")}")
@@ -554,8 +585,8 @@ report = |result| match result {
 	}
 }
 
-# json/schema-based.cases.haus: at least 251 cases
-expect JsonTest.cases_after(schema_based_cases, 251, JsonTest.schema_based)
+# json/schema-based.cases.haus: at least 275 cases
+expect JsonTest.cases_after(schema_based_cases, 275, JsonTest.schema_based)
 
 # Ok { type: "S", input: "café \u{1F600}", json: "\"café \u{1F600}\"" },
 expect JsonTest.schema_based(schema_based_cases, 0)
@@ -1309,6 +1340,78 @@ expect JsonTest.schema_based(schema_based_cases, 249)
 
 # Err { type: "Doc", json: "{\"id\": 123}", code: "type-mismatch", path: "$.id" },
 expect JsonTest.schema_based(schema_based_cases, 250)
+
+# Ok { type: "Formless", input: Even, json: "{\"_tag\": \"Even\"}" },
+expect JsonTest.schema_based(schema_based_cases, 251)
+
+# Err { type: "Formless", input: Odd { _tag: 1 }, code: "no-json-form", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 252)
+
+# Err { type: "Formless", input: Args { _args: 1 }, code: "no-json-form", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 253)
+
+# Err { type: "Formlesss", input: { list: [None, Some(Odd { _tag: 1 })] }, code: "no-json-form", path: "$.list[1][0]" },
+expect JsonTest.schema_based(schema_based_cases, 254)
+
+# Err { type: "Formlesss", input: { map: { "x y": Args { _args: 1 } } }, code: "no-json-form", path: "$.map[\"x y\"]" },
+expect JsonTest.schema_based(schema_based_cases, 255)
+
+# Err { type: "Formlesss", input: { pair: P(1, Odd { _tag: 1 }) }, code: "no-json-form", path: "$.pair[1]" },
+expect JsonTest.schema_based(schema_based_cases, 256)
+
+# Err { type: "Formlesss", input: { pair: Q(Odd { _tag: 1 }) }, code: "no-json-form", path: "$.pair[0]" },
+expect JsonTest.schema_based(schema_based_cases, 257)
+
+# Err { type: "Formlesss", input: { tagged: Some(Some(Odd { _tag: 1 })) }, code: "no-json-form", path: "$.tagged[0][0]" },
+expect JsonTest.schema_based(schema_based_cases, 258)
+
+# Err { type: "Formlesss", input: { key: Odd { _tag: 1 } }, code: "invalid-secret", path: "$.key" },
+expect JsonTest.schema_based(schema_based_cases, 259)
+
+# Err { type: "Formlesss", input: { keys: [None, Some(Args { _args: 1 })] }, code: "invalid-secret", path: "$.keys[1]" },
+expect JsonTest.schema_based(schema_based_cases, 260)
+
+# Ok { type: "Formlesss", input: { keys: [None, Some(Even)] }, json: "{\"keys\": [null, {\"_tag\": \"Even\"}]}", secrets: ["$.keys[0]", "$.keys[1]"] },
+expect JsonTest.schema_based(schema_based_cases, 261)
+
+# Ok { type: "OtherLoop", input: None, json: "{\"_tag\": \"None\"}" },
+expect JsonTest.schema_based(schema_based_cases, 262)
+
+# Ok { type: "OtherLoop", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": {\"_tag\": \"None\"}}" },
+expect JsonTest.schema_based(schema_based_cases, 263)
+
+# Err { type: "OtherLoop", json: "null", code: "type-mismatch", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 264)
+
+# Ok { type: "ThirdLoop", input: None, json: "{\"_tag\": \"None\"}" },
+expect JsonTest.schema_based(schema_based_cases, 265)
+
+# Ok { type: "ThirdLoop", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": {\"_tag\": \"None\"}}" },
+expect JsonTest.schema_based(schema_based_cases, 266)
+
+# Err { type: "ThirdLoop", json: "null", code: "type-mismatch", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 267)
+
+# Ok { type: "OptOther", input: None, json: "null" },
+expect JsonTest.schema_based(schema_based_cases, 268)
+
+# Ok { type: "OptOther", input: Some(None), json: "{\"_tag\": \"None\"}" },
+expect JsonTest.schema_based(schema_based_cases, 269)
+
+# Ok { type: "Hollow", input: Full {}, json: "{\"_tag\": \"Full\"}" },
+expect JsonTest.schema_based(schema_based_cases, 270)
+
+# Ok { type: "Hollow", input: Full { x: 1 }, output: Full {}, json: "{\"_tag\": \"Full\"}" },
+expect JsonTest.schema_based(schema_based_cases, 271)
+
+# Ok { type: "Hollow", input: Bare, json: "{\"_tag\": \"Bare\"}" },
+expect JsonTest.schema_based(schema_based_cases, 272)
+
+# Ok { type: "OnlyHollow", input: Full {}, json: "{\"_tag\": \"Full\"}" },
+expect JsonTest.schema_based(schema_based_cases, 273)
+
+# Err { type: "OnlyHollow", json: "\"Full\"", code: "type-mismatch", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 274)
 
 # json/self-describing.cases.haus: at least 63 cases
 expect JsonTest.cases_after(self_describing_cases, 63, JsonTest.self_describing)

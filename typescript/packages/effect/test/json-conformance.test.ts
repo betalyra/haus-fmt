@@ -37,7 +37,7 @@ const cases = (text: string): Case[] =>
     const f = v.args[0].fields
     const type = f.get("type")
     const json = f.get("json")
-    if (json?.kind !== "string") throw new Error(`not a case: ${canonical(v)}`)
+    if (json?.kind !== "string" && (v.tag !== "Err" || f.get("input") === undefined)) throw new Error(`not a case: ${canonical(v)}`)
     const code = f.get("code")
     const path = f.get("path")
     if (v.tag === "Err" && code?.kind !== "string") throw new Error(`an Err case without a code: ${canonical(v)}`)
@@ -46,14 +46,14 @@ const cases = (text: string): Case[] =>
       type: type?.kind === "string" ? type.value : undefined,
       input: f.get("input"),
       output: f.get("output") ?? f.get("input"),
-      json: json.value,
+      json: json?.kind === "string" ? json.value : "",
       code: code?.kind === "string" ? code.value : undefined,
       path: path?.kind === "string" ? path.value : undefined,
       secrets: (() => {
         const s = f.get("secrets")
         return s?.kind === "array" ? s.items.map((x) => (x.kind === "string" ? x.value : canonical(x))) : []
       })(),
-      name: `${v.tag} ${type?.kind === "string" ? type.value + " " : ""}${json.value}`,
+      name: `${v.tag} ${type?.kind === "string" ? type.value + " " : ""}${json?.kind === "string" ? json.value : canonical(f.get("input")!)}`,
     }
   })
 
@@ -79,6 +79,8 @@ describe("schema-based (spec §16.3)", () => {
     it.effect(c.name, () =>
       Effect.gen(function* () {
         const schema = schemas[c.type!]!
+        // An `Err` with an `input`: it decodes, and can't be written.
+        if (c.kind === "Err" && c.input !== undefined) return fails(Haus.toJson(schema)(yield* Haus.decodeValue(schema)(c.input), reveal), c)
         if (c.kind === "Err") return fails(Haus.fromJson(schema)(c.json), c)
         if (c.kind === "Ok") {
           const decoded = yield* Haus.decodeValue(schema)(c.input!)

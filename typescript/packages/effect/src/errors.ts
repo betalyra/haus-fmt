@@ -374,7 +374,7 @@ const rejectionAt = (e: HausRuleRejected | HausCodecRejected, place: string, ind
 }
 
 /** A rule's rejection (spec/rules.md §9.5) at `path` in the decoded value, decoding `input`. */
-export const ruleRejected = (message: string, type: string, path: ReadonlyArray<Key>, input: Value | undefined): HausRuleRejected =>
+export const ruleRejected = (message: string, type: string, path: ReadonlyArray<Key>, input: Decoding | undefined): HausRuleRejected =>
   new HausRuleRejected({ message, type, path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "rule-rejected")), code: "rule-rejected", hint: errorHint("rule-rejected") })
 
 /** A place as spec §17 writes it (`formatPath`) read back as a path; undefined for anything else. */
@@ -447,16 +447,26 @@ export interface Encoding {
 }
 
 /**
+ * Decoding: the haus value read, and whether the case that a path in the
+ * decoded value leads to has a level of its own for its payload (`isNestedCase`,
+ * convert.ts), which only the schema tells.
+ */
+export interface Decoding {
+  readonly input: Value
+  readonly nested: (path: ReadonlyArray<Key>) => boolean
+}
+
+/**
  * Where an error's `path` leads: decoding, into the decoded value, and its
  * place into the haus value read; encoding (an `Encoding`, or nothing), into
  * the host object given to the encoder.
  */
-export type Source = Value | Encoding | undefined
+export type Source = Decoding | Encoding | undefined
 
 const isEncoding = (source: Source): source is Encoding | undefined => source === undefined || "hausPlace" in source
 
-/** The haus value read, decoding. */
-const inputOf = (source: Source): Value | undefined => (isEncoding(source) ? undefined : source)
+/** What is read, decoding. */
+const inputOf = (source: Source): Decoding | undefined => (isEncoding(source) ? undefined : source)
 
 /**
  * An error at `path` (where in the decoded value, as Effect's issues have it),
@@ -503,7 +513,7 @@ export const jsonError = (e: { readonly reason: string; readonly code: ErrorCode
  * arguments (`$[1]`, `$[0]`), a missing field is the record's place, and an
  * invalid std/time text is the tag's argument (`$.on[0]`).
  */
-export const hausPath = (input: Value, path: ReadonlyArray<Key>, code: ErrorCode): Path => {
+export const hausPath = ({ input, nested }: Decoding, path: ReadonlyArray<Key>, code: ErrorCode): Path => {
   const keys = code === "missing-field" ? path.slice(0, -1) : path
   const out: Array<Key> = []
   let v: Value | undefined = input
@@ -523,10 +533,10 @@ export const hausPath = (input: Value, path: ReadonlyArray<Key>, code: ErrorCode
       const payload = here.args.length === 1 && first!.kind === "record" ? first! : undefined
       if (here.tag === "Some" && here.args.length === 1 && key === "value") (out.push(0), (v = first))
       else if (typeof key === "number") (out.push(key), (v = here.args[key]))
+      // A payload with a field `_tag`, `{ value: { … } }`, is the record itself; it may have a field `value` too.
+      else if (payload !== undefined && key === "value" && nested(keys.slice(0, i))) v = payload
       else if (payload?.fields.has(key)) (out.push(key), (v = payload.fields.get(key)))
       else if (key === "values" && typeof next === "number") (out.push(next), (v = here.args[next]), i++)
-      // A payload `{ value: { … } }` (a record with a field `_tag`) is the record itself.
-      else if (payload !== undefined && key === "value") v = payload
       else out.push(key)
     } else out.push(key)
   }

@@ -281,6 +281,131 @@ VariantsJson := [].{
 	to_json_any_tag : AnyTag, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_any_tag = |v, e| ToJson.any_tag(v, e)
 
+	## A case with an empty record isn't one without a payload.
+	##
+	## haus type `./variants#Hollow`.
+	Hollow := [Full({}), Shut({}), Bare, Unknown(Str, List(Value))]
+
+	decode_hollow : Value -> Try(Hollow, Decode.Error)
+	decode_hollow = |v| Decode.within_depth(v, read_value_hollow)
+
+	read_value_hollow : Value -> Try(Hollow, Decode.Error)
+	read_value_hollow = |v| match v.view() {
+		Tag("Full", [p]) => Decode.payload(
+			"Full",
+			p,
+			|_fs| {
+				Ok(Full({}))
+			},
+		)
+		Tag("Shut", [p]) => Decode.payload(
+			"Shut",
+			p,
+			|fs| {
+				Decode.closed(fs, [])?
+				Ok(Shut({}))
+			},
+		)
+		Tag("Bare", []) => Ok(Bare)
+		Tag("Full", _) => Decode.arity("Full", 1)
+		Tag("Shut", _) => Decode.arity("Shut", 1)
+		Tag("Bare", _) => Decode.arity("Bare", 0)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (Hollow)", v)
+	}
+
+	encode_hollow : Hollow, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_hollow = |v, e| match v {
+		Full(_r) => Encode.tagged_record("Full", e, [])
+		Shut(_r) => Encode.tagged_record("Shut", e, [])
+		Bare => Encode.tag("Bare", e)
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	from_json_hollow : JsonValue -> Try(Hollow, Decode.Error)
+	from_json_hollow = |j| FromJson.within_depth(j, read_json_hollow, encode_hollow)
+
+	read_json_hollow : JsonValue -> Try(Hollow, Decode.Error)
+	read_json_hollow = |j| {
+		(tag, ms) = FromJson.variant(j, "Hollow")?
+		match tag {
+			"Full" => {
+				Ok(Full({}))
+			}
+			"Shut" => {
+				FromJson.closed(ms, ["_tag"])?
+				Ok(Shut({}))
+			}
+			"Bare" => match FromJson.args(ms, 0)? {
+				[] => Ok(Bare)
+				_ => FromJson.arity("Bare", 0)
+			}
+			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+		}
+	}
+
+	to_json_hollow : Hollow, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_hollow = |v, e| match v {
+		Full(_r) => ToJson.tagged_object("Full", e, [])
+		Shut(_r) => ToJson.tagged_object("Shut", e, [])
+		Bare => ToJson.tag("Bare", e)
+		Unknown(tag, args) => ToJson.unknown(tag, args, e)
+	}
+
+	## A payload that lists a field `_tag`: a field like any other.
+	##
+	## haus type `./variants#Parity`.
+	Parity := [Odd({ tag : I32, x : [Missing, Present(ParityOddX)] }), Even, Unknown(Str, List(Value))]
+
+	decode_parity : Value -> Try(Parity, Decode.Error)
+	decode_parity = |v| Decode.within_depth(v, read_value_parity)
+
+	read_value_parity : Value -> Try(Parity, Decode.Error)
+	read_value_parity = |v| match v.view() {
+		Tag("Odd", [p]) => Decode.payload(
+			"Odd",
+			p,
+			|fs| {
+				Ok(Odd({ tag: Decode.field(fs, "_tag", Decode.i32)?, x: Decode.optional_field(fs, "x", decode_parity_odd_x)? }))
+			},
+		)
+		Tag("Even", []) => Ok(Even)
+		Tag("Odd", _) => Decode.arity("Odd", 1)
+		Tag("Even", _) => Decode.arity("Even", 0)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (Parity)", v)
+	}
+
+	encode_parity : Parity, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_parity = |v, e| match v {
+		Odd(r) => Encode.tagged_record("Odd", e, [("_tag", Present(|e7| Encode.number(r.tag.to_str(), e7))), ("x", Encode.optional(r.x, encode_parity_odd_x))])
+		Even => Encode.tag("Even", e)
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	from_json_parity : JsonValue -> Try(Parity, Decode.Error)
+	from_json_parity = |j| FromJson.within_depth(j, read_json_parity, encode_parity)
+
+	read_json_parity : JsonValue -> Try(Parity, Decode.Error)
+	read_json_parity = |j| {
+		(tag, ms) = FromJson.variant(j, "Parity")?
+		match tag {
+			"Odd" => FromJson.no_json_form("Odd", "_tag")
+			"Even" => match FromJson.args(ms, 0)? {
+				[] => Ok(Even)
+				_ => FromJson.arity("Even", 0)
+			}
+			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+		}
+	}
+
+	to_json_parity : Parity, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_parity = |v, e| match v {
+		Odd(_) => ToJson.no_json_form("Odd", "_tag")
+		Even => ToJson.tag("Even", e)
+		Unknown(tag, args) => ToJson.unknown(tag, args, e)
+	}
+
 	## haus type `./variants#Holder`.
 	Holder : { shape : Shape, any : List(AnyTag) }
 
@@ -290,11 +415,11 @@ VariantsJson := [].{
 	read_value_holder : Value -> Try(Holder, Decode.Error)
 	read_value_holder = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ shape: Decode.field(fs, "shape", read_value_shape)?, any: Decode.field(fs, "any", |x7| Decode.list(x7, read_value_any_tag))? })
+		Ok({ shape: Decode.field(fs, "shape", read_value_shape)?, any: Decode.field(fs, "any", |x9| Decode.list(x9, read_value_any_tag))? })
 	}
 
 	encode_holder : Holder, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_holder = |v, e| Encode.record(e, [("shape", Encode.required(v.shape, encode_shape)), ("any", Present(|e8| Encode.list(v.any, e8, encode_any_tag)))])
+	encode_holder = |v, e| Encode.record(e, [("shape", Encode.required(v.shape, encode_shape)), ("any", Present(|e10| Encode.list(v.any, e10, encode_any_tag)))])
 
 	from_json_holder : JsonValue -> Try(Holder, Decode.Error)
 	from_json_holder = |j| FromJson.within_depth(j, read_json_holder, encode_holder)
@@ -372,7 +497,7 @@ VariantsJson := [].{
 
 	read_value_map_box : Value -> Try(MapBox, Decode.Error)
 	read_value_map_box = |v| match v.view() {
-		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, |x11| Decode.map(x11, Decode.int))?))
+		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, |x13| Decode.map(x13, Decode.int))?))
 		Tag("Box", _) => Decode.arity("Box", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (MapBox)", v)
@@ -380,7 +505,7 @@ VariantsJson := [].{
 
 	encode_map_box : MapBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_map_box = |v, e| match v {
-		Box(a0) => Encode.tagged("Box", e, |e12| Encode.map(a0, e12, Encode.int))
+		Box(a0) => Encode.tagged("Box", e, |e14| Encode.map(a0, e14, Encode.int))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -405,6 +530,27 @@ VariantsJson := [].{
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
+	## `ParityOddX`, inline in Parity.
+	ParityOddX : { y : I32 }
+
+	decode_parity_odd_x : Value -> Try(ParityOddX, Decode.Error)
+	decode_parity_odd_x = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ y: Decode.field(fs, "y", Decode.i32)? })
+	}
+
+	encode_parity_odd_x : ParityOddX, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_parity_odd_x = |v, e| Encode.record(e, [("y", Present(|e8| Encode.number(v.y.to_str(), e8)))])
+
+	from_json_parity_odd_x : JsonValue -> Try(ParityOddX, Decode.Error)
+	from_json_parity_odd_x = |j| {
+		fs = FromJson.object(j, "ParityOddX")?
+		Ok({ y: FromJson.field(fs, "y", FromJson.i32)? })
+	}
+
+	to_json_parity_odd_x : ParityOddX, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_parity_odd_x = |v, e| ToJson.object(e, [("y", ToJson.required(v.y, ToJson.i32))])
+
 	## `NodeS`, inline in Node.
 	NodeS : [S(Next), N, Unknown(Str, List(Value))]
 
@@ -420,7 +566,7 @@ VariantsJson := [].{
 
 	encode_node_s : NodeS, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_node_s = |v, e| match v {
-		S(a0) => Encode.record_case("S", e, |e9| encode_next(a0, e9))
+		S(a0) => Encode.record_case("S", e, |e11| encode_next(a0, e11))
 		N => Encode.tag("N", e)
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
@@ -458,7 +604,7 @@ VariantsJson := [].{
 
 	encode_node_o : NodeO, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_node_o = |v, e| match v {
-		T(a0) => Encode.record_case("T", e, |e10| encode_next(a0, e10))
+		T(a0) => Encode.record_case("T", e, |e12| encode_next(a0, e12))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 

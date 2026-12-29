@@ -701,7 +701,7 @@ def spreadName : P (String × Nat) := do
   | c :: _ =>
     let w := wordAt s.rest
     if isUpper c then adv w.length; return (w, s.off)
-    else if isLowerStart c && isParamWord w then
+    else if isLowerStart c then
       fail .rowParameter s!"row parameters (...{msgText w}) aren't supported; spread a named type instead: ...UserEvent"
     else if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '/' then
       fail .schemaSyntax "...Name is one word: nothing may come between '...' and the type name (...UserEvent)"

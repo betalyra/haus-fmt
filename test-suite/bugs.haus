@@ -2,6 +2,66 @@
 // with a new one. Checked by spec/scripts/bugs.ts.
 
 {
+  bug: "A `root` option that names the entry file itself was `import-not-found`, not `import-outside-root`",
+  in: [TypeScript, Effect, Go],
+  kind: Packages,
+  own: ["typescript/packages/haus/test/read.test.ts#a root that is the entry file itself", "go/schema/security_test.go#The entry file itself is no directory"],
+  everywhere: ["fuzz/next/src/api/import-lists.ts#const ROOTS"],
+},
+{
+  bug: "A package of a folder whose `schema.haus` is a link or a directory was not found, where an import that reaches it must be `package-path`",
+  in: [TypeScript, Effect],
+  kind: Packages,
+  own: ["typescript/packages/haus/test/read.test.ts#a package of a folder whose schema.haus is no regular file"],
+  everywhere: ["fuzz/next/src/api/import-lists.ts#link(\"v/p/schema.haus\""],
+},
+{
+  bug: "`undefined` for a field of type `Any` was left out when written, so the type refused its own output",
+  in: [Effect],
+  kind: HostTypes,
+  own: ["typescript/packages/effect/test/type-forms.test.ts#undefined where a type wants an Any"],
+  why: "Only JavaScript has `undefined`",
+},
+{
+  bug: "Schema files with `_` before an argument (`_ Int`), or an attribute before `...` without a name, were `schema-syntax`: the check for them came only after the whole file had parsed",
+  in: [Rust, Go, Swift, Jvm],
+  kind: Grammar,
+  everywhere: ["test-suite/schema/invalid/underscore-type-argument.schema.haus#_ Int", "test-suite/schema/invalid/attribute-on-spread-no-name.schema.haus#@deprecated ...", "fuzz/next/src/main.ts#Every small schema file"],
+},
+{
+  bug: "`...` before a keyword or a word of the rule language (`...closed`, `...in`) was `schema-syntax`, not `row-parameter`",
+  in: [TypeScript, Python, Lean],
+  kind: Grammar,
+  everywhere: ["test-suite/schema/invalid/row-parameter-keyword.schema.haus#...in", "test-suite/schema/invalid/row-parameter-closed.schema.haus#...closed"],
+},
+{
+  bug: "A case with an empty record (`< A {} >`) was taken for one without a payload: `A` was accepted, and `A {}` refused",
+  in: [Effect],
+  kind: HostTypes,
+  everywhere: ["test-suite/schema/variants.cases.haus#a case with an empty record takes a record", "fuzz/next/src/values/value-lists.ts#smallTypes"],
+  own: ["typescript/packages/effect/test/type-forms.test.ts#a case with an empty record"],
+},
+{
+  bug: "A Maybe inside itself (`type T = Maybe T`) was `null` in schema-based JSON under another name of it (`type Used = T`), where it must be tagged",
+  in: [Effect],
+  kind: HostTypes,
+  everywhere: ["test-suite/json/schema-based.cases.haus#a Maybe inside itself, by other names", "fuzz/next/src/values/value-lists.ts#smallTypes"],
+  own: ["typescript/packages/effect/test/type-forms.test.ts#a Maybe inside itself"],
+},
+{
+  bug: "In a Secret, a value without a JSON form was `no-json-form` when written, which says something of the value",
+  in: [Zig],
+  kind: Secrets,
+  everywhere: ["test-suite/json/schema-based.cases.haus#inside a Secret the error is the secret's"],
+},
+{
+  bug: "The Rust code for a generic type whose parameter only the type itself takes (`type T a = Maybe (T a)`) didn't compile",
+  in: [Rust],
+  kind: HostTypes,
+  own: ["rust/haus-build/tests/errors.rs#Given only to the type itself"],
+  why: "Only Rust refuses a parameter that isn't used, so its generator has to say so",
+},
+{
   bug: "Loading a schema copied a type's name for each of its instances, to name it in a message that is hardly ever written",
   in: [Blood],
   kind: Cost,
@@ -493,11 +553,11 @@
   bug: "A value without a JSON form inside a Secret was reported at its place in the secret, not at the secret",
   in: [Go, Lean],
   kind: Secrets,
+  everywhere: ["test-suite/json/schema-based.cases.haus#inside a Secret the error is the secret's"],
   own: [
     "go/schema/json_depth_test.go#TestSecretWithoutJSONForm",
     "spec/lean/Haus/Json/SchemaBased.lean#writePlace \"Sec\" (.record [(\"s\", odd)]) == some (\"$.s\", some .invalidSecret)",
   ],
-  why: "To do: the JSON cases have none for a value that can't be written",
 },
 {
   bug: "The search for secrets in a value that can't be written didn't end when the value contains itself",
@@ -508,13 +568,13 @@
 },
 {
   bug: "The place of a value without a JSON form was that in the JSON, or had a step too many, not its place in the haus value",
-  in: [TypeScript, Lean],
+  in: [TypeScript, Lean, Zig, Blood],
   kind: Places,
+  everywhere: ["test-suite/json/schema-based.cases.haus#at its own place in the haus value"],
   own: [
     "typescript/packages/haus/test/json-depth.test.ts#is at the value's place in the haus value",
     "spec/lean/Haus/Json/SchemaBased.lean#writePlace \"Odd\" odd == some (\"$\", some .noJsonForm)",
   ],
-  why: "To do: the JSON cases have none for a value that can't be written",
 },
 {
   bug: "A key in the place of an error was cut before its characters were escaped, so it could be shown ten times as long",
@@ -798,4 +858,11 @@
   in: [Zig],
   kind: Limits,
   everywhere: ["test-suite/rules/cases/limits-operations.batch#operations on literals alone are one, wherever in the clause"],
+},
+{
+  bug: "The place of an error in a payload that lists `_tag` had a step `value` too many, where the data had an unlisted field `value`",
+  in: [Effect],
+  kind: Places,
+  everywhere: ["test-suite/schema/variants.cases.haus#a payload that lists `_tag`: its fields are the variant's own"],
+  own: ["typescript/packages/effect/test/level-places.test.ts#Odd{_tag:A,value:1}"],
 },

@@ -149,7 +149,7 @@ fn attributes() {
     );
     assert_eq!(
         error("type B = { x: Int }\ntype A = { @deprecated ...B }"),
-        "2:12: a spread can't have attributes; the fields or tags of B keep their own"
+        "2:12: a spread can't have attributes: the fields or tags it copies keep their own"
     );
     assert_eq!(error("type A = < @deprecated() X >"), "1:23: empty parentheses: write @deprecated without them");
     assert_eq!(
@@ -473,6 +473,16 @@ fn a_type_parameter_that_is_not_used_is_an_error() {
         "1:6: in Tag, the type parameter `a` is not used, which Rust doesn't allow: remove it"
     );
     generate("type Tag a = Int", "./m", &[], &Packages::none()).expect("an alias may leave it out");
+    // Given only to the type itself, or to one that doesn't use it, it isn't used either.
+    for text in [
+        "type T a = Maybe (T a)",
+        "type T a = { x: Tag a }\ntype Tag a = Int",
+        "type T a = { x: U a }\ntype U b = { y?: T b }",
+    ] {
+        let reason = "1:6: in T, the type parameter `a` is not used, which Rust doesn't allow: remove it";
+        assert_eq!(error(text), reason, "{text}");
+    }
+    generate("type T a = { x: a, y: Array (U a) }\ntype U b = { y?: T b }", "./m", &[], &Packages::none()).unwrap();
 }
 
 /// A chain of records that each copy the one before into two fields has nine

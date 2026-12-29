@@ -182,7 +182,8 @@ JsonTest := [].{
 	## `secrets`, or gives `json` if there are none; `Read { type, json,
 	## output }` reads `json` as `output`; `Err { type, json, code }`
 	## doesn't read, and fails with the error code `code` (spec §17), at the
-	## place `path` in the JSON when the case gives one (§16.3 "Places").
+	## place `path` in the JSON when the case gives one (§16.3 "Places");
+	## `Err { type, input, code, path }`: `input` decodes, and can't be written.
 	schema_based : Str, U64 -> Bool
 	schema_based = |cases, i| report(schema_based_case(cases, i))
 
@@ -245,16 +246,20 @@ schema_based_case : Str, U64 -> Try({}, Str)
 schema_based_case = |cases, i| {
 	(tag, fields) = case(cases, i)?
 	ty = text(fields, "type")?
+	if tag == "Err" and value(fields, "json").is_err() {
+		return unwritable(write(ty, value(fields, "input")?)?, fields)
+	}
 	json = text(fields, "json")?
 	match tag {
 		"Ok" => {
 			input = value(fields, "input")?
 			got = write(ty, input)?
-			if same_json(got.revealed, json)? {
+			revealed = got.revealed.map_err(|e| "can't write it: ${Encode.message(e)}")?
+			if same_json(revealed, json)? {
 				secrets_refused(got, fields)?
 				read_as(ty, json, value(fields, "output") ?? input)
 			} else {
-				Err("wrote ${got.revealed}")
+				Err("wrote ${revealed}")
 			}
 		}
 		"Read" => read_as(ty, json, value(fields, "output")?)
@@ -409,13 +414,25 @@ encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value),
 encoded = |read_value, encode| Encode.value(read_value?, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
 
 ## A value written as JSON text, revealing its secrets (spec §15, "Encoding a secret"), and not.
-Writings : { revealed : Str, refusing : Try(Str, Encode.Error) }
+Writings : { revealed : Try(Str, Encode.Error), refusing : Try(Str, Encode.Error) }
 
 writings : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Writings, Str)
 writings = |decoded, to_json| {
-	revealed = written(decoded, Encode.reveal_secrets(to_json))?
-	x = decoded.map_err(Decode.message)?
-	Ok({ revealed, refusing: ToJson.to_str(x, to_json) })
+	x = decoded.map_err(|e| "can't decode the input: ${Decode.message(e)}")?
+	Ok({ revealed: ToJson.to_str(x, Encode.reveal_secrets(to_json)), refusing: ToJson.to_str(x, to_json) })
+}
+
+## Writing failed with the case's `code`, at its `path` in the haus value.
+unwritable : Writings, List((Str, Value)) -> Try({}, Str)
+unwritable = |got, fields| {
+	want = "${text(fields, "code")?} at ${text(fields, "path")?}"
+	match got.revealed {
+		Ok(json) => Err("wrote ${json}, expected ${want}")
+		Err(e) => {
+			failed = "${e.code} at ${ErrorCode.place(e.path)}"
+			if failed == want Ok({}) else Err("failed with ${failed}, expected ${want}: ${Encode.message(e)}")
+		}
+	}
 }
 
 ## Writing without revealing secrets: `cannot-encode` at one of the case's
@@ -424,7 +441,7 @@ secrets_refused : Writings, List((Str, Value)) -> Try({}, Str)
 secrets_refused = |got, fields| {
 	secrets = value(fields, "secrets").map_ok(|v| Decode.list(v, Decode.str)) ?? Ok([])
 	match (secrets, got.refusing) {
-		(Ok([]), Ok(json)) if json == got.revealed => Ok({})
+		(Ok([]), Ok(json)) if Ok(json) == got.revealed.map_err(|_| {}) => Ok({})
 		(Ok([]), Err(e)) => Err("holds no secret, but failed with ${Encode.message(e)}")
 		(Ok(places), Err(e)) if e.code == ErrorCode.cannot_encode and places.contains(ErrorCode.place(e.path)) => Ok({})
 		(Ok(places), Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected cannot-encode at ${Str.join_with(places, " or ")}")

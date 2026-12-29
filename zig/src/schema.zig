@@ -1374,7 +1374,6 @@ pub const Reader = struct {
 
     fn spread(r: *Reader, attrs: ?Attrs) Error!Spread {
         if (attrs) |a| return r.fail(.@"attribute-on-spread", a.first, "an attribute on a spread: the fields and tags it copies keep their own attributes", .{});
-        const start = r.here();
         r.p.pos += 3;
         if (!r.eof() and v.isTagStart(r.peek())) {
             const name = r.wordAt(r.p.pos);
@@ -1383,7 +1382,7 @@ pub const Reader = struct {
             return .{ .name = try r.names.intern(name), .at = name_at };
         }
         if (!r.eof() and v.isKeyStart(r.peek())) {
-            return r.fail(.@"row-parameter", start, "row parameters (...r) aren't supported; spread a named type instead: ...UserEvent", .{});
+            return r.fail(.@"row-parameter", r.here(), "row parameters (...r) aren't supported; spread a named type instead: ...UserEvent", .{});
         }
         return r.syntax("a type name after '...'");
     }

@@ -1,0 +1,2 @@
+// The keywords of schema files too.
+type A = < X | ...closed >

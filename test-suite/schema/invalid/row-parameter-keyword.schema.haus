@@ -1,0 +1,2 @@
+// Any lowercase word after `...` is a row parameter, a word of the rule language too.
+type A = { x: Int, ...in }

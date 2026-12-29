@@ -143,10 +143,16 @@ pub mod schema_based {{
     /// writing it without (spec §15, "Encoding a secret").
     pub type Written = (String, Option<(::haus::ErrorCode, String)>);
 
-    fn write_as<T: ::haus::Decode + ::haus::ToJson>(v: &::haus::Value) -> Result<Written, String> {{
-        let x = T::decode(v).map_err(|e| format!("can't decode the input: {{e}}"))?;
+    /// Why there is no JSON.
+    pub enum Unwritten {{
+        Input(::haus::DecodeError),
+        Value(::haus::EncodeError),
+    }}
+
+    fn write_as<T: ::haus::Decode + ::haus::ToJson>(v: &::haus::Value) -> Result<Written, Unwritten> {{
+        let x = T::decode(v).map_err(Unwritten::Input)?;
         let revealing = ::haus::Encoder::default().reveal_secrets();
-        let json = ::haus::json::to_string_with(&x, revealing).map_err(|e| format!("can't write it as JSON: {{e}}"))?;
+        let json = ::haus::json::to_string_with(&x, revealing).map_err(Unwritten::Value)?;
         Ok((json, ::haus::json::to_string(&x).err().map(|e| (e.code, e.place()))))
     }}
 
@@ -157,7 +163,7 @@ pub mod schema_based {{
 
     /// Decode `x` with the type `ty`, and write the result as schema-based JSON;
     /// None if there is no such type.
-    pub fn write(ty: &str, x: &::haus::Value) -> Option<Result<Written, String>> {{
+    pub fn write(ty: &str, x: &::haus::Value) -> Option<Result<Written, Unwritten>> {{
         Some(match ty {{
 {write}            _ => return None,
         }})

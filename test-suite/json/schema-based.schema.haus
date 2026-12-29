@@ -66,3 +66,13 @@ type OptId = Maybe Uuid
 type NestedId = Maybe (Maybe Uuid)
 type SecretId = Secret Uuid
 type UserUuid = closed < Uuid String >
+// a payload with a field `_tag` or `_args` has no schema-based JSON (spec §16.3): the schema is valid, writing such a value fails
+type Formless = < Odd { _tag: Int32 } | Args { _args: Int32 } | Even >
+type Formlesss = { list?: Array (Maybe Formless), map?: Map Formless, pair?: < P Int32 Formless | Q Formless >, tagged?: Maybe (Maybe Formless), key?: Secret Formless, keys?: Array (Secret (Maybe Formless)) }
+// a Maybe inside itself is tagged by whatever name it is reached; a Maybe around it isn't
+type OtherLoop = Loop
+type ThirdLoop = OtherLoop
+type OptOther = Maybe OtherLoop
+// a case with an empty record is written as one: it isn't a case without a payload
+type Hollow = < Full {} | Bare >
+type OnlyHollow = closed < Full {} >

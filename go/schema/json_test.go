@@ -72,8 +72,13 @@ func TestSchemaJSONSuite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			text := str(get(r, "json"))
 			tag := x.Tag().String()
+			if get(r, "json") == nil {
+				counts["unwritable"]++
+				checkUnwritable(t, ty, r)
+				continue
+			}
+			text := str(get(r, "json"))
 			name := tag + " " + ty.Name() + " " + shortCase(text)
 			counts[tag]++
 			got, readErr := ty.FromJSON([]byte(text))
@@ -119,8 +124,25 @@ func TestSchemaJSONSuite(t *testing.T) {
 			}
 		}
 		if !without {
-			t.Logf("schema-based JSON: %d Ok, %d Read, %d Err", counts["Ok"], counts["Read"], counts["Err"])
+			t.Logf("schema-based JSON: %d Ok, %d Read, %d Err, %d that can't be written", counts["Ok"], counts["Read"], counts["Err"], counts["unwritable"])
 		}
+	}
+}
+
+// checkUnwritable checks an Err case with an input: it decodes, and can't be
+// written as JSON.
+func checkUnwritable(t *testing.T, ty schema.Type, r haus.Record) {
+	t.Helper()
+	input := get(r, "input")
+	name := "Err " + ty.Name() + " " + canonical(t, input)
+	decoded, err := ty.Decode(input)
+	if err != nil {
+		t.Errorf("%s: decode input: %v", name, err)
+		return
+	}
+	written, err := ty.ToJSON(decoded.Reveal(), schema.RevealSecrets())
+	if code, path := codeAndPath(err); string(code) != str(get(r, "code")) || path != str(get(r, "path")) {
+		t.Errorf("%s: wrote %s, %v, want %s at %s", name, written, err, str(get(r, "code")), str(get(r, "path")))
 	}
 }
 

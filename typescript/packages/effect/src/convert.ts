@@ -47,6 +47,12 @@ export const VALUES = "hausValues"
  */
 export const NESTED = "hausNested"
 
+/**
+ * Annotation on a tagged struct without fields: the case takes a record all the
+ * same, `Tag {}`. A schema file's `< Tag {} >`; without it, such a struct is the tag alone.
+ */
+export const EMPTY_RECORD = "hausEmptyRecord"
+
 /** Annotation on a struct: a closed record `{| … |}`, other fields are an error. */
 export const CLOSED = "hausClosed"
 
@@ -887,6 +893,9 @@ export const resolve = (ast: AST): AST => (ast._tag === "Suspend" ? resolve(ast.
 export const declarationId = (ast: SchemaAST.Declaration): Option.Option<unknown> =>
   Option.fromNullishOr((ast.annotations?.["representation"] as { readonly id?: unknown } | undefined)?.id)
 
+/** Whether `ast` is a `Schema.Option`, a haus `Maybe`. */
+const isMaybe = (ast: AST): boolean => ast._tag === "Declaration" && Option.contains(declarationId(ast), "effect/schema/Option")
+
 /** Whether `ast` is a `Schema.Redacted`. */
 export const isRedacted = (ast: AST): boolean => ast._tag === "Declaration" && Option.contains(declarationId(ast), "effect/schema/Redacted")
 
@@ -1125,6 +1134,7 @@ function compileObject(ast: SchemaAST.Objects): Converter {
   const values = ast.annotations?.[VALUES] === true
   const nested = ast.annotations?.[NESTED] === true
   const closed = ast.annotations?.[CLOSED] === true
+  const bare = positional.length === 0 && ast.annotations?.[EMPTY_RECORD] !== true
   // `Map v`: a record with an index signature converts every field with its value schema.
   const rest = Arr.head(ast.indexSignatures).pipe(Option.map((i) => compile(i.type)), Option.getOrElse(() => generic))
   // The number of arguments of `{ _tag, values }`: the length of its tuple.
@@ -1153,7 +1163,7 @@ function compileObject(ast: SchemaAST.Objects): Converter {
     if (values) return arity === undefined || v.args.length === arity ? [["values", uncheckedArr(v.args)]] : wrongPayload(`${shown} with ${arity} argument(s)`, v, { kind: "args", count: arity })
     const [first] = v.args
     if (nested) return v.args.length === 1 && first?.kind === "record" ? [["value", first]] : notRecord(v, `expected ${shown} { … }, got ${describe(v)}`) // Odd { _tag: 1 } → { value: { _tag: 1 } }
-    if (positional.length === 0) return v.args.length === 0 ? [] : wrongPayload(`${shown} without a payload`, v, { kind: "none" }) // Heartbeat
+    if (bare) return v.args.length === 0 ? [] : wrongPayload(`${shown} without a payload`, v, { kind: "none" }) // Heartbeat
     if (v.args.length === 1 && first?.kind === "record") return [...first.fields] // Circle { radius: 5 }
     if (v.args.length === 0) return wrongPayload(recordForm(), v, { kind: "record" })
     // Point(1, 2) fills fields in declaration order, but only when the schema
@@ -1611,7 +1621,12 @@ function encodeObject(ast: SchemaAST.Objects): Encoder {
   const isField = (key: string) => tag === undefined || key !== "_tag"
   const props = ast.propertySignatures
     .filter((p) => isField(String(p.name)))
-    .map((p) => ({ name: String(p.name), encode: compileEncoder(p.type) }))
+    .map((p) => {
+      const encode = compileEncoder(p.type)
+      // `Any` takes whatever Effect gives, `undefined` too, which is no value: left out, the type would miss its field.
+      const needed = resolve(p.type).annotations?.[VALUE] === true && !SchemaAST.isOptional(p.type)
+      return { name: String(p.name), encode, needed }
+    })
   const declared = new Map(props.map((p, i) => [p.name, i] as const))
   const rest = Arr.head(ast.indexSignatures).pipe(Option.map((i) => compileEncoder(i.type)))
   const valuesProp = props.find((p) => p.name === "values")
@@ -1631,6 +1646,7 @@ function encodeObject(ast: SchemaAST.Objects): Encoder {
       return payload?.kind === "record" ? vVariant(tag, [payload]) : fail(`'${quoteText(tag)}' takes a record payload, its value`, "cannot-encode")
     }
     const listed = heldPlaces(obj, declared, props.length, false)?.map((i) => props[i]!) ?? props
+    for (const p of listed) if (p.needed && Object.hasOwn(obj, p.name) && obj[p.name] === undefined) at(p.name, () => fail("undefined is no haus value", "cannot-encode"))
     const present: { name: string; encode: Encoder }[] = listed.filter((p) => Object.hasOwn(obj, p.name) && obj[p.name] !== undefined)
     if (Option.isSome(rest)) {
       for (const key of Object.keys(obj)) {
@@ -1642,7 +1658,7 @@ function encodeObject(ast: SchemaAST.Objects): Encoder {
     const field = (p: { readonly name: string; readonly encode: Encoder }): readonly [string, Value] => [p.name, at(p.name, () => p.encode(obj[p.name]))]
     if (tag === undefined) return vRec(new Map(present.map(field)))
     // A tag without fields takes no payload; one with fields always a record, `Tag {}` included (spec §15).
-    if (props.length === 0 && Option.isNone(rest)) return vVariant(tag)
+    if (props.length === 0 && Option.isNone(rest) && ast.annotations?.[EMPTY_RECORD] !== true) return vVariant(tag)
     if (positional) return vVariant(tag, present.map((p) => at(p.name, () => p.encode(obj[p.name]))))
     return vVariant(tag, [vRec(new Map(present.map(field)))])
   }
@@ -1754,6 +1770,53 @@ const translatePlace = (ast: AST, js: unknown, path: ReadonlyArray<Key>, to: "ho
     else break
   }
   return host && (typeof v !== "object" || v === null) ? out : [...out, ...path.slice(i)]
+}
+
+/**
+ * Whether the case that `path` leads to, in what the encoded-side `ast`
+ * decodes `input` to, has its payload under `value` (`NESTED`). The data
+ * can't tell: it may have an unlisted field `value`. For an error only, as
+ * `translatePlace`.
+ */
+export const isNestedCase = (ast: AST, input: Value, path: ReadonlyArray<Key>): boolean => {
+  let node: AST | undefined = ast
+  let v: Value | undefined = input
+  /** The type `node` as `v` has it: of a union, the member of its tag or kind. */
+  const here = (): AST | undefined => {
+    const n = node === undefined ? undefined : resolve(node)
+    if (n?._tag !== "Union") return n
+    const tag = v?.kind === "variant" ? v.tag : undefined
+    return members(n).find((m) =>
+      tag !== undefined ? Option.contains(tagOf(m), tag) || (isMaybe(m) && (tag === "Some" || tag === "None"))
+      : v?.kind === "array" ? m._tag === "Arrays"
+      : v?.kind === "record" && m._tag === "Objects" && Option.isNone(tagOf(m)))
+  }
+  for (let i = 0; i < path.length; i++) {
+    const n = here()
+    const key = path[i]!
+    if (n === undefined || v === undefined) return false
+    if (n._tag === "Arrays" && v.kind === "array" && typeof key === "number") {
+      node = elementAst(n, key, v.items.length)
+      v = v.items[key]
+    } else if (isMaybe(n) && v.kind === "variant") {
+      node = (n as SchemaAST.Declaration).typeParameters[0]
+      v = v.args[0]
+    } else if (n._tag === "Objects" && (v.kind === "record" || v.kind === "variant")) {
+      const [first] = v.kind === "variant" ? v.args : [v]
+      const props = n.propertySignatures
+      node = props.find((p) => p.name === key)?.type ?? n.indexSignatures[0]?.type
+      if (n.annotations?.[NESTED] === true) v = first
+      else if (v.kind === "variant" && n.annotations?.[VALUES] === true) {
+        const at = path[++i]
+        const list = node === undefined ? undefined : resolve(node)
+        if (typeof at !== "number" || list?._tag !== "Arrays") return false
+        node = elementAst(list, at, v.args.length)
+        v = v.args[at]
+      } else if (first?.kind === "record" && (v.kind === "record" || v.args.length === 1)) v = first.fields.get(String(key))
+      else if (v.kind === "variant") v = v.args[props.filter((p) => p.name !== "_tag").findIndex((p) => p.name === key)]
+    } else return false
+  }
+  return here()?.annotations?.[NESTED] === true
 }
 
 /** Where the place `path` in the haus value written from `js` (with the encoded-side `ast`) is in `js` (see `translatePlace`). */

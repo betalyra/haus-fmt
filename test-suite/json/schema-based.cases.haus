@@ -3,7 +3,9 @@
 // `json` (a string holding the JSON text). Ok: writing gives `json` (compared
 // as data, numbers by their text), and reading `json` back gives a value that
 // encodes to `input` (or `output`). Read: reading `json` gives `output`; it is
-// not what writing gives. Err: reading `json` fails, with `code` (spec §17).
+// not what writing gives. Err: reading `json` fails, with `code` (spec §17); or,
+// with an `input` and no `json`, writing the decoded `input` (with
+// revealSecrets) fails, at `path` in the haus value (spec §16.3 "Places").
 // An Ok case whose value holds a secret lists their places (spec §15) in
 // `secrets`: writing without revealSecrets fails with cannot-encode at one of
 // them; writing with it gives `json` (spec §15, "Encoding a secret").
@@ -324,3 +326,35 @@ Err { type: "SecretRec", json: "{\"w\": \"x\"}", code: "invalid-secret", path: "
 Err { type: "SecretBox", json: "{\"_tag\": \"Box\", \"value\": {\"w\": \"x\"}}", code: "invalid-secret", path: "$.value" },
 Err { type: "Doc", json: "{\"id\": \"not-a-uuid\"}", code: "rule-rejected", path: "$.id" },
 Err { type: "Doc", json: "{\"id\": 123}", code: "type-mismatch", path: "$.id" },
+
+// ── a value without a schema-based JSON form ──
+Ok { type: "Formless", input: Even, json: "{\"_tag\": \"Even\"}" },
+Err { type: "Formless", input: Odd { _tag: 1 }, code: "no-json-form", path: "$" },
+Err { type: "Formless", input: Args { _args: 1 }, code: "no-json-form", path: "$" },
+// at its own place in the haus value: an argument of a tag is a step, `Some`'s and the only one too, though the JSON has none for it, or a name
+Err { type: "Formlesss", input: { list: [None, Some(Odd { _tag: 1 })] }, code: "no-json-form", path: "$.list[1][0]" },
+Err { type: "Formlesss", input: { map: { "x y": Args { _args: 1 } } }, code: "no-json-form", path: "$.map[\"x y\"]" },
+Err { type: "Formlesss", input: { pair: P(1, Odd { _tag: 1 }) }, code: "no-json-form", path: "$.pair[1]" },
+Err { type: "Formlesss", input: { pair: Q(Odd { _tag: 1 }) }, code: "no-json-form", path: "$.pair[0]" },
+Err { type: "Formlesss", input: { tagged: Some(Some(Odd { _tag: 1 })) }, code: "no-json-form", path: "$.tagged[0][0]" },
+// inside a Secret the error is the secret's, and says nothing of the value
+Err { type: "Formlesss", input: { key: Odd { _tag: 1 } }, code: "invalid-secret", path: "$.key" },
+Err { type: "Formlesss", input: { keys: [None, Some(Args { _args: 1 })] }, code: "invalid-secret", path: "$.keys[1]" },
+Ok { type: "Formlesss", input: { keys: [None, Some(Even)] }, json: "{\"keys\": [null, {\"_tag\": \"Even\"}]}", secrets: ["$.keys[0]", "$.keys[1]"] },
+
+// ── a Maybe inside itself, by other names ──
+Ok { type: "OtherLoop", input: None, json: "{\"_tag\": \"None\"}" },
+Ok { type: "OtherLoop", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": {\"_tag\": \"None\"}}" },
+Err { type: "OtherLoop", json: "null", code: "type-mismatch", path: "$" },
+Ok { type: "ThirdLoop", input: None, json: "{\"_tag\": \"None\"}" },
+Ok { type: "ThirdLoop", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": {\"_tag\": \"None\"}}" },
+Err { type: "ThirdLoop", json: "null", code: "type-mismatch", path: "$" },
+Ok { type: "OptOther", input: None, json: "null" },
+Ok { type: "OptOther", input: Some(None), json: "{\"_tag\": \"None\"}" },
+
+// ── a case with an empty record ──
+Ok { type: "Hollow", input: Full {}, json: "{\"_tag\": \"Full\"}" },
+Ok { type: "Hollow", input: Full { x: 1 }, output: Full {}, json: "{\"_tag\": \"Full\"}" },
+Ok { type: "Hollow", input: Bare, json: "{\"_tag\": \"Bare\"}" },
+Ok { type: "OnlyHollow", input: Full {}, json: "{\"_tag\": \"Full\"}" },
+Err { type: "OnlyHollow", json: "\"Full\"", code: "type-mismatch", path: "$" },

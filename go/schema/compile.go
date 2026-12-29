@@ -87,7 +87,7 @@ func ReadSources(file string, opts ...ReadOption) (Sources, error) {
 			given = filepath.Join(root, given)
 		}
 		r, err := realPath(given)
-		if err != nil || !inside(r, resolved) {
+		if err != nil || r == resolved || !inside(r, resolved) {
 			return Sources{}, newError(haus.CodeImportOutsideRoot, "the root option doesn't name a directory that contains %s, "+
 				"the schema file the build starts from", shown(filepath.Base(resolved)))
 		}
