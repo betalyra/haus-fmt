@@ -114,8 +114,8 @@ def test_the_standard_modules_and_official_packages() -> None:
     from haus._packages import Resolver
 
     report = compile_report(packages, resolver=Resolver(Sources.make(packages)))
-    # rules.md §7.3: @haus-fmt/net has 3,944 entries, @haus-fmt/geo 19; R has 3, std/time none that count.
-    assert f"cost {1_865_817 + 32 * (19 + 3)} {3_944 + 19 + 3} 1739609" in report
+    # rules.md §7.3: @haus-fmt/net has 3,960 entries, @haus-fmt/geo 19; R has 3, std/time none that count.
+    assert f"cost {1_866_329 + 32 * (19 + 3)} {3_960 + 19 + 3} 1739609" in report
     assert not any("std/" in line for line in report)
 
 

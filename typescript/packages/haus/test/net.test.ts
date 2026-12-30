@@ -59,6 +59,9 @@ const pathAbsolute = `/(?:${segmentNz}(?:/${segment})*)?`
 const pathRootless = `${segmentNz}(?:/${segment})*`
 const hierPart = `(?://${authority}${pathAbempty}|${pathAbsolute}|${pathRootless}|)`
 const query = `(?:${pchar}|[/?])*`
+// RFC 9110 section 4.2: an http or https URI has an authority, whose host isn't empty. The rule knows these spellings of the schemes.
+const WEB = /^(?:http|https|Http|Https|HTTP|HTTPS):/
+const HOST = /^[^:]*:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^:/?#]*)/
 const URI = new RegExp(`^${scheme}:${hierPart}(?:\\?${query})?(?:#${query})?$`)
 
 // WHATWG HTML, "valid email address", as its regular expression; and with the local part a dot-atom.
@@ -75,7 +78,10 @@ const reference: Record<string, (s: string) => string | undefined> = {
   Ipv4: (s) => (length(s) > 15 ? "longer than 15 characters" : isIPv4(s) ? undefined : "not an IPv4 address: four numbers 0-255 without leading zeros, separated by dots"),
   Ipv6: (s) => (length(s) > 45 ? "longer than 45 characters" : ipv6(s) ? undefined : "not an IPv6 address: eight groups of 1-4 hex digits, \"::\" at most once, no zone id"),
   Ip: (s) => (length(s) > 45 ? "longer than 45 characters" : isIPv4(s) || ipv6(s) ? undefined : "not an IPv4 or IPv6 address"),
-  Url: (s) => (URI.test(s) ? undefined : "not an absolute URI (RFC 3986): a scheme, \":\", then only URI characters, with \"%\" and two hex digits for any other"),
+  Url: (s) => {
+    if (!URI.test(s)) return "not an absolute URI (RFC 3986): a scheme, \":\", then only URI characters, with \"%\" and two hex digits for any other"
+    return WEB.test(s) && !HOST.exec(s)?.[1] ? "an http or https URL needs \"//\" and a host after the scheme" : undefined
+  },
   Email: (s) => {
     if (length(s) > 254) return "the address has more than 254 characters"
     const m = DOT_ATOM_EMAIL.exec(s)
@@ -133,7 +139,7 @@ const URL_CHARS = ALNUM + "-._~!$&'()*+,;=:@"
 const pct = () => "%" + from(HEX, 2)
 const part = (chars: string, max: number) => times(rnd(max + 1), () => (chance(0.1) ? pct() : pick([...chars]))).join("")
 function genUrl(): string {
-  const scheme = pick(["http", "https", "mailto", "urn", "file", "ftp", "tel", "a", "git+ssh", "x-y.z", "H2"])
+  const scheme = pick(["http", "https", "Http", "Https", "HTTP", "HTTPS", "hTTp", "httpx", "mailto", "urn", "file", "ftp", "tel", "a", "git+ssh", "x-y.z", "H2"])
   let s = scheme + ":"
   switch (rnd(4)) {
     case 0: {

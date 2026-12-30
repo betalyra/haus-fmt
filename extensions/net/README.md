@@ -26,7 +26,7 @@ such as `@haus-fmt/net@1#Url`).
 
 | Type | Accepts | By |
 |---|---|---|
-| `Url` | an absolute URI: a scheme, then what RFC 3986 allows; a fragment too (`https://example.org/a?b#c`, `mailto:jan@example.org`, `urn:isbn:9780306406157`) | RFC 3986 section 3, `URI` |
+| `Url` | an absolute URI: a scheme, then what RFC 3986 allows; a fragment too (`https://example.org/a?b#c`, `mailto:jan@example.org`, `urn:isbn:9780306406157`); with `http` and `https`, also `//` and a host | RFC 3986 section 3, `URI`; RFC 9110 section 4.2 |
 | `Email` | an email address: a dot-atom local part, `@`, a domain name; at most 64, 253 and 254 characters for the local part, the domain and the whole | WHATWG HTML's valid email address, RFC 5321 |
 | `Ipv4` | an IPv4 address in dotted-decimal, no leading zeros (`192.0.2.1`) | RFC 791, RFC 3986's `dec-octet` |
 | `Ipv6` | an IPv6 address in a text form of RFC 4291, either case, `::`, an IPv4 tail (`2001:db8::1`, `::ffff:192.0.2.1`) | RFC 4291 section 2.2 |

@@ -1008,7 +1008,7 @@ are what they would cost as files of their own:
 | `std/uuid` | 52 | 46 | 3,744 | 5,408 | 0.03% |
 | `@haus-fmt/money` | 9 | 4 | 18 | 306 | 0.002% |
 | `@haus-fmt/geo` | 19 | 0 | 0 | 608 | 0.004% |
-| `@haus-fmt/net` | 3,944 | 3,816 | 1,739,609 | 1,865,817 | 11% |
+| `@haus-fmt/net` | 3,960 | 3,819 | 1,739,609 | 1,866,329 | 11% |
 
 The largest use of `std/time` is `Duration`'s pattern (66,962), that of
 `@haus-fmt/net` is `Url`'s, with the IPv6 grammar inside (544,542).
