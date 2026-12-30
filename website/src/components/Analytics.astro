@@ -1,0 +1,19 @@
+---
+/**
+ * Privacy-friendly analytics by Plausible: no cookies, only on the built site (`astro build`).
+ *
+ * The playground and the tools keep what you type after the `#` of the address, and say that it never leaves
+ * the browser. Plausible would send the whole address, so everything after the `#` is cut off before it is sent.
+ */
+const start = `window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+plausible.init({ transformRequest: function (event) { if (event.u) event.u = String(event.u).split("#")[0]; return event } })`;
+---
+
+{
+  import.meta.env.PROD && (
+    <>
+    <script is:inline async src="https://plausible.io/js/pa-L5tjdHzEaebyd04V805TL.js" />
+    <script is:inline set:html={start} />
+    </>
+  )
+}

@@ -1,0 +1,216 @@
+---
+title: Quick start
+description: Write a haus file, check it, add a schema and read it in your code, in about five minutes.
+---
+
+import { Tabs, TabItem } from "../website/src/components/docs/starlight";
+
+Write a small file, break it twice on purpose, then read it in your code.
+
+## 1. Install
+
+```sh
+brew install betalyra/tap/haus     # or: cargo install haus-fmt-cli
+```
+
+This gives you the `haus` command. Binaries for Windows and the rest are on the [releases](https://github.com/betalyra/haus-fmt/releases?q=haus-fmt-cli). In VS Code, the [haus extension](https://marketplace.visualstudio.com/items?itemName=betalyra.haus) shows the same errors as you type.
+
+Nothing to install right now? Follow along in the [playground](/play).
+
+## 2. Write some data
+
+Save this as `team.haus`:
+
+```haus title="team.haus"
+// Who is on call
+[
+  { name: "Ada", status: Available, phone: "+44 20 7946 0958" },
+  { name: "Alan", status: Away { until: Date("2026-12-01") } },
+]
+```
+
+If you know JSON, only `Available` and `Away { … }` are new. They are **tags**: each says which case a value is, and carries that case's data.
+
+Check it:
+
+```sh
+haus check team.haus
+```
+
+```text
+Checked 1 file: no problems.
+```
+
+## 3. Make a mistake
+
+Give Ada's phone the value `null`, as you would in JSON, and check again:
+
+```text
+error[null-literal]: unexpected identifier 'null': lowercase identifiers can only be record keys (use the variant None)
+ --> team.haus:3:32
+  |
+3 | …a", status: Available, phone: null },
+  |                                ^
+  |
+  = hint: Write `None` (with a `Maybe` type), or leave the field out.
+  = docs: https://haus-fmt.org/docs/errors#null-literal
+```
+
+You get the place, a fix and a link to read more. haus has no `null`: if you don't have a phone number, leave the field out, as in Alan's record. Put Ada's number back.
+
+## 4. Add a schema
+
+So far, any valid haus passes. To describe what your team file must look like, save this next to it as `team.schema.haus`:
+
+```haus-schema title="team.schema.haus"
+import std/time (Date)
+
+type Person = {
+  name: String,
+  status: Status,
+  phone?: String,
+}
+
+type Status = closed < Available | Away { until: Date } >
+
+type Root = Array Person
+```
+
+- `phone?` may be left out. The other fields are required.
+- `closed` allows these two cases and no others.
+- `Root` describes the whole file.
+
+`haus check team.haus` now finds your schema by its name. Write Alan's date as a plain string, `until: "2026-12-01"`, and check again:
+
+```text
+error[type-mismatch]: expected Date, found the string "2026-12-01"
+ --> team.haus:4:32
+  |
+4 | …"Alan", status: Away { until: "2026-12-01" } },
+  |                                ^^^^^^^^^^^^
+  |
+  = at: $[1].status.until
+  = hint: Write a value of the expected type; the message says which.
+  = docs: https://haus-fmt.org/docs/errors#type-mismatch
+```
+
+Change it back to `Date("2026-12-01")`.
+
+## 5. Tidy up
+
+```sh
+haus fmt team.haus
+```
+
+Your file is now in the standard layout, with your comments kept.
+
+## 6. Read it in your code
+
+<Tabs syncKey="language">
+<TabItem label="TypeScript">
+
+```sh
+npm install @haus-fmt/haus @haus-fmt/import
+```
+
+```ts title="main.ts"
+import team from "./team.haus"
+
+for (const person of team) {
+  if (person.status._tag === "Away") console.log(person.name, "is away until", person.status.until)
+}
+```
+
+```sh
+node --import @haus-fmt/import/register main.ts   # Alan is away until 2026-12-01
+```
+
+The import checks your file against its schema. To see the types in your editor, set up `tsconfig.json`: [@haus-fmt/import](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import).
+
+</TabItem>
+<TabItem label="Python">
+
+```sh
+pip install haus-fmt
+```
+
+```python title="main.py"
+import haus
+
+team = haus.compile(haus.read_sources("team.schema.haus"))
+
+for person in team.decode("Root", open("team.haus").read()):
+    match person["status"]:
+        case haus.schema.Tagged("Away", {"until": until}):
+            print(person["name"], "is away until", until)
+```
+
+```sh
+python main.py   # Alan is away until 2026-12-01
+```
+
+More: [Python](/docs/languages/python).
+
+</TabItem>
+<TabItem label="Rust">
+
+```sh
+cargo add haus-fmt && cargo add --build haus-fmt-build
+```
+
+```rust title="build.rs"
+fn main() -> Result<(), haus_build::Error> {
+    haus_build::Config::new().compile("team.schema.haus")
+}
+```
+
+```rust title="src/main.rs"
+mod team {
+    haus::include_schema!("team");
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let people: team::Root = haus::from_str(include_str!("../team.haus"))?;
+    for person in &people {
+        if let team::Status::Away { until } = &person.status {
+            println!("{} is away until {until}", person.name);
+        }
+    }
+    Ok(())
+}
+```
+
+More: [Rust](/docs/languages/rust).
+
+</TabItem>
+<TabItem label="Go">
+
+```go title="main.go"
+s, err := schema.Load("team.schema.haus")
+if err != nil {
+	log.Fatal(err)
+}
+root, _ := s.Type("Root")
+text, err := os.ReadFile("team.haus")
+if err != nil {
+	log.Fatal(err)
+}
+team, err := root.Parse(text) // checked against the schema
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(team)
+```
+
+`schema` is the package `github.com/betalyra/haus-fmt/go/schema`. More: [Go](/docs/languages/go).
+
+</TabItem>
+</Tabs>
+
+Swift, Java, Kotlin, Zig, C, Roc and Blood: [Languages](/docs/languages).
+
+## Next
+
+- [A tour of haus](/docs/tour): model your data, one problem at a time.
+- [Writing a schema](/docs/schemas): describe your own data.
+- [Coming from JSON](/docs/from-json): the same data in both.

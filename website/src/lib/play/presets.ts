@@ -32,7 +32,7 @@ export const presets: readonly Preset[] = [
   status: Done,
   shape: Circle { radius: 2.5 },
   point: Point(1, 2),
-  // No null: a missing value is None, a present one Some(…).
+  // There is no null: say None and Some(…), or leave the field out.
   note: None,
   nickname: Some("Ada"),
   done: True,
@@ -80,8 +80,8 @@ type Root = {
   {
     name: "Missing values, with a schema",
     data: trim(`
-// A value that may be missing is None or Some(…), never null.
-// Switch to Effect: these become Options.
+// bio? may be left out. A Maybe is always written: None or Some(…).
+// Try leaving out email, or writing nickname: "Countess".
 {
   name: "Ada",
   nickname: Some("Countess"),
@@ -90,6 +90,7 @@ type Root = {
     schema: trim(`
 type Root = {
   name: String,
+  bio?: String,
   nickname: Maybe String,
   email: Maybe String,
 }`),
@@ -115,6 +116,64 @@ type Status = closed <
 type Event = < Login { user: String } | Logout >
 
 type Root = { status: Status, events: Array Event }`),
+  },
+  {
+    name: "A rule of your own",
+    data: trim(`
+// Severity goes from 1 to 5: the rule is in the schema.
+{
+  to: "Ada",
+  severity: Severity(42),
+  ticket: Ticket("OPS-1042"),
+}`),
+    schema: trim(`
+type Severity = closed < Severity UInt8 >
+  by "our on-call handbook"
+  where Severity(n): n in 1..5  otherwise "severity goes from 1 to 5"
+  ok  Severity(1), Severity(5)
+  bad Severity(0), Severity(42)
+
+pattern ticket = upper*2..5 "-" digit*1..6
+
+type Ticket = closed < Ticket String >
+  by "how our tracker writes them"
+  where Ticket(s): s is ticket  otherwise "a ticket looks like OPS-1042"
+  ok  Ticket("OPS-1042")
+  bad Ticket("ops-1042")
+
+type Root = { to: String, severity: Severity, ticket: Ticket }`),
+  },
+  {
+    name: "Money and places, from packages",
+    data: trim(`
+// The official packages bring types and their rules.
+// Try the currency Eur, or a latitude of 91.
+{
+  total: Money(19.90, EUR),
+  deliverTo: LatLng(38.7223, -9.1393),
+  receipt: Url("https://example.org/r/1042"),
+}`),
+    schema: trim(`
+import @haus-fmt/money (Money)
+import @haus-fmt/geo (LatLng)
+import @haus-fmt/net (Url)
+
+type Root = { total: Money, deliverTo: LatLng, receipt: Url }`),
+  },
+  {
+    name: "A secret stays hidden",
+    data: trim(`
+// The file holds the key. Your code gets a Secret,
+// which logs as <redacted>.
+{
+  port: 8080,
+  paymentsKey: "sk-example-4f9a2c7e1b",
+}`),
+    schema: trim(`
+type Root = {
+  port: UInt16,
+  paymentsKey: Secret String,
+}`),
   },
   { name: "An order", data: trim(heroHaus), schema: "" },
   { name: "A comment thread, with a schema", data: trim(threadHaus), schema: trim(schemaHaus) },

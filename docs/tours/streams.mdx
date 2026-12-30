@@ -6,6 +6,7 @@ tableOfContents: false
 
 import Story from "../../website/src/components/docs/story/Story.astro";
 import Step from "../../website/src/components/docs/story/Step.astro";
+import { Tabs, TabItem } from "../../website/src/components/docs/starlight";
 
 export const steps = [
 `
@@ -113,6 +114,57 @@ With a schema, each entry is checked as it arrives. The variant is open, so new 
 </Step>
 
 </Story>
+
+## In your language
+
+<Tabs syncKey="language">
+<TabItem label="TypeScript">
+
+```ts
+for await (const entry of parseStream(response.body!, { requireTerminator: true })) {
+  if (entry._tag === "Failure") console.error(entry.failure.message)
+  else console.log(entry.success)
+}
+```
+
+</TabItem>
+<TabItem label="Python">
+
+```python
+import haus
+
+with open("pages.haus") as f:
+    for entry in haus.parse_stream(f):
+        print(entry)
+```
+
+</TabItem>
+<TabItem label="Rust">
+
+```rust
+let file = std::fs::File::open("pages.haus")?;
+for entry in haus::stream::values(file) {
+    println!("{}", haus::canonical(&entry?));
+}
+```
+
+</TabItem>
+<TabItem label="Go">
+
+```go
+reader := haus.NewStreamReader(file, haus.StreamOptions{Strict: true})
+for entry, err := range reader.All() {
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(entry)
+}
+```
+
+</TabItem>
+</Tabs>
+
+The others are on their [language pages](/docs/languages).
 
 ## Good to know
 

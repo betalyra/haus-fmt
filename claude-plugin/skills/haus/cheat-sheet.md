@@ -94,6 +94,25 @@ type Level = closed < Debug | Info | Warn >
 
 Also in the prelude: `String`, `Bool`, `Result e a`, and `Stream a` for a whole file of values (`type Root = Stream Event`). `type Page a = { items: Array a }` is generic; `...Base` copies another record's fields or variant's tags. A data file `x.haus` is described by the type `Root` in `x.schema.haus` next to it; `haus check --schema s.schema.haus#Type` uses another schema or type. A data file never names its schema.
 
+**Rules** say which values of the shape are valid. A rule stands after a variant type and is checked in every language, always:
+
+```haus-schema
+type Severity = closed < Severity UInt8 >
+  by "our on-call handbook"                  // where the rule comes from
+  where Severity(n): n in 1..5  otherwise "severity goes from 1 to 5"
+  ok  Severity(1), Severity(5)               // at least one of each
+  bad Severity(0), Severity(42)
+
+pattern ticket = upper*2..5 "-" digit*1..6   // OPS-1042; always the whole text
+type Ticket = closed < Ticket String >
+  by "how our tracker writes them"
+  where Ticket(s): s is ticket
+  ok  Ticket("OPS-1042")
+  bad Ticket("ops-1042")
+```
+
+A value a rule rejects is `rule-rejected`. A rule sees only its own value, never another field, the clock or a database. There are no attributes such as `@min` or `@pattern`. More: [Your first rule](https://haus-fmt.org/docs/tours/rules).
+
 ## The loop
 
 Install the [`haus` command](https://haus-fmt.org/docs/cli) with `brew install betalyra/tap/haus` or `cargo install haus-fmt-cli`.

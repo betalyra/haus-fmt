@@ -1,11 +1,12 @@
 ---
 title: From schema to code
-description: One schema file, and typed data in TypeScript and Rust, checked on the way in.
+description: One schema file, and typed data in your language, checked on the way in.
 tableOfContents: false
 ---
 
 import Story from "../../website/src/components/docs/story/Story.astro";
 import Step from "../../website/src/components/docs/story/Step.astro";
+import { Tabs, TabItem } from "../../website/src/components/docs/starlight";
 
 export const steps = [
 `
@@ -117,13 +118,39 @@ Alan's Slack contact lost its `user`. Decoding stops and says **what** is wrong 
 
 </Story>
 
-## Which one to use
+## Python and Go
 
-- **TypeScript, new project:** typed imports, or `Sources` and `Schema.compile` for a schema read at run time.
-- **TypeScript, existing schemas:** `parseWith` with the library you already use.
-- **Effect:** `@haus-fmt/effect`.
-- **Rust:** `haus-fmt-build` in `build.rs`.
+They read the schema when your program runs:
+
+<Tabs syncKey="language">
+<TabItem label="Python">
+
+```python
+import haus
+
+schema = haus.compile(haus.read_sources("team.schema.haus"))
+team = schema.decode("Root", open("team.haus").read())
+
+for person in team:
+    match person["contact"]:
+        case haus.schema.Tagged("Slack", {"user": user}):
+            notify(user)
+```
+
+</TabItem>
+<TabItem label="Go">
+
+```go
+s, err := schema.Load("team.schema.haus")
+root, _ := s.Type("Root")
+team, err := root.Parse(text) // checked against the schema
+```
+
+</TabItem>
+</Tabs>
+
+Swift, Java and Kotlin fill your own types: [Languages](/docs/languages).
 
 `Date` needed `import std/time`, while `String` didn't. What a schema can import, and from where: [Where types come from](/docs/types).
 
-Next: [Time and money](/docs/tours/time-money).
+Next: [Your first rule](/docs/tours/rules).

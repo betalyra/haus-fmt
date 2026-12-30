@@ -24,6 +24,19 @@ Bindings also give each error as JSON, so tools and agents can act on it:
 
 `hint` is the fix below, unless a binding knows a better one for the case at hand. `path` (`$.items[2].price`) says where in the value a schema error is.
 
+**New to haus?** These are the ones you'll meet first:
+
+| You wrote | Error | Write |
+|---|---|---|
+| `note: null` | [null-literal](#null-literal) | leave the field out, or `None` |
+| `paid: true` | [boolean-literal](#boolean-literal) | `paid: True` |
+| `status: shipped` | [bare-identifier](#bare-identifier) | `"shipped"`, or the tag `Shipped` |
+| `Name: "Ada"` | [uppercase-key](#uppercase-key) | `"Name": "Ada"` |
+| `{ a: 1 b: 2 }` | [missing-comma](#missing-comma) | `{ a: 1, b: 2 }` |
+| `id: "7"` | [type-mismatch](#type-mismatch) | `id: 7`, where the schema says `Int` |
+| `count: 1.0` | [not-an-integer](#not-an-integer) | `count: 1` |
+| `nick: "Bo"` | [type-mismatch](#type-mismatch) | `nick: Some("Bo")`, where the schema says `Maybe String` |
+
 **Syntax:** [invalid-utf8](#invalid-utf8), [version-directive](#version-directive), [expected-value](#expected-value), [missing-comma](#missing-comma), [payload-newline](#payload-newline), [unexpected-closer](#unexpected-closer), [unclosed-bracket](#unclosed-bracket), [null-literal](#null-literal), [boolean-literal](#boolean-literal), [bare-identifier](#bare-identifier), [expected-key](#expected-key), [uppercase-key](#uppercase-key), [block-string-key](#block-string-key), [missing-colon](#missing-colon), [duplicate-key](#duplicate-key), [empty-payload](#empty-payload), [invalid-number](#invalid-number), [unterminated-string](#unterminated-string), [string-line-break](#string-line-break), [control-character](#control-character), [bidi-control](#bidi-control), [invalid-escape](#invalid-escape), [invalid-unicode-escape](#invalid-unicode-escape), [block-string-opening](#block-string-opening), [block-string-closing](#block-string-closing), [block-string-indent](#block-string-indent), [unterminated-block-string](#unterminated-block-string), [unterminated-bytes](#unterminated-bytes), [bytes-not-hex](#bytes-not-hex), [bytes-odd-digits](#bytes-odd-digits), [lone-carriage-return](#lone-carriage-return), [unterminated-comment](#unterminated-comment), [stray-slash](#stray-slash)
 
 **Limits:** [nesting-too-deep](#nesting-too-deep), [number-too-long](#number-too-long), [exponent-too-large](#exponent-too-large), [text-too-long](#text-too-long), [unsupported-depth](#unsupported-depth)
