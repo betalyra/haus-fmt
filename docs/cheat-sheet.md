@@ -60,6 +60,7 @@ Accepted by the parser, rejected by the schema:
 
 - `nick: "Bo"` → `nick: Some("Bo")` for `nick: Maybe String`. A `Maybe` is always written, `None` or `Some(…)`: a bare value is not `Some`, and a missing field is not `None`.
 - `note: None` → leave the field out, for `note?: String`. An optional field is present or missing, never `None`; only `note?: Maybe String` takes `None`.
+- `key: Secret("abc")` → `key: "abc"` for `Secret String`. Type names stay in the schema; the data only has tags (`Some`, `None`, `Date`).
 - `id: 1.0` → `id: 1` for `Int`. `1.0` and `1` are different values, and integers have no fraction or exponent. A `Decimal` keeps its scale: `19.90` ≠ `19.9`.
 - `total: "19.90"` → `total: 19.90` for `Decimal`. A string is never a number, a bare value never a tag: no conversions.
 - `day: "2026-11-08"` → `day: Date("2026-11-08")` for `Date`. Time values are a tag around a string.

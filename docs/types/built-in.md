@@ -43,4 +43,6 @@ How to choose between them, and when to write `closed`: [Writing a schema](/docs
 | `Any` | anything, kept as written | |
 | `Stream Event` | a whole file of values, only for `Root` | `Login { … }, Logout, …` |
 
+`Secret` is only in the schema. In the data you write the plain value, `"hunter2"`, never `Secret("hunter2")`. It tells your program to hide the value, so you can add it later without changing a file. More: [Config and secrets](/docs/tours/secrets).
+
 You can't define a type of your own with one of these names. The exact definitions: [`prelude.schema.haus`](https://github.com/betalyra/haus-fmt/blob/main/spec/prelude.schema.haus) and [spec §15](/docs/spec#15-decoding-with-a-schema).

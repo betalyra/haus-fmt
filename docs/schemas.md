@@ -55,10 +55,26 @@ If you already have a file, let haus write the first draft: **haus: Infer Schema
 | a list | `Array Item` | `[…, …]` |
 | a lookup with any keys | `Map String` | `{ en: "Hi", "pt-BR": "Oi" }` |
 | one of several cases | `< A \| B >` | `A` |
-| a password or key | `Secret String` | `"hunter2"`, hidden in logs and errors |
+| a password or key, hidden in logs and errors | `Secret String` | `"hunter2"` |
 | anything | `Any` | kept as written |
 
-The full list: [Where types come from](/docs/types).
+The full list: [Built-in types](/docs/types/built-in).
+
+## What you write in the data
+
+**Only tags. The names of types stay in the schema.**
+
+| In the schema | In the data | |
+|---|---|---|
+| `port: UInt16` | `port: 8080` | no tag |
+| `tags: Array String` | `tags: ["a", "b"]` | no tag |
+| `key: Secret String` | `key: "sk-4f9a"` | no tag |
+| `nick: Maybe String` | `nick: Some("Bo")` or `nick: None` | two cases, so two tags |
+| `day: Date` | `day: Date("2026-11-08")` | one case; its tag is called `Date` too |
+
+`Date` and `Money` can fool you: their tag has the same name as the type. You write it because it's the tag.
+
+`Secret` has no tag, so you can mark a field as secret later without touching your files.
 
 ## Can it be missing?
 
