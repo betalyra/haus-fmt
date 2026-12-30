@@ -65,14 +65,15 @@ The documentation lives at [haus-fmt.org/docs](https://haus-fmt.org/docs):
 | [`spec/lean/`](spec/lean) | The Lean model and proofs, and `haus-ref`, the reference parser |
 | [`test-suite/`](test-suite) | Conformance files every parser and schema binding must pass |
 | [`typescript/`](typescript) | Parser, schemas, formatter, type inference, Standard Schema, Effect adapter, typed imports, examples |
-| [`rust/`](rust) | Parser, `haus-fmt-build` (Rust and Roc types from schemas, with codecs), examples |
+| [`rust/`](rust) | Parser, formatter, streams, canonical form and hashing, JSON, schemas, `haus-fmt-build` (Rust and Roc types from schemas, with codecs), the `haus` command, examples |
 | [`roc/`](roc) | Parser, decoding, encoding, streams, examples |
-| [`python/`](python) | Parser, streams, canonical form and hashing |
+| [`python/`](python) | Parser, formatter, streams, canonical form and hashing, JSON, schemas and codecs, a native core in Rust, examples |
 | [`go/`](go) | Parser, formatter, streams, canonical form and hashing, JSON, schemas and checks, the official rules' codecs, examples |
 | [`swift/`](swift) | Parser, formatter, streams, canonical form and hashing, JSON, schemas and typed decoding (Codable), examples |
 | [`jvm/`](jvm) | Java core and Kotlin wrapper (JVM, Android): parser, formatter, streams, canonical form, hashing, JSON, schemas, the official rules' codecs, typed codecs (records, Kotlin data classes), examples |
 | [`zig/`](zig) | Written from the spec and the suites only, to check them: parser, formatter, streams, canonical form and hashing, JSON, schemas and packages, codecs (std/time, the official rules), a C ABI (`libhaus`, `haus.h`), examples |
 | [`blood/`](blood) | Full haus 1.0 implementation: parser, streaming (`StreamReader`), formatter (`Pretty`, `Compact`, `Minimised`), canonical form and SHA-256 hashing, schemas, rule engine, `std/time` and `std/uuid`, JSON mappings (§16.1–§16.3 + JSON Lines), packages and official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`), `caps: []` sandboxing, refinement contracts and `std.Tape` property fuzzing (Blood `v0.0.23`) |
+| [`ocaml/`](ocaml) | Written from the spec and the suites only, to check them; not published |
 | [`extensions/`](extensions) | Official schema packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) |
 | [`editors/vscode/`](editors/vscode) | The VS Code extension |
 | [`fuzz/`](fuzz) | Differential fuzzing of all implementations against each other and `haus-ref` |

@@ -20,6 +20,12 @@ Package {
 }
 ```
 
+Put a `workspace.blood` in the folder above both:
+
+```rust
+Workspace { members: ["app", "haus-fmt/blood"] }
+```
+
 ## Read, stream, format and hash
 
 ```rust
@@ -45,7 +51,7 @@ let digest = haus.hash(point) // 64-char lowercase SHA-256 hex
 - **Zero capabilities (`caps: []`).** `blood/package.blood` declares `caps: []` on the library, so the compiler rejects any accidental filesystem, network, clock, env, or stdio access in the library. Only the conformance tests declare `test_caps: [.Fs]` to read `../test-suite/`.
 - **Contracts.** UTF-8 bounds (`utf8_check`, `utf8_lead_len`, `utf8_count`, `utf8_position`) and spec §14 schema load-cost accounting (`LoadCost`, `sat_add`, `sat_mul`) carry `requires`/`ensures` contracts: a broken one stops the program, and the compiler uses them to leave out bounds checks it no longer needs.
 - **Built-in fuzzing and allocation budgets.** `verify_tests.blood` includes `std.Tape` property tests (canonical round-trips, ordering laws, arbitrary-bytes parser totality, and `LoadCost` budget monotonicity) runnable with `blood test -k 'property:' --fuzz 500`, plus `@budget(max_heap_allocs: 0)` checks on hot-path scanners.
-- **Differential fuzzing & rules suite.** `blood/fuzz/` builds `fuzz/.build/blood-runner` (`sh fuzz/build.sh blood`) tested via `node fuzz/src/main.ts parser --runners blood` (and the other modes) and `node test-suite/rules/check.ts -- fuzz/.build/blood-runner --rules` (all 853 rule sections).
+- **Differential fuzzing & rules suite.** `blood/fuzz/` builds `fuzz/.build/blood-runner` (`sh fuzz/build.sh blood`) tested via `node fuzz/src/main.ts parser --runners blood` (and the other modes) and `node test-suite/rules/check.ts -- fuzz/.build/blood-runner --rules` (all rule sections).
 
 ## More
 

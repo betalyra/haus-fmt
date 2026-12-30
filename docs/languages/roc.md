@@ -54,7 +54,7 @@ thread = Decode.one(text, Thread.decode_root)?   # a Comment, whose replies are 
 liked = match thread {
 	Comment(c) => Comment({ ..c, likes: Int.from_i128((c.likes.to_i128() ?? 0) + 1) })
 }
-encoded = Encode.value(liked, Thread.encode_comment)?
+encoded = Encode.value(liked, Thread.encode_comment).map_err(|e| Encode(e))?
 Encode.to_str(encoded)   # Comment { author: "ada", … }
 ```
 
@@ -83,5 +83,5 @@ haus-gen roc app.schema.haus --module App --out App.roc \
 ## More
 
 - [README of the Roc package](https://github.com/betalyra/haus-fmt/tree/main/roc): generated modules, limits and JSON in full.
-- [Examples](https://github.com/betalyra/haus-fmt/tree/main/roc/examples): `quickstart`, `order` (codecs), `logs` (a stream) and `shop` (Roc's structural types). Run `roc main.roc` in an example's folder.
+- [Examples](https://github.com/betalyra/haus-fmt/tree/main/roc/examples): `quickstart`, `order` (codecs), `logs` (a stream) and `shop` (Roc's structural types). Run `roc main.roc` in an example's folder (`roc run.roc` for `shop`).
 - [A tour of haus](/docs/tour).

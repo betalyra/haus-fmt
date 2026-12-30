@@ -246,7 +246,7 @@ or not, are generated into the same output, each as a module named after its
 path from the schema's directory: `order::common::Address`,
 `order::billing_common` for `billing/common.schema.haus`,
 `order::up_shared_money` for `../shared/money.schema.haus`. Their ids are
-their paths in the crate (`my-app/src/billing/common#Address`), so two
+their paths from the build's root (`./src/billing/common#Address`), so two
 `common.schema.haus` in different folders are different files. Two schemas
 compiled separately each get their own copy of a file both import.
 Relative imports stay inside the build's root (spec §13.3): for
@@ -254,7 +254,7 @@ Relative imports stay inside the build's root (spec §13.3): for
 inside the crate; `Config::root` widens it, relative to the crate's
 directory, such as `.root("..")` to share files with a sibling crate); for
 `haus_schema::Schema` and `haus-gen`, the schema's real directory unless
-`Options::root` or `--root` says otherwise (a relative one is relative to
+`Sources::read_with_root`, `Options::root` or `--root` says otherwise (a relative one is relative to
 the schema's real directory). The schema and the root are resolved to real
 paths once, at the start. `..` names above the root are
 `import-outside-root`, rejected before anything is looked at; a relative
@@ -417,9 +417,9 @@ let minimised = haus::format(&text, &haus::FormatOptions { style: haus::Style::M
 
 | `FormatOptions` field | Default | |
 |---|---|---|
-| `style` | `Style::Pretty` | `Pretty`: one entry per line in every non-empty record and array, comments and blank lines (at most one) kept. `Compact`: every top-level item on one line, comments dropped. `Minimised`: compact without whitespace between tokens (`Person{name:"Ada",age:36}`), for the wire and storage. |
-| `indent` | 2 | Spaces per level. |
-| `width` | 80 | Positional payloads like `Money(7.90, EUR)` stay inline up to this width, counted in code points and including the comma after the entry. |
+| `style` | `Style::Pretty` | `Pretty`: one entry per line in every non-empty record and array (a short array of scalars, `[1, 2]`, stays on one line), comments and blank lines (at most one) kept. `Compact`: every top-level item on one line, comments dropped. `Minimised`: compact without whitespace between tokens (`Person{name:"Ada",age:36}`), for the wire and storage. |
+| `indent` | 2 | Spaces per level, at most 16 (`FormatOptions::MAX_INDENT`): `format` panics on more, `FormatOptions::check` tells without panicking. |
+| `width` | 80 | Arrays of scalars and positional payloads like `Money(7.90, EUR)` stay inline up to this width, counted in code points and including the comma after the entry. |
 | `stream` | `false` | The file is a stream, in every layout: a comma after every top-level item, a single one too, so that a log holding one item so far can be appended to (`haus fmt --stream`). Without it a single item has none; more than one, or none, are written the same either way. |
 | `limits` | `Limits::default()` | The limits the text is parsed with. Its text limit is that of the formatted text too: of the whole, or of each item with `stream`. |
 
@@ -502,8 +502,8 @@ other limits:
 |---|---|
 | haus text | `haus::parse_with`, `haus::stream::Reader::new(Options { limits, .. })`, `stream::values_with` |
 | decoding a `Value` | `Decode::decode_with(&value, Decoder::new(&limits))` |
-| writing for such a reader | `haus::to_string_with`, `haus::ser::write_with`, `stream::encode_with`, `Encode::encode_with(Encoder::new(&limits))` |
-| JSON | `json::parse_with`, `json::write_with`, `json::from_str_with`, `json::to_string_with`, `json::to_haus_json_with`, `json::from_haus_json_with`, `json::import_json_with`, `json::to_self_describing`, `json::from_self_describing`, `json::import`, `FromJson::from_json_with(json, Decoder::new(&limits))` |
+| writing for such a reader | `haus::to_string_with`, `stream::encode_with`, `Encode::encode_with(Encoder::new(&limits))` |
+| JSON | `json::parse_with`, `json::write_with`, `json::from_str_with`, `json::to_string_with`, `json::from_haus_json_with`, `json::import_json_with`, `json::from_self_describing`, `json::import`, `FromJson::from_json_with(json, Decoder::new(&limits))` |
 
 `haus::MAX_SUPPORTED_DEPTH` is 256, the default: the parser, decoding,
 encoding and the JSON mappings recurse once per level of nesting, so this

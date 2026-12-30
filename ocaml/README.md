@@ -2,8 +2,8 @@
 
 An implementation of haus written from [`spec/`](../spec) and the
 [conformance suite](../test-suite). Its purpose is to test the specification:
-where the spec text was ambiguous or silent, the choice made is a finding in
-[`plans/ocaml-findings.md`](../plans/ocaml-findings.md). It is not published.
+where the spec text was ambiguous or silent, the choice made was
+noted as a finding. It is not published.
 
 ```ocaml
 open Haus
@@ -28,6 +28,7 @@ A mistake in a text, a schema or a value built in code raises
 message and a place. `Decode` gives its errors as results or issues, and
 `Decode.encode` raises `Decode.Failed`. `Invalid_argument` is only for a
 misuse of the functions themselves: a negative limit or indent,
+an indent above 16, two codecs for one id,
 `Stream.push` after `Stream.finish`, `make_exn` of `Host`.
 
 ## Text (§1 to §12)
@@ -109,7 +110,7 @@ canonical form, hashing, `equals` and `compare` take any depth.
 - **`Host`** has a private string type for each of `Decimal`, the types of
   `std/time` and `Uuid`.
 
-## Packages (§13.3, packages 0.3)
+## Packages (§13.3, packages 0.4)
 
 Package values come from directories, folders, file trees or plain data
 (`Packages.read_dir`, `read_folder`, `read_tree`, `make`; a tree is the names
@@ -144,7 +145,7 @@ spellings and the file checks of §13.3.
   schema text given in code is `./schema`. The names from the root to the entry
   file must be path names (`[A-Za-z0-9_-][A-Za-z0-9_.-]*`), else
   `import-not-found` naming the name, before the file is read.
-- A message about a relative import shows it as written (quoted, at most 40
+- A message about a relative import shows it as written (escaped, at most 256
   characters) and then its path from the root
   (`./billing/order (billing/order.schema.haus): …`). An error inside an
   imported file is reported at the import, its message starting with each

@@ -18,7 +18,7 @@ cargo install haus-fmt-cli         # anywhere with Rust
 Prebuilt binaries for macOS, Linux and Windows, with shell and PowerShell
 installers, are on each [release](https://github.com/betalyra/haus-fmt/releases?q=haus-fmt-cli).
 `haus --version` prints the version and the spec version it implements:
-`haus 0.3.1 (spec draft 0.1)`.
+`haus 0.3.1 (spec draft of 1.0)`.
 
 ## Commands
 
@@ -67,7 +67,8 @@ check stops after 200 errors per file (hints don't count) and then says so (`not
 stopped after 200 errors; there may be more`, and `"stopped": true` with
 `--json`). `--first` stops at the first error of each file instead, keeping
 the hints found before it; on standard input, at the first error of the
-stream. The schema is, in this order:
+stream. At most 200 hints per file are shown, and the rest counted
+(`"hintsNotShown"`). The schema is, in this order:
 
 1. the one given with `--schema FILE[#Type]` (type default `Root`), for every data file checked;
 2. `x.schema.haus` next to `x.haus`, type `Root`;
@@ -134,6 +135,8 @@ Bitcoin)` is `rule-rejected`, and its JSON form names the type
 `invalid-time`. A package whose manifest still has the field `rules` of
 packages 0.2 is `package-manifest` where a schema reaches it.
 
+For example, `haus check --schema adjacent/order.schema.haus adjacent/order-bad.haus`:
+
 ```text
 error[type-mismatch]: expected Int, found the string "7"
  --> adjacent/order-bad.haus:3:7
@@ -182,7 +185,7 @@ nothing after it can be trusted.
 
 One JSON document on one line on standard output, whatever happened. It
 comes once every file is checked: standard input is read to its end, not
-value by value.
+value by value. The example above, without its hint and laid out for reading:
 
 ```json
 {
@@ -222,7 +225,9 @@ value by value.
 | `files[].ok` | the file has no errors |
 | `files[].error` | why the file couldn't be read (then the exit code is 2) |
 | `files[].diagnostics[]` | the error form of spec §17, with `severity` first |
-| `files[].stopped` | `true` when the check stopped after 200 errors: the file may have more; absent otherwise |
+| `files[].stopped` | `true` when the check stopped after 200 errors, or after 200 wrong examples of a schema's rules: the file may have more; absent otherwise |
+| `files[].hintsNotShown` | how many hints past the first 200 aren't listed; absent when none |
+| `files[].warningsNotShown` | the same for warnings about a schema file |
 | `severity` | `"error"` (fails the check), `"warning"` (schema files) or `"hint"` (data files) |
 | `code`, `message`, `hint`, `docs` | always: the [error code](https://haus-fmt.org/docs/errors), the message, a fix, its documentation |
 | `file` | when the place is in another file than the one checked: the data file's schema, when that schema is broken |
@@ -274,11 +279,12 @@ of numbers, strings and byte strings (`0xFF` stays `0xFF`); formatting twice
 changes nothing. Prints each file it rewrites (with `--check`, each file that
 would change) on standard output, one path per line. A file with a syntax
 error is never written: the error goes to standard error and the exit code
-is 1.
+is 1. So it is with a file that would be longer than the text limit
+(`text-too-long`; `--max-text-length` sets another).
 
 | `--layout` | | For |
 |---|---|---|
-| `pretty` (default) | one entry per line; comments and blank lines kept | people who edit |
+| `pretty` (default) | standard layout (short scalar arrays and payloads inline); comments and blank lines kept | people who edit |
 | `compact` | one line per top-level value, with spaces: `Person { name: "Ada", age: 36 },` | logs and streams people look at |
 | `minimised` | one line per top-level value, no whitespace between tokens: `Person{name:"Ada",age:36},` | the wire and storage |
 

@@ -10,7 +10,7 @@ specification ([`../spec`](../spec)) and the conformance suite
 where the spec wasn't complete or clear, the choice made is noted (and checked
 against the Lean reference, `haus-ref`, as a black box). It implements the
 specification's core and its package layer ([`../spec/packages.md`](../spec/packages.md),
-draft 0.3): haus 1.0, packages 0.3. For the shape of its public API, it
+draft 0.4): haus 1.0, packages 0.4. For the shape of its public API, it
 looked at the other bindings' READMEs and examples, nothing else.
 
 ## Install
@@ -64,7 +64,7 @@ of the speed, and no size.
 | Codecs (§13.4) | `Codec(T)`, `Codecs` by type id (`Build.makeCodecs` checks them against a build); std/time as Zig values in `codecs` (below) |
 | Rules (spec/rules.md, packages.md §6) | the rule language: loaded with each schema file (`haus.rulelang`), checked on every value of a type with a rule (below) |
 | JSON (§16) | `json.importJson` (§16.1), `json.toHausJson` / `fromHausJson` / `fromHausJsonLines` (§16.2), `json.toJson` / `fromJson` (§16.3) |
-| Packages (§13.3, packages.md) | `packages.build(gpa, io, entry, options)`: the official packages built in (`official`), packages given as values (`Package`: plain data or a library's bundle), by directory, by folder, or as file trees in code (`packages.Tree`: files embedded with `@embedFile`, or a directory handle); the build's root (`import-outside-root`), checked before the entry file is read; no links followed in relative imports, walked on directory handles; regular files only, checked on the open handle; names spelled as their directory lists them; manifests (the `rules` field of packages 0.2 is `package-manifest`, and so is a name in the reserved scope `@haus-fmt/` that isn't built in), duplicates (a value and a folder's package of one name with other files too), cycles and the limits, which `Options` can raise (`max_schema_files`, 256; `max_total_bytes` of all files together, 16 MiB; `max_folder_entries`, 4096; `max_listed_entries` of all other directories together, 1,048,576; reading stops there, `too-many-files`); a package's `schema.haus` given as the entry file is that package's schema, and one of the build's packages, given as by its directory (it replaces a folder's copy); the names on the entry file's path from the root must be path names (`import-not-found`); a package given by its directory or as a tree is used instead of one with its name in a folder; messages show paths relative to the root, escaped and never cut, and a relative import as written (quoted, cut at 40, an escape never split) followed by its path from the root (`'./billing/order' ('billing/order.schema.haus')`). Nothing is searched for, and no other file of a package is read |
+| Packages (§13.3, packages.md) | `packages.build(gpa, io, entry, options)`: the official packages built in (`official`), packages given as values (`Package`: plain data or a library's bundle), by directory, by folder, or as file trees in code (`packages.Tree`: files embedded with `@embedFile`, or a directory handle); the build's root (`import-outside-root`), checked before the entry file is read; no links followed in relative imports, walked on directory handles; regular files only, checked on the open handle; names spelled as their directory lists them; manifests (the `rules` field of packages 0.2 is `package-manifest`, and so is a name in the reserved scope `@haus-fmt/` that isn't built in), duplicates (a value and a folder's package of one name with other files too), cycles and the limits, which `Options` can raise (`max_schema_files`, 256; `max_total_bytes` of all files together, 16 MiB; `max_folder_entries`, 4096; `max_listed_entries` of all other directories together, 1,048,576; reading stops there, `too-many-files`); a package's `schema.haus` given as the entry file is that package's schema, and one of the build's packages, given as by its directory (it replaces a folder's copy); the names on the entry file's path from the root must be path names (`import-not-found`); a package given by its directory or as a tree is used instead of one with its name in a folder; messages show paths relative to the root, escaped and cut at 256 characters, and a relative import as written (quoted, cut at 256, an escape never split) followed by its path from the root (`'./billing/order' ('billing/order.schema.haus')`). Nothing is searched for, and no other file of a package is read |
 | Values built in code (§7, §11) | `values`: `number`, `string`, `bytes`, `array`, `record`, `variant` check what they are given and the limits when a value is built (below) |
 | Errors (§17) | `Diagnostic`: code, line and column, message, `path()`, `typeId()`, `cause`; `writeJson` gives the JSON form. `Code` has the 113 codes of `spec/errors.md` |
 | C ABI | `include/haus.h`, `src/c_api.zig` (below) |
@@ -147,7 +147,8 @@ const total = order.get("total").?; // a Decoded
 Every function that allocates takes an allocator. Errors are `error.Haus` (a
 mistake with a code of spec §17, described by the `Diagnostic` passed in the
 options; a decoder's error has its place, `d.path()`, `$.lines[0].qty`) or
-`error.OutOfMemory`. `Diagnostic.writeJson` writes an error's JSON form (spec
+`error.OutOfMemory`, and the
+writers give `error.Configuration` for an indent above 16. `Diagnostic.writeJson` writes an error's JSON form (spec
 §17), with `type` where it applies.
 
 ## Rules

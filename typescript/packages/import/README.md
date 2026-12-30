@@ -37,7 +37,7 @@ Plain, with a schema: the same, plus `Int8` … `UInt32` and floats → `number`
 value, unchanged) and `Secret a` → `Secret<A>`
 (see [`@haus-fmt/haus`](../haus)). Each type takes the codecs' host types, so
 `Schema.decode(Schema.withCodec(…), Order)` is typed with them.
-With Effect: `Int` → `bigint`, `Decimal` → `string` (exact), std/time values → their text as written,
+With Effect: `Int` → `bigint`, `Decimal` → a branded `string` (exact), std/time values → their text as written,
 `Maybe` → `Option`, `Any` → `Haus.Value` and `Secret a` → `Redacted<A>`
 (see [`@haus-fmt/effect`](../effect)). Every target keeps the value as
 written; Effect's `BigDecimal` and `DateTime`, which don't, are codecs you

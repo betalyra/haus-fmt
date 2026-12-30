@@ -36,33 +36,36 @@ When two producers should hash to the same digest despite Unicode form or decima
 4. **Hash the normalized value** with `hash(v)` (or `hashAll(vs)` for a stream).
 
 ```ts
-import { arr, hash, parse, rec, str, variant, type Value } from "@haus-fmt/haus";
+import { hash, parse, Result, Value, type HausEncodeError, type HausError } from "@haus-fmt/haus"
 
 /** Recursively NFC-normalize all strings and record keys before hashing. */
-function normalizeUnicode(v: Value): Value {
+const normalizeUnicode = (v: Value): Result<Value, HausEncodeError> => {
   switch (v.kind) {
     case "string":
-      return str(v.value.normalize("NFC"));
+      return Value.string(v.value.normalize("NFC"))
     case "array":
-      return arr(v.items.map(normalizeUnicode));
+      return Value.array(v.items.map(normalizeUnicode))
     case "record":
-      // Map keys normalized to NFC; duplicate keys after normalization fail cleanly in rec().
-      return rec(new Map([...v.fields].map(([k, x]) => [k.normalize("NFC"), normalizeUnicode(x)])));
+      // Pairs, not a Map: a Map would drop one of two keys that become the same.
+      return Value.record([...v.fields].map(([k, x]) => [k.normalize("NFC"), normalizeUnicode(x)] as const))
     case "variant":
-      return variant(v.tag, v.args.map(normalizeUnicode));
+      return Value.variant(v.tag, v.args.map(normalizeUnicode))
     default:
-      return v;
+      return Result.succeed(v)
   }
 }
 
-const a = parse('{ "caf\\u{E9}": "na\\u{EF}ve" }');        // NFC
-const b = parse('{ "cafe\\u{301}": "nai\\u{308}ve" }');    // NFD
+const hashOf = (value: Result<Value, HausError>) =>
+  Result.match(value, { onSuccess: hash, onFailure: (e) => Promise.reject(e) })
 
-await hash(a) === await hash(b);                               // false (exact code points)
-await hash(normalizeUnicode(a)) === await hash(normalizeUnicode(b)); // true
+const a = parse('{ "caf\\u{E9}": "na\\u{EF}ve" }')        // NFC
+const b = parse('{ "cafe\\u{301}": "nai\\u{308}ve" }')    // NFD
+
+await hashOf(a) === await hashOf(b)                       // false (exact code points)
+await hashOf(Result.flatMap(a, normalizeUnicode)) === await hashOf(Result.flatMap(b, normalizeUnicode)) // true
 ```
 
-> Watch for key collisions when normalizing record keys: `{ "caf\u{E9}": 1, "cafe\u{301}": 2 }` has two distinct keys before NFC and a `duplicate-key` conflict after NFC. `rec()` rejects that conflict instead of silently dropping one entry.
+> Watch for key collisions when normalizing record keys: `{ "caf\u{E9}": 1, "cafe\u{301}": 2 }` has two distinct keys before NFC and a `duplicate-key` conflict after NFC. `Value.record` reports that conflict when it gets the entries as pairs. Building a `Map` first would silently drop one of them.
 
 ## Secrets and published hashes
 

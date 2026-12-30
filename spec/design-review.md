@@ -98,7 +98,7 @@ Ecosystem gotchas, documented in the examples:
 
 | | Item |
 |---|---|
-| ✅ | **Canonical form** for hashing, signing and deduplication: spec §12, in every binding, proven in Lean (S9). `hashAll` hashes a whole file (proven in `HashAll.lean`). Decided 2026-11-20: no hash of a whole stream as it is read; a stream's items are hashed one by one with `hash`, so the incremental hashers (`Hasher` in TypeScript, Rust, Python and Go, `Encode.HashAll` in Roc) are gone, and TypeScript needs no SHA-256 of its own (Web Crypto only). Features built on it are planned in [`plans/canonical-form.md`](../plans/canonical-form.md). |
+| ✅ | **Canonical form** for hashing, signing and deduplication: spec §12, in every binding, proven in Lean (S9). `hashAll` hashes a whole file (proven in `HashAll.lean`). Decided 2026-11-20: no hash of a whole stream as it is read; a stream's items are hashed one by one with `hash`, so the incremental hashers (`Hasher` in TypeScript, Rust, Python and Go, `Encode.HashAll` in Roc) are gone, and TypeScript needs no SHA-256 of its own (Web Crypto only). |
 | ✅ | **Schema language:** spec §14 (schema files: spreads, open vs closed, `Stream`, generics; recursion and expressiveness in §9.9–10) and §15 (decoding with a schema), parser and checker in TypeScript and Rust, and a schema conformance suite that TypeScript, Effect, Rust and Roc pass. Proof phase I is planned in [`lean/PLAN.md`](lean/PLAN.md). |
 | ✅ | **JSON interop** (spec §16): JSON without a schema (`null` → `None`), a lossless mapping, and a plain mapping with a schema (large integers and decimals as strings, base64, a type-driven `Maybe`, `_tag` for variants, forward-compatible unknown tags). Vectors in `test-suite/json`, in TypeScript, Effect, Rust, Roc and Python, proven in Lean (phase J: lossless and plain round trips, injectivity), fuzzed against Lean in CI. |
 | 🟡 | **MIME type** (drafted in `plans/mime-type.md`, submitted at 1.0): register `application/vnd.haus` in IANA's vendor tree: an online form with expert review, typically a few weeks. It needs the published spec, no parameters (always UTF-8), the security considerations of §9, interoperability notes, the extension `.haus` and a contact. `application/haus` (standards tree) needs an IETF document, as YAML's RFC 9512 did, so it waits for adoption. Optionally later: a `+haus` suffix (`application/vnd.acme.order+haus`), which has its own registry. Never `x-` names (RFC 6838, 6648). |
@@ -242,7 +242,7 @@ Decided with Jan after the audit, because §16 freezes the mappings at 1.0. Impl
 
 - **A configurable name for the tag member** (`type`, `kind`, …): an option of the converter, not of the schema (§14: attributes never change how data is read), default `_tag`, any name but `value`, `values` and `_args`. With it, a check when the converter is built that no record payload has a field of that name: with `type` that will happen (`Person { name, age, type }`). The proofs then hold for every name with that side condition.
 - **A writer that mirrors the import.** The import is one way. The use is weak, and an application that holds a haus value knows which JSON it wants.
-- **`.haus.json` and `application/vnd.haus+json`** for the self-describing form: decide with [`plans/mime-type.md`](../plans/mime-type.md).
+- **`.haus.json` and `application/vnd.haus+json`** for the self-describing form: still to be decided.
 
 ### 3.8 Layouts: decisions (2026-11-16)
 
