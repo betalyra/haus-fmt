@@ -18,10 +18,16 @@ export interface Scope {
   readonly params: ReadonlyArray<string>
 }
 
+/** The definitions of the grammar that are looked for here. A name that the grammar no longer has would find nothing, and hide a mistake: a test compares them. */
+export const LOOKED_FOR = ["alt", "atom", "attribute", "case", "field_type", "ident", "key", "member", "param", "record_type", "spread", "tag", "type", "type_name", "variant_type"] as const
+type Of = (typeof LOOKED_FOR)[number]
+
 /** What was made of `of` right here, not inside another definition. */
-const children = (of: string) => (parts: Derivation): ReadonlyArray<Derivation> =>
+const children = (of: Of) => (parts: Derivation): ReadonlyArray<Derivation> =>
   Array.flatMap(parts, (p) => (p._tag === "Inside" && p.of === of ? [p.parts] : []))
-const words = (of: string) => (parts: Derivation): ReadonlyArray<string> => Array.flatMap(parts, (p) => (p._tag === "Token" && p.of === of ? [p.text] : []))
+const words = (of: Of) => (parts: Derivation): ReadonlyArray<string> => Array.flatMap(parts, (p) => (p._tag === "Token" && p.of === of ? [p.text] : []))
+/** Whether a part was made of one of these. */
+const is = (of: string, ...some: ReadonlyArray<Of>): boolean => Array.some(some, (one) => one === of)
 const says = (sign: string) => (parts: Derivation): boolean => Array.some(parts, (p) => p._tag === "Token" && p.of === "" && p.text === sign)
 
 const hasDouble = (names: ReadonlyArray<string>): boolean => Array.dedupe(names).length < names.length
@@ -29,7 +35,7 @@ const when = (condition: boolean, code: string): ReadonlyArray<string> => (condi
 
 /** The parameters written anywhere in it. */
 export const paramsIn = (parts: Derivation): ReadonlyArray<string> =>
-  Array.dedupe(Array.flatMap(parts, (p) => (p._tag === "Inside" ? paramsIn(p.parts) : p._tag === "Token" && p.of === "param" ? [p.text] : [])))
+  Array.dedupe(Array.flatMap(parts, (p) => (p._tag === "Inside" ? paramsIn(p.parts) : p._tag === "Token" && is(p.of, "param") ? [p.text] : [])))
 
 /** The type or atom without the parentheses around it. */
 const bare = (parts: Derivation): Derivation =>
@@ -41,7 +47,7 @@ const bare = (parts: Derivation): Derivation =>
 /** The codes of every mistake in what was made of `type`, in no order. */
 export const typeErrors = (scope: Scope) => (whole: Derivation): ReadonlyArray<string> => {
   const [root] = Array.map(children("type")(whole), bare)
-  const selfIs = (kind: string): boolean => root !== undefined && !Array.isReadonlyArrayEmpty(children(kind)(root))
+  const selfIs = (kind: Of): boolean => root !== undefined && !Array.isReadonlyArrayEmpty(children(kind)(root))
 
   const name = (of: string, args: ReadonlyArray<Derivation>): ReadonlyArray<string> => {
     const arity = of === scope.self ? Option.some(scope.params.length) : Option.map(Record.get(scope.names, of), (n) => n.arity)
@@ -76,7 +82,7 @@ export const typeErrors = (scope: Scope) => (whole: Derivation): ReadonlyArray<s
     ]
   }
   const record = (parts: Derivation): ReadonlyArray<string> =>
-    list("fields", children("member")(parts), (m) => Array.flatMap(Array.flatMap(children("field_2")(m), children("key")), words("ident")))
+    list("fields", children("member")(parts), (m) => Array.flatMap(Array.flatMap(children("field_type")(m), children("key")), words("ident")))
   const variant = (parts: Derivation, closed: boolean): ReadonlyArray<string> => {
     const alts = children("alt")(parts)
     return [...when(closed && Array.isReadonlyArrayEmpty(alts), "closed-empty-variant"), ...list("tags", alts, (a) => Array.flatMap(children("case")(a), words("tag")))]
@@ -86,8 +92,8 @@ export const typeErrors = (scope: Scope) => (whole: Derivation): ReadonlyArray<s
     ...Array.flatMap(words("param")(parts), (p) => when(!Array.contains(scope.params, p), "unknown-parameter")),
     ...Array.flatMap(children("record_type")(parts), record),
     ...Array.flatMap(children("variant_type")(parts), (v) => variant(v, says("closed")(parts))),
-    ...Array.flatMap(parts, (p) => (p._tag !== "Inside" || p.of === "spread" ? [] : [
-      ...(p.of === "type" || p.of === "atom" ? Array.flatMap(words("type_name")(p.parts), (n) => name(n, children("atom")(p.parts))) : []),
+    ...Array.flatMap(parts, (p) => (p._tag !== "Inside" || is(p.of, "spread") ? [] : [
+      ...(is(p.of, "type", "atom") ? Array.flatMap(words("type_name")(p.parts), (n) => name(n, children("atom")(p.parts))) : []),
       ...within(p.parts),
     ])),
   ]
