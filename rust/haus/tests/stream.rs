@@ -430,3 +430,40 @@ fn a_version_directive_ends_the_stream_at_once() {
         assert!(e.to_string().contains("expected a value, found '#'"), "{text:?}: {e}");
     }
 }
+
+/// CVE-2026-18401 / 68494: 1-byte chunked streaming numbers fail promptly at limits.
+#[test]
+fn chunked_streaming_numbers_respect_limits() {
+    let limits = Limits { max_text_length: 32, max_number_length: 10, ..Limits::default() };
+    let mut reader = Reader::new(Options { limits, ..Default::default() });
+    let mut fed = 0;
+    let mut code = None;
+    for _ in 0..500 {
+        fed += 1;
+        if let Err(e) = reader.push(b"9") {
+            code = Some(e.code);
+            break;
+        }
+    }
+    assert_eq!(code, Some(haus::ErrorCode::TextTooLong));
+    assert!(fed <= 34, "fed {fed}");
+
+    for text in ["99999999999,", "99999999999", "0xfffffffffff,"] {
+        let limits = Limits { max_text_length: 1000, max_number_length: 10, ..Limits::default() };
+        let mut r = Reader::new(Options { limits, ..Default::default() });
+        let res = text.as_bytes().iter().try_for_each(|&b| r.push(&[b]).map(|_| ())).and_then(|()| r.finish().map(|_| ()));
+        assert_eq!(res.unwrap_err().code, haus::ErrorCode::NumberTooLong, "{text}");
+    }
+}
+
+/// CVE-2026-89425 / CVE-2025-49128: a 1 MiB duplicate key produces a bounded error message quickly.
+#[test]
+fn huge_invalid_token_error_is_bounded() {
+    let huge = "a".repeat(1_000_000);
+    let text = format!("{{ {huge}: 1, {huge}: 2 }}");
+    let started = std::time::Instant::now();
+    let err = haus::parse(&text).unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(err.code, haus::ErrorCode::DuplicateKey);
+    assert!(err.to_string().len() < 512, "len {}", err.to_string().len());
+}

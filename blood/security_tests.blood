@@ -218,3 +218,55 @@ test "JSON objects are equal in any order of their members" {
     let back: Vec<JsonMember> = [JsonMember { key: "k${1999 - i}", value: .Null } for i in 0..2000]
     assert json_equals(.Obj(move ms), .Obj(move back))
 }
+
+test "CVE-2026-18401 / 68494: 1-byte chunked streaming numbers respect limits" {
+    let lim = Limits { max_text_length: 32, max_number_length: 10 }
+    let r = StreamReader.with_options(lim, false)?
+    let fed: u64 = 0
+    let code = ""
+    let nine: Vec<u8> = ['9']
+    while fed < 500 {
+        fed += 1
+        match try r.push(nine.view_of()) {
+            .Ok(_) => ()
+            .Err(e) => {
+                code = e.code.clone()
+                break
+            }
+        }
+    }
+    assert code == "text-too-long" && fed <= 34
+
+    let num_lim = Limits { max_text_length: 1000, max_number_length: 10 }
+    for text in ["99999999999,", "99999999999", "0xfffffffffff,"] {
+        let sr = StreamReader.with_options(num_lim, false)?
+        let bs = std.bytes.of_str(text)
+        let err_code = ""
+        for i in 0..bs.len() {
+            let chunk: Vec<u8> = [bs[i]]
+            match try sr.push(chunk.view_of()) {
+                .Ok(_) => ()
+                .Err(e) => {
+                    err_code = e.code.clone()
+                    break
+                }
+            }
+        }
+        if err_code == "" {
+            match try sr.finish() {
+                .Ok(_) => ()
+                .Err(e) => { err_code = e.code.clone() }
+            }
+        }
+        assert err_code == "number-too-long"
+    }
+}
+
+test "CVE-2026-89425: huge duplicate key produces a bounded error message" {
+    let huge = "a".repeat(100_000)
+    let text = "{ ${huge}: 1, ${huge}: 2 }"
+    match try parse_with(text, Limits.default()) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.code == "duplicate-key" && e.message.len() < 512
+    }
+}
