@@ -472,7 +472,10 @@ fn a_type_parameter_that_is_not_used_is_an_error() {
         error("type Tag a b = { x: b }"),
         "1:6: in Tag, the type parameter `a` is not used, which Rust doesn't allow: remove it"
     );
-    generate("type Tag a = Int", "./m", &[], &Packages::none()).expect("an alias may leave it out");
+    assert_eq!(
+        error("type Tag a = Int"),
+        "1:6: in Tag, the type parameter `a` is not used, which Rust doesn't allow: remove it"
+    );
     // Given only to the type itself, or to one that doesn't use it, it isn't used either.
     for text in [
         "type T a = Maybe (T a)",

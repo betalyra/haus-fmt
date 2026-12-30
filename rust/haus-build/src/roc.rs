@@ -2134,7 +2134,7 @@ impl<'a> Gen<'a> {
                 }
                 // A record case by name (spec §15): `Wrap Box` is `Wrap(Box)` in Roc, and
                 // takes and writes what `Wrap { … }` does.
-                [one] if self.record_case(one).is_some() => {
+                [one] if !case.positional && self.record_case(one).is_some() => {
                     let reserved = self.record_case(one).flatten();
                     let r = self.lower(one, &hint)?;
                     tags.push(format!("{tag}({})", r.ty));
