@@ -16,8 +16,8 @@ const { LOWER_IDENTIFIER, UPPER_IDENTIFIER, commaList, externals, extras, rules,
 // A type name is lexed like a tag (`[A-Z][A-Za-z0-9_]*`): one token, named by
 // where it stands.
 const typeName = ($) => alias($.tag, $.type_name);
-/** A name in a file path (grammar.ebnf, path_name): not `.`, `..` or a hidden name. */
-const PATH_NAME = /[A-Za-z0-9_-][A-Za-z0-9_.-]*/;
+/** A name in a file path (grammar.ebnf, path_name): not `.`, `..`, a hidden name or one that ends in a dot. */
+const PATH_NAME = /[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?/;
 
 // The rule language (spec/rules.md §3). Its words are keywords wherever the
 // grammar expects one of them, so `pattern`, `in` or `ok` are never names there;
@@ -42,8 +42,12 @@ module.exports = grammar({
   extras,
 
   rules: {
+    // The imports come first.
     schema_file: ($) =>
-      repeat(choice($.import, $.type_definition, $.function_definition, $.pattern_definition, $.chars_definition)),
+      seq(
+        repeat($.import),
+        repeat(choice($.type_definition, $.function_definition, $.pattern_definition, $.chars_definition)),
+      ),
 
     // ── Imports (spec §13) ─────────────────────────────────────────────
 
@@ -78,7 +82,7 @@ module.exports = grammar({
         repeat($.attribute),
         'type',
         field('name', typeName($)),
-        repeat(field('parameter', $.type_parameter)),
+        repeat(choice(field('parameter', $.type_parameter), $._kept_word)),
         '=',
         field('type', $._type),
         optional(field('rule', $.rule)),
@@ -100,7 +104,7 @@ module.exports = grammar({
     // Array Point, Map (Maybe Int)
     type_application: ($) => seq(field('constructor', typeName($)), repeat1(field('argument', $._atom))),
 
-    _atom: ($) => choice(typeName($), $.type_parameter, $.parenthesized_type, $.record_type, $.variant_type),
+    _atom: ($) => choice(typeName($), $.type_parameter, $._kept_word, $.parenthesized_type, $.record_type, $.variant_type),
 
     parenthesized_type: ($) => seq('(', $._type, ')'),
 
@@ -117,9 +121,9 @@ module.exports = grammar({
         field('type', $._type),
       ),
 
-    // Open unless closed: other tags become Unknown. `< >` has any tags.
+    // Open unless closed: other tags become Unknown. `< >` has any tags, `< | >` is an error.
     variant_type: ($) =>
-      seq(optional('closed'), '<', optional('|'), optional(sepBy1('|', choice($.case, $.spread))), '>'),
+      seq(optional('closed'), '<', optional(seq(optional('|'), sepBy1('|', choice($.case, $.spread)))), '>'),
 
     // Tag { … }: named fields; Tag A B: positional.
     case: ($) => seq(repeat($.attribute), field('tag', $.tag), repeat(field('argument', $._atom))),
@@ -130,6 +134,10 @@ module.exports = grammar({
 
     // Not "type", "import" or "closed", which are keywords.
     type_parameter: (_) => /[a-z][A-Za-z0-9_]*/,
+
+    // "open" is kept for later versions (grammar.ebnf, param): always an error,
+    // as the control character that would have to follow stands in no file.
+    _kept_word: (_) => seq('open', '\u0001'),
 
     // ── Rules (spec/rules.md §4) ───────────────────────────────────────
 
@@ -198,7 +206,8 @@ module.exports = grammar({
 
     _pattern_sequence: ($) => choice($.pattern_sequence, $._pattern_repetition),
 
-    // p q
+    // p q. Parsers want a blank between two parts, and between a number and a
+    // word after it (rules.md §3.2); this grammar is lenient there.
     pattern_sequence: ($) => seq($._pattern_repetition, repeat1($._pattern_repetition)),
 
     _pattern_repetition: ($) => choice($.pattern_repetition, $._pattern_primary),

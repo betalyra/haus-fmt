@@ -3,32 +3,40 @@
   "name": "haus_schema",
   "rules": {
     "schema_file": {
-      "type": "REPEAT",
-      "content": {
-        "type": "CHOICE",
-        "members": [
-          {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "REPEAT",
+          "content": {
             "type": "SYMBOL",
             "name": "import"
-          },
-          {
-            "type": "SYMBOL",
-            "name": "type_definition"
-          },
-          {
-            "type": "SYMBOL",
-            "name": "function_definition"
-          },
-          {
-            "type": "SYMBOL",
-            "name": "pattern_definition"
-          },
-          {
-            "type": "SYMBOL",
-            "name": "chars_definition"
           }
-        ]
-      }
+        },
+        {
+          "type": "REPEAT",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "type_definition"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "function_definition"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "pattern_definition"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "chars_definition"
+              }
+            ]
+          }
+        }
+      ]
     },
     "import": {
       "type": "SEQ",
@@ -158,7 +166,7 @@
               },
               {
                 "type": "PATTERN",
-                "value": "[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+                "value": "[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?"
               },
               {
                 "type": "REPEAT",
@@ -171,7 +179,7 @@
                     },
                     {
                       "type": "PATTERN",
-                      "value": "[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+                      "value": "[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?"
                     }
                   ]
                 }
@@ -211,12 +219,21 @@
         {
           "type": "REPEAT",
           "content": {
-            "type": "FIELD",
-            "name": "parameter",
-            "content": {
-              "type": "SYMBOL",
-              "name": "type_parameter"
-            }
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "FIELD",
+                "name": "parameter",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "type_parameter"
+                }
+              },
+              {
+                "type": "SYMBOL",
+                "name": "_kept_word"
+              }
+            ]
           }
         },
         {
@@ -405,6 +422,10 @@
         {
           "type": "SYMBOL",
           "name": "type_parameter"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_kept_word"
         },
         {
           "type": "SYMBOL",
@@ -606,57 +627,62 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "STRING",
-              "value": "|"
-            },
-            {
-              "type": "BLANK"
-            }
-          ]
-        },
-        {
-          "type": "CHOICE",
-          "members": [
-            {
               "type": "SEQ",
               "members": [
                 {
                   "type": "CHOICE",
                   "members": [
                     {
-                      "type": "SYMBOL",
-                      "name": "case"
+                      "type": "STRING",
+                      "value": "|"
                     },
                     {
-                      "type": "SYMBOL",
-                      "name": "spread"
+                      "type": "BLANK"
                     }
                   ]
                 },
                 {
-                  "type": "REPEAT",
-                  "content": {
-                    "type": "SEQ",
-                    "members": [
-                      {
-                        "type": "STRING",
-                        "value": "|"
-                      },
-                      {
-                        "type": "CHOICE",
+                  "type": "SEQ",
+                  "members": [
+                    {
+                      "type": "CHOICE",
+                      "members": [
+                        {
+                          "type": "SYMBOL",
+                          "name": "case"
+                        },
+                        {
+                          "type": "SYMBOL",
+                          "name": "spread"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "REPEAT",
+                      "content": {
+                        "type": "SEQ",
                         "members": [
                           {
-                            "type": "SYMBOL",
-                            "name": "case"
+                            "type": "STRING",
+                            "value": "|"
                           },
                           {
-                            "type": "SYMBOL",
-                            "name": "spread"
+                            "type": "CHOICE",
+                            "members": [
+                              {
+                                "type": "SYMBOL",
+                                "name": "case"
+                              },
+                              {
+                                "type": "SYMBOL",
+                                "name": "spread"
+                              }
+                            ]
                           }
                         ]
                       }
-                    ]
-                  }
+                    }
+                  ]
                 }
               ]
             },
@@ -721,6 +747,19 @@
     "type_parameter": {
       "type": "PATTERN",
       "value": "[a-z][A-Za-z0-9_]*"
+    },
+    "_kept_word": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "open"
+        },
+        {
+          "type": "STRING",
+          "value": "\u0001"
+        }
+      ]
     },
     "rule": {
       "type": "SEQ",

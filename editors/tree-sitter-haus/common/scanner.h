@@ -73,13 +73,13 @@ static inline void haus_skip(TSLexer *lexer) { lexer->advance(lexer, true); }
 static inline bool haus_is_blank(int32_t c) { return c == ' ' || c == '\t'; }
 
 // Characters that may appear in strings, block strings and comments: not a
-// control character (C0, DEL, C1) and not a bidirectional control. Tab and
-// line breaks are handled by the callers. A negative lookahead is invalid
+// control character (C0, DEL, C1), not a line or paragraph separator (U+2028,
+// U+2029) and not a bidirectional control. Tab and line breaks are handled by the callers. A negative lookahead is invalid
 // UTF-8.
 static inline bool haus_is_text_char(int32_t c) {
   if (c < 0x20) return false;
   if (c >= 0x7F && c <= 0x9F) return false;
-  if (c >= 0x202A && c <= 0x202E) return false;
+  if (c >= 0x2028 && c <= 0x202E) return false;
   if (c >= 0x2066 && c <= 0x2069) return false;
   return true;
 }

@@ -540,6 +540,14 @@
         "required": false,
         "types": [
           {
+            "type": "\u0001",
+            "named": false
+          },
+          {
+            "type": "open",
+            "named": false
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -994,9 +1002,17 @@
         ]
       },
       "type": {
-        "multiple": false,
+        "multiple": true,
         "required": true,
         "types": [
+          {
+            "type": "\u0001",
+            "named": false
+          },
+          {
+            "type": "open",
+            "named": false
+          },
           {
             "type": "parenthesized_type",
             "named": true
@@ -1427,7 +1443,7 @@
     "fields": {},
     "children": {
       "multiple": false,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "parenthesized_type",
@@ -2016,6 +2032,14 @@
         "required": true,
         "types": [
           {
+            "type": "\u0001",
+            "named": false
+          },
+          {
+            "type": "open",
+            "named": false
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -2084,9 +2108,17 @@
         ]
       },
       "type": {
-        "multiple": false,
+        "multiple": true,
         "required": true,
         "types": [
+          {
+            "type": "\u0001",
+            "named": false
+          },
+          {
+            "type": "open",
+            "named": false
+          },
           {
             "type": "parenthesized_type",
             "named": true
@@ -2239,6 +2271,10 @@
         }
       ]
     }
+  },
+  {
+    "type": "\u0001",
+    "named": false
   },
   {
     "type": "!=",
@@ -2428,6 +2464,10 @@
   },
   {
     "type": "ok",
+    "named": false
+  },
+  {
+    "type": "open",
     "named": false
   },
   {
