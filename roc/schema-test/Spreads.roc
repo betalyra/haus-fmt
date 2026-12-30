@@ -347,4 +347,191 @@ Spreads := [].{
 	encode_closed_no_tags : ClosedNoTags, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_closed_no_tags = |_v, _e| Err({ code: "cannot-encode", reason: "ClosedNoTags has no values", path: "" })
 
+	## A plain reference to a type that spreads this one is no spread cycle, also as a generic's argument (spec §14).
+	##
+	## haus type `./spreads#Linked`.
+	Linked : { next : [Missing, Present(LinkedMore)] }
+
+	decode_linked : Value -> Try(Linked, Decode.Error)
+	decode_linked = |v| Decode.within_depth(v, read_value_linked)
+
+	read_value_linked : Value -> Try(Linked, Decode.Error)
+	read_value_linked = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ next: Decode.optional_field(fs, "next", read_value_linked_more)? })
+	}
+
+	encode_linked : Linked, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_linked = |v, e| Encode.record(e, [("next", Encode.optional(v.next, encode_linked_more))])
+
+	## haus type `./spreads#LinkedMore`.
+	LinkedMore := { next : [Missing, Present(LinkedMore)], extra : Int }
+
+	decode_linked_more : Value -> Try(LinkedMore, Decode.Error)
+	decode_linked_more = |v| Decode.within_depth(v, read_value_linked_more)
+
+	read_value_linked_more : Value -> Try(LinkedMore, Decode.Error)
+	read_value_linked_more = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ next: Decode.optional_field(fs, "next", read_value_linked_more)?, extra: Decode.field(fs, "extra", Decode.int)? })
+	}
+
+	encode_linked_more : LinkedMore, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_linked_more = |v, e| Encode.record(e, [("next", Encode.optional(v.next, encode_linked_more)), ("extra", Encode.required(v.extra, Encode.int))])
+
+	## haus type `./spreads#Optional`.
+	Optional(a) : { val : [Missing, Present(a)] }
+
+	decode_optional : Value, (Value -> Try(a, Decode.Error)) -> Try(Optional(a), Decode.Error)
+	decode_optional = |v, decode_a| {
+		fs = Decode.strict_record(v)?
+		Ok({ val: Decode.optional_field(fs, "val", decode_a)? })
+	}
+
+	encode_optional : Optional(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_optional = |v, e, encode_a| Encode.record(e, [("val", Encode.optional(v.val, encode_a))])
+
+	## haus type `./spreads#OptionalNode`.
+	OptionalNode : Optional(Node)
+
+	decode_optional_node : Value -> Try(OptionalNode, Decode.Error)
+	decode_optional_node = |v| Decode.within_depth(v, read_value_optional_node)
+
+	read_value_optional_node : Value -> Try(OptionalNode, Decode.Error)
+	read_value_optional_node = |v| decode_optional(v, read_value_node)
+
+	encode_optional_node : OptionalNode, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_optional_node = |v, e| encode_optional(v, e, encode_node)
+
+	## haus type `./spreads#Node`.
+	Node := { val : [Missing, Present(Node)] }
+
+	decode_node : Value -> Try(Node, Decode.Error)
+	decode_node = |v| Decode.within_depth(v, read_value_node)
+
+	read_value_node : Value -> Try(Node, Decode.Error)
+	read_value_node = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ val: Decode.optional_field(fs, "val", read_value_node)? })
+	}
+
+	encode_node : Node, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_node = |v, e| Encode.record(e, [("val", Encode.optional(v.val, encode_node))])
+
+	## A copied case stays positional where a type parameter stood, whatever the argument (spec §15).
+	##
+	## haus type `./spreads#Disc`.
+	Disc : { r : F64 }
+
+	decode_disc : Value -> Try(Disc, Decode.Error)
+	decode_disc = |v| Decode.within_depth(v, read_value_disc)
+
+	read_value_disc : Value -> Try(Disc, Decode.Error)
+	read_value_disc = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ r: Decode.field(fs, "r", Decode.f64)? })
+	}
+
+	encode_disc : Disc, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_disc = |v, e| Encode.record(e, [("r", Encode.required(v.r, Encode.f64))])
+
+	## haus type `./spreads#Wrapped`.
+	Wrapped(a) := [C(a), Unknown(Str, List(Value))]
+
+	decode_wrapped : Value, (Value -> Try(a, Decode.Error)) -> Try(Wrapped(a), Decode.Error)
+	decode_wrapped = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("C", [a0]) => Ok(C(Decode.arg("C", 0, a0, decode_a)?))
+			Tag("C", _) => Decode.arity("C", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (Wrapped)", v)
+		},
+		"Wrapped",
+	)
+
+	encode_wrapped : Wrapped(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_wrapped = |v, e, encode_a| match v {
+		C(a0) => Encode.tagged("C", e, |e7| encode_a(a0, e7))
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	## haus type `./spreads#WrappedDisc`.
+	WrappedDisc : Wrapped(Disc)
+
+	decode_wrapped_disc : Value -> Try(WrappedDisc, Decode.Error)
+	decode_wrapped_disc = |v| Decode.within_depth(v, read_value_wrapped_disc)
+
+	read_value_wrapped_disc : Value -> Try(WrappedDisc, Decode.Error)
+	read_value_wrapped_disc = |v| decode_wrapped(v, read_value_disc)
+
+	encode_wrapped_disc : WrappedDisc, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_wrapped_disc = |v, e| encode_wrapped(v, e, encode_disc)
+
+	## haus type `./spreads#CopiedDisc`.
+	CopiedDisc := [C(Disc), Unknown(Str, List(Value))]
+
+	decode_copied_disc : Value -> Try(CopiedDisc, Decode.Error)
+	decode_copied_disc = |v| Decode.within_depth(v, read_value_copied_disc)
+
+	read_value_copied_disc : Value -> Try(CopiedDisc, Decode.Error)
+	read_value_copied_disc = |v| match v.view() {
+		Tag("C", [a0]) => Ok(C(Decode.arg("C", 0, a0, read_value_disc)?))
+		Tag("C", _) => Decode.arity("C", 1)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (CopiedDisc)", v)
+	}
+
+	encode_copied_disc : CopiedDisc, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_copied_disc = |v, e| match v {
+		C(a0) => Encode.tagged("C", e, |e8| encode_disc(a0, e8))
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	## haus type `./spreads#WrappedInline`.
+	WrappedInline : Wrapped(WrappedInline1)
+
+	decode_wrapped_inline : Value -> Try(WrappedInline, Decode.Error)
+	decode_wrapped_inline = |v| Decode.within_depth(v, read_value_wrapped_inline)
+
+	read_value_wrapped_inline : Value -> Try(WrappedInline, Decode.Error)
+	read_value_wrapped_inline = |v| decode_wrapped(v, decode_wrapped_inline1)
+
+	encode_wrapped_inline : WrappedInline, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_wrapped_inline = |v, e| encode_wrapped(v, e, encode_wrapped_inline1)
+
+	## haus type `./spreads#CopiedInline`.
+	CopiedInline := [C(WrappedInline1), D(Disc), Unknown(Str, List(Value))]
+
+	decode_copied_inline : Value -> Try(CopiedInline, Decode.Error)
+	decode_copied_inline = |v| Decode.within_depth(v, read_value_copied_inline)
+
+	read_value_copied_inline : Value -> Try(CopiedInline, Decode.Error)
+	read_value_copied_inline = |v| match v.view() {
+		Tag("C", [a0]) => Ok(C(Decode.arg("C", 0, a0, decode_wrapped_inline1)?))
+		Tag("D", [p]) => Decode.record_arg("D", p, read_value_disc).map_ok(|r| D(r))
+		Tag("C", _) => Decode.arity("C", 1)
+		Tag("D", _) => Decode.arity("D", 1)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (CopiedInline)", v)
+	}
+
+	encode_copied_inline : CopiedInline, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_copied_inline = |v, e| match v {
+		C(a0) => Encode.tagged("C", e, |e9| encode_wrapped_inline1(a0, e9))
+		D(a0) => Encode.record_case("D", e, |e10| encode_disc(a0, e10))
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	## `WrappedInline1`, inline in WrappedInline.
+	WrappedInline1 : { r : F64 }
+
+	decode_wrapped_inline1 : Value -> Try(WrappedInline1, Decode.Error)
+	decode_wrapped_inline1 = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ r: Decode.field(fs, "r", Decode.f64)? })
+	}
+
+	encode_wrapped_inline1 : WrappedInline1, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_wrapped_inline1 = |v, e| Encode.record(e, [("r", Encode.required(v.r, Encode.f64))])
+
 }

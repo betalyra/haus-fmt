@@ -20,6 +20,8 @@ import "../../test-suite/valid/bom.haus" as valid_bom : List(U8)
 import "../../test-suite/valid/bom.jsonl" as valid_bom_jsonl : List(U8)
 import "../../test-suite/valid/bytes.haus" as valid_bytes : List(U8)
 import "../../test-suite/valid/bytes.jsonl" as valid_bytes_jsonl : List(U8)
+import "../../test-suite/valid/comments-deep.haus" as valid_comments_deep : List(U8)
+import "../../test-suite/valid/comments-deep.jsonl" as valid_comments_deep_jsonl : List(U8)
 import "../../test-suite/valid/comments-tabs-crlf.haus" as valid_comments_tabs_crlf : List(U8)
 import "../../test-suite/valid/comments-tabs-crlf.jsonl" as valid_comments_tabs_crlf_jsonl : List(U8)
 import "../../test-suite/valid/comments.haus" as valid_comments : List(U8)
@@ -368,6 +370,11 @@ write = |ty, v| match ty {
 	"OptOther" => writings(SchemaBased.decode_opt_other(v), SchemaBased.to_json_opt_other)
 	"Hollow" => writings(SchemaBased.decode_hollow(v), SchemaBased.to_json_hollow)
 	"OnlyHollow" => writings(SchemaBased.decode_only_hollow(v), SchemaBased.to_json_only_hollow)
+	"Opt3" => writings(SchemaBased.decode_opt3(v), SchemaBased.to_json_opt3)
+	"Disc" => writings(SchemaBased.decode_disc(v), SchemaBased.to_json_disc)
+	"WrappedDisc" => writings(SchemaBased.decode_wrapped_disc(v), SchemaBased.to_json_wrapped_disc)
+	"CopiedDisc" => writings(SchemaBased.decode_copied_disc(v), SchemaBased.to_json_copied_disc)
+	"SecretDay" => writings(SchemaBased.decode_secret_day(v), SchemaBased.to_json_secret_day)
 	_ => Err("no type ${ty}")
 }
 
@@ -434,6 +441,11 @@ read = |ty, j| match ty {
 	"OptOther" => encoded(SchemaBased.from_json_opt_other(j), SchemaBased.encode_opt_other)
 	"Hollow" => encoded(SchemaBased.from_json_hollow(j), SchemaBased.encode_hollow)
 	"OnlyHollow" => encoded(SchemaBased.from_json_only_hollow(j), SchemaBased.encode_only_hollow)
+	"Opt3" => encoded(SchemaBased.from_json_opt3(j), SchemaBased.encode_opt3)
+	"Disc" => encoded(SchemaBased.from_json_disc(j), SchemaBased.encode_disc)
+	"WrappedDisc" => encoded(SchemaBased.from_json_wrapped_disc(j), SchemaBased.encode_wrapped_disc)
+	"CopiedDisc" => encoded(SchemaBased.from_json_copied_disc(j), SchemaBased.encode_copied_disc)
+	"SecretDay" => encoded(SchemaBased.from_json_secret_day(j), SchemaBased.encode_secret_day)
 	_ => Decode.fail("no-type", "no type ${ty}")
 }
 
@@ -585,8 +597,8 @@ report = |result| match result {
 	}
 }
 
-# json/schema-based.cases.haus: at least 275 cases
-expect JsonTest.cases_after(schema_based_cases, 275, JsonTest.schema_based)
+# json/schema-based.cases.haus: at least 287 cases
+expect JsonTest.cases_after(schema_based_cases, 287, JsonTest.schema_based)
 
 # Ok { type: "S", input: "café \u{1F600}", json: "\"café \u{1F600}\"" },
 expect JsonTest.schema_based(schema_based_cases, 0)
@@ -1413,6 +1425,42 @@ expect JsonTest.schema_based(schema_based_cases, 273)
 # Err { type: "OnlyHollow", json: "\"Full\"", code: "type-mismatch", path: "$" },
 expect JsonTest.schema_based(schema_based_cases, 274)
 
+# Ok { type: "Opt3", input: None, json: "null" },
+expect JsonTest.schema_based(schema_based_cases, 275)
+
+# Ok { type: "Opt3", input: Some(None), json: "{\"_tag\": \"None\"}" },
+expect JsonTest.schema_based(schema_based_cases, 276)
+
+# Ok { type: "Opt3", input: Some(Some(None)), json: "{\"_tag\": \"Some\", \"value\": null}" },
+expect JsonTest.schema_based(schema_based_cases, 277)
+
+# Ok { type: "Opt3", input: Some(Some(Some(5))), json: "{\"_tag\": \"Some\", \"value\": 5}" },
+expect JsonTest.schema_based(schema_based_cases, 278)
+
+# Ok { type: "CopiedDisc", input: C { r: 1.5 }, json: "{\"_tag\": \"C\", \"value\": {\"r\": 1.5}}" },
+expect JsonTest.schema_based(schema_based_cases, 279)
+
+# Err { type: "Big", json: "\"1e7000\"", code: "not-an-integer", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 280)
+
+# Err { type: "I64", json: "\"1e7000\"", code: "not-an-integer", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 281)
+
+# Err { type: "U64", json: "\"1e7000\"", code: "not-an-integer", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 282)
+
+# Err { type: "Day", json: "\"2026-02-30\"", code: "invalid-time", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 283)
+
+# Err { type: "Day", json: "20260230", code: "type-mismatch", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 284)
+
+# Err { type: "Day", json: "{\"_tag\": \"Date\", \"value\": \"2026-02-28\"}", code: "type-mismatch", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 285)
+
+# Err { type: "SecretDay", json: "\"2026-02-30\"", code: "invalid-secret", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 286)
+
 # json/self-describing.cases.haus: at least 63 cases
 expect JsonTest.cases_after(self_describing_cases, 63, JsonTest.self_describing)
 
@@ -1757,6 +1805,9 @@ expect JsonTest.valid(valid_bom, valid_bom_jsonl)
 
 # valid/bytes.jsonl
 expect JsonTest.valid(valid_bytes, valid_bytes_jsonl)
+
+# valid/comments-deep.jsonl
+expect JsonTest.valid(valid_comments_deep, valid_comments_deep_jsonl)
 
 # valid/comments-tabs-crlf.jsonl
 expect JsonTest.valid(valid_comments_tabs_crlf, valid_comments_tabs_crlf_jsonl)

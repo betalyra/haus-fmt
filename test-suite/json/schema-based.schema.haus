@@ -76,3 +76,11 @@ type OptOther = Maybe OtherLoop
 // a case with an empty record is written as one: it isn't a case without a payload
 type Hollow = < Full {} | Bare >
 type OnlyHollow = closed < Full {} >
+// a Maybe three levels deep through a generic alias: the levels use null, tags, null (spec §16.3)
+type Opt3 = Opt2 (Opt2 (Opt2 Int32))
+// a case copied by a spread stays positional: its record is a `value` (spec §15)
+type Disc = { r: Float64 }
+type Wrapped a = < C a >
+type WrappedDisc = Wrapped Disc
+type CopiedDisc = < ...WrappedDisc >
+type SecretDay = Secret Date

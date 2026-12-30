@@ -684,3 +684,26 @@ type T = closed < T String >
   bad T("y")
 === expected
 00040 load err schema-too-large
+
+=== rules a range over the surrogates is one run: 2500 x (2500 + 2500) (rules.md §7.3)
+chars c = "\u{D7FF}".."\u{E000}"
+type T = closed < T String >
+  by "test"
+  where T(s): s is (c*250)*10 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T ee8080ee8080ee8080 ""
+=== expected
+00041 load ok
+00041 0 no 6d
+
+=== rules ... U+D7FF and U+E000 alone are two: 2500 x (2500 + 5000)
+chars c = "\u{D7FF}" | "\u{E000}"
+type T = closed < T String >
+  by "test"
+  where T(s): s is (c*250)*10 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00042 load err schema-too-large

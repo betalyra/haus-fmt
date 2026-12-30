@@ -708,3 +708,21 @@ type Tree = closed < Node Int32 (Array Tree) >
 00020 0 ok
 00020 1 no 6e
 00020 2 at $[1][0][1][0] 6e
+
+=== rules NaN fails the whole condition, also where the other side of an or holds (rules.md §6.6, §9.4)
+type T = closed < T Int32 Float64 >
+  by "test"
+  where T(a, f): a == 0 or f > 0 otherwise "failed"
+  ok  T(0, 1)
+  bad T(1, 0)
+=== cases
+=T 5428302c204e614e29 T(0, NaN)
+=T 5428302c202d3129 T(0, -1)
+=T 5428312c203129 T(1, 1)
+=T 5428312c204e614e29 T(1, NaN)
+=== expected
+00021 load ok
+00021 0 no 6661696c6564
+00021 1 ok
+00021 2 ok
+00021 3 no 6661696c6564

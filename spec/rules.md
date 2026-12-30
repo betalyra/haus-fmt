@@ -143,8 +143,8 @@ and these the names of the **built-in character sets**: `digit` `upper`
 
 <!-- rule: rules.syntax.word-boundary -->
 A word or name is a whole run of `[A-Za-z0-9_]` that starts with a letter or
-`_`: `index` is a name, not `in` followed by `dex`. A number may be followed
-directly by a word: `2in` is the number 2 and the word `in`.
+`_`: `index` is a name, not `in` followed by `dex`. A word can't stand
+directly after a number (§3.2): `2in` is `schema-syntax`, `2 in` is right.
 
 <!-- rule: rules.syntax.names -->
 - A **name** (of a character set, named pattern, function, parameter,
@@ -976,7 +976,10 @@ empty text (§5.5), counts like `p*1`:
   for a character of a literal and for a range `"a".."f"`; for a character
   set the maximal runs of consecutive code points it holds, its items merged
   (`chars hex = digit | "a".."f" | "A".."F"` counts 3,
-  `chars c = "a" | "b" | "c".."e"` counts 1); 1 for `digit`, `upper` and
+  `chars c = "a" | "b" | "c".."e"` counts 1). Consecutive means one number
+  apart: the range `"\u{D7FF}".."\u{E000}"` is one run, though the surrogates
+  between its ends are in no text, and the two characters
+  `"\u{D7FF}" | "\u{E000}"` are two; 1 for `digit`, `upper` and
   `lower`, 2 for `alpha` and 3 for `alnum`. `p*n` has n times the `R` of `p`, and `p*0` that of `p` once.
 
 So `"a" "b"` has 5 nodes, `p*0..2` (`(p (p)?)?`) has 3 + 2 × `p`, and
@@ -1179,7 +1182,7 @@ error in this order:
    - strings, those inside an example included: `unterminated-string`,
      `string-line-break`, `control-character`, `bidi-control`,
      `invalid-escape` and `invalid-unicode-escape`; and block strings, which
-     only an example can hold: `block-string-opening`,
+     only an example or an attribute's arguments can hold: `block-string-opening`,
      `block-string-closing`, `block-string-indent` and
      `unterminated-block-string`;
      <!-- rule: rules.load.example-codes -->
@@ -1376,6 +1379,10 @@ the clause's later conditions.
 | `p*`, `p*n..` | 0 if `p`'s longest text is empty, else none |
 | `p*n..m`, `p*n` | m × that of `p` (0 for m = 0, even if `p` has none) |
 | a named pattern | that of its body, or less (below) |
+
+A bound is an exact number, also above 64 bits (`p "-" p`, where `p` has the
+bound 9223372036854775807): it never wraps around. A binding MAY stop counting
+at any number above the longest text it can hold, since no text reaches it.
 
 <!-- rule: rules.is.len-bound -->
 The longest text of a pattern is computed the same way, without the `len`

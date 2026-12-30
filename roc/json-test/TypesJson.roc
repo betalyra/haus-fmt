@@ -1155,4 +1155,77 @@ TypesJson := [].{
 	to_json_aliased20 : Aliased20, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_aliased20 = |v, e| ToJson.list(v, e, to_json_a1)
 
+	## recursion guarded by a map's values, and by the field of a generic type (§9.9)
+	##
+	## haus type `./types#MapTree`.
+	MapTree := [MapTree(List((Str, MapTree)))]
+
+	decode_map_tree : Value -> Try(MapTree, Decode.Error)
+	decode_map_tree = |v| Decode.within_depth(v, read_value_map_tree)
+
+	read_value_map_tree : Value -> Try(MapTree, Decode.Error)
+	read_value_map_tree = |v| Ok(MapTree(Decode.map(v, read_value_map_tree)?))
+
+	encode_map_tree : MapTree, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_map_tree = |v, e| match v {
+		MapTree(x) => Encode.map(x, e, encode_map_tree)
+	}
+
+	from_json_map_tree : JsonValue -> Try(MapTree, Decode.Error)
+	from_json_map_tree = |j| FromJson.within_depth(j, read_json_map_tree, encode_map_tree)
+
+	read_json_map_tree : JsonValue -> Try(MapTree, Decode.Error)
+	read_json_map_tree = |j| Ok(MapTree(FromJson.map(j, read_json_map_tree)?))
+
+	to_json_map_tree : MapTree, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_map_tree = |v, e| match v {
+		MapTree(x) => ToJson.map(x, e, to_json_map_tree)
+	}
+
+	## haus type `./types#InField`.
+	InField(a) : { v : [Missing, Present(a)] }
+
+	decode_in_field : Value, (Value -> Try(a, Decode.Error)) -> Try(InField(a), Decode.Error)
+	decode_in_field = |v, decode_a| {
+		fs = Decode.strict_record(v)?
+		Ok({ v: Decode.optional_field(fs, "v", decode_a)? })
+	}
+
+	encode_in_field : InField(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_in_field = |v, e, encode_a| Encode.record(e, [("v", Encode.optional(v.v, encode_a))])
+
+	from_json_in_field : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(InField(a), Decode.Error)
+	from_json_in_field = |j, from_json_a, _nullable_a| {
+		fs = FromJson.object(j, "InField")?
+		Ok({ v: FromJson.optional_field(fs, "v", from_json_a)? })
+	}
+
+	to_json_in_field : InField(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_in_field = |v, e, to_json_a, _nullable_a| ToJson.object(e, [("v", ToJson.optional(v.v, to_json_a))])
+
+	## haus type `./types#FieldLoop`.
+	FieldLoop := [FieldLoop(InField(FieldLoop))]
+
+	decode_field_loop : Value -> Try(FieldLoop, Decode.Error)
+	decode_field_loop = |v| Decode.within_depth(v, read_value_field_loop)
+
+	read_value_field_loop : Value -> Try(FieldLoop, Decode.Error)
+	read_value_field_loop = |v| Ok(FieldLoop(decode_in_field(v, read_value_field_loop)?))
+
+	encode_field_loop : FieldLoop, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_field_loop = |v, e| match v {
+		FieldLoop(x) => encode_in_field(x, e, encode_field_loop)
+	}
+
+	from_json_field_loop : JsonValue -> Try(FieldLoop, Decode.Error)
+	from_json_field_loop = |j| FromJson.within_depth(j, read_json_field_loop, encode_field_loop)
+
+	read_json_field_loop : JsonValue -> Try(FieldLoop, Decode.Error)
+	read_json_field_loop = |j| Ok(FieldLoop(from_json_in_field(j, read_json_field_loop, False)?))
+
+	to_json_field_loop : FieldLoop, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_field_loop = |v, e| match v {
+		FieldLoop(x) => to_json_in_field(x, e, to_json_field_loop, False)
+	}
+
 }

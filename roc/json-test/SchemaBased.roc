@@ -1879,6 +1879,182 @@ SchemaBased := [].{
 		Full(_r) => ToJson.tagged_object("Full", e, [])
 	}
 
+	## a Maybe three levels deep through a generic alias: the levels use null, tags, null (spec §16.3)
+	##
+	## haus type `./schema-based#Opt3`.
+	Opt3 : Opt2(Opt2(Opt2(I32)))
+
+	decode_opt3 : Value -> Try(Opt3, Decode.Error)
+	decode_opt3 = |v| Decode.within_depth(v, read_value_opt3)
+
+	read_value_opt3 : Value -> Try(Opt3, Decode.Error)
+	read_value_opt3 = |v| decode_opt2(v, |x77| decode_opt2(x77, |x75| decode_opt2(x75, Decode.i32)))
+
+	encode_opt3 : Opt3, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_opt3 = |v, e| encode_opt2(v, e, |x78, e78| encode_opt2(x78, e78, |x76, e76| encode_opt2(x76, e76, |x74, e74| Encode.number(x74.to_str(), e74))))
+
+	from_json_opt3 : JsonValue -> Try(Opt3, Decode.Error)
+	from_json_opt3 = |j| FromJson.within_depth(j, read_json_opt3, encode_opt3)
+
+	read_json_opt3 : JsonValue -> Try(Opt3, Decode.Error)
+	read_json_opt3 = |j| from_json_opt2(j, |y58| from_json_opt2(y58, |y56| from_json_opt2(y56, FromJson.i32, False), True), False)
+
+	to_json_opt3 : Opt3, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_opt3 = |v, e| to_json_opt2(v, e, |y59, e59| to_json_opt2(y59, e59, |y57, e57| to_json_opt2(y57, e57, ToJson.i32, False), True), False)
+
+	## a case copied by a spread stays positional: its record is a `value` (spec §15)
+	##
+	## haus type `./schema-based#Disc`.
+	Disc : { r : F64 }
+
+	decode_disc : Value -> Try(Disc, Decode.Error)
+	decode_disc = |v| Decode.within_depth(v, read_value_disc)
+
+	read_value_disc : Value -> Try(Disc, Decode.Error)
+	read_value_disc = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ r: Decode.field(fs, "r", Decode.f64)? })
+	}
+
+	encode_disc : Disc, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_disc = |v, e| Encode.record(e, [("r", Encode.required(v.r, Encode.f64))])
+
+	from_json_disc : JsonValue -> Try(Disc, Decode.Error)
+	from_json_disc = |j| FromJson.within_depth(j, read_json_disc, encode_disc)
+
+	read_json_disc : JsonValue -> Try(Disc, Decode.Error)
+	read_json_disc = |j| {
+		fs = FromJson.object(j, "Disc")?
+		Ok({ r: FromJson.field(fs, "r", FromJson.f64)? })
+	}
+
+	to_json_disc : Disc, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_disc = |v, e| ToJson.object(e, [("r", ToJson.required(v.r, ToJson.f64))])
+
+	## haus type `./schema-based#Wrapped`.
+	Wrapped(a) := [C(a), Unknown(Str, List(Value))]
+
+	decode_wrapped : Value, (Value -> Try(a, Decode.Error)) -> Try(Wrapped(a), Decode.Error)
+	decode_wrapped = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("C", [a0]) => Ok(C(Decode.arg("C", 0, a0, decode_a)?))
+			Tag("C", _) => Decode.arity("C", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (Wrapped)", v)
+		},
+		"Wrapped",
+	)
+
+	encode_wrapped : Wrapped(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_wrapped = |v, e, encode_a| match v {
+		C(a0) => Encode.tagged("C", e, |e79| encode_a(a0, e79))
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	from_json_wrapped : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(Wrapped(a), Decode.Error)
+	from_json_wrapped = |j, from_json_a, _nullable_a| {
+		(tag, ms) = FromJson.variant(j, "Wrapped")?
+		Decode.around_secret(
+			match tag {
+				"C" => match FromJson.args(ms, 1)? {
+					[a0] => Ok(C(FromJson.arg(1, 0, a0, from_json_a)?))
+					_ => FromJson.arity("C", 1)
+				}
+				_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+			},
+			"Wrapped",
+		)
+	}
+
+	to_json_wrapped : Wrapped(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_wrapped = |v, e, to_json_a, _nullable_a| match v {
+		C(a0) => ToJson.tagged("C", e, |e60| to_json_a(a0, e60))
+		Unknown(tag, args) => ToJson.unknown(tag, args, e)
+	}
+
+	## haus type `./schema-based#WrappedDisc`.
+	WrappedDisc : Wrapped(Disc)
+
+	decode_wrapped_disc : Value -> Try(WrappedDisc, Decode.Error)
+	decode_wrapped_disc = |v| Decode.within_depth(v, read_value_wrapped_disc)
+
+	read_value_wrapped_disc : Value -> Try(WrappedDisc, Decode.Error)
+	read_value_wrapped_disc = |v| decode_wrapped(v, read_value_disc)
+
+	encode_wrapped_disc : WrappedDisc, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_wrapped_disc = |v, e| encode_wrapped(v, e, encode_disc)
+
+	from_json_wrapped_disc : JsonValue -> Try(WrappedDisc, Decode.Error)
+	from_json_wrapped_disc = |j| FromJson.within_depth(j, read_json_wrapped_disc, encode_wrapped_disc)
+
+	read_json_wrapped_disc : JsonValue -> Try(WrappedDisc, Decode.Error)
+	read_json_wrapped_disc = |j| from_json_wrapped(j, read_json_disc, False)
+
+	to_json_wrapped_disc : WrappedDisc, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_wrapped_disc = |v, e| to_json_wrapped(v, e, to_json_disc, False)
+
+	## haus type `./schema-based#CopiedDisc`.
+	CopiedDisc := [C(Disc), Unknown(Str, List(Value))]
+
+	decode_copied_disc : Value -> Try(CopiedDisc, Decode.Error)
+	decode_copied_disc = |v| Decode.within_depth(v, read_value_copied_disc)
+
+	read_value_copied_disc : Value -> Try(CopiedDisc, Decode.Error)
+	read_value_copied_disc = |v| match v.view() {
+		Tag("C", [a0]) => Ok(C(Decode.arg("C", 0, a0, read_value_disc)?))
+		Tag("C", _) => Decode.arity("C", 1)
+		Tag(tag, args) => Ok(Unknown(tag, args))
+		_ => Decode.expected("a variant (CopiedDisc)", v)
+	}
+
+	encode_copied_disc : CopiedDisc, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_copied_disc = |v, e| match v {
+		C(a0) => Encode.tagged("C", e, |e80| encode_disc(a0, e80))
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
+
+	from_json_copied_disc : JsonValue -> Try(CopiedDisc, Decode.Error)
+	from_json_copied_disc = |j| FromJson.within_depth(j, read_json_copied_disc, encode_copied_disc)
+
+	read_json_copied_disc : JsonValue -> Try(CopiedDisc, Decode.Error)
+	read_json_copied_disc = |j| {
+		(tag, ms) = FromJson.variant(j, "CopiedDisc")?
+		match tag {
+			"C" => match FromJson.args(ms, 1)? {
+				[a0] => Ok(C(FromJson.arg(1, 0, a0, read_json_disc)?))
+				_ => FromJson.arity("C", 1)
+			}
+			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+		}
+	}
+
+	to_json_copied_disc : CopiedDisc, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_copied_disc = |v, e| match v {
+		C(a0) => ToJson.tagged("C", e, |e61| to_json_disc(a0, e61))
+		Unknown(tag, args) => ToJson.unknown(tag, args, e)
+	}
+
+	## haus type `./schema-based#SecretDay`.
+	SecretDay : Secret(StdTime.Date)
+
+	decode_secret_day : Value -> Try(SecretDay, Decode.Error)
+	decode_secret_day = |v| Decode.within_depth(v, read_value_secret_day)
+
+	read_value_secret_day : Value -> Try(SecretDay, Decode.Error)
+	read_value_secret_day = |v| Decode.secret(v, "Secret Date", Decode.date)
+
+	encode_secret_day : SecretDay, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_secret_day = |v, e| Encode.secret(v, "Secret Date", e, Encode.date)
+
+	from_json_secret_day : JsonValue -> Try(SecretDay, Decode.Error)
+	from_json_secret_day = |j| FromJson.within_depth(j, read_json_secret_day, encode_secret_day)
+
+	read_json_secret_day : JsonValue -> Try(SecretDay, Decode.Error)
+	read_json_secret_day = |j| FromJson.secret(j, "Secret Date", FromJson.date)
+
+	to_json_secret_day : SecretDay, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_secret_day = |v, e| ToJson.secret(v, "Secret Date", e, ToJson.date)
+
 	## `InlineSecretBoxBox`, inline in InlineSecretBox.
 	InlineSecretBoxBox : { w : I32 }
 

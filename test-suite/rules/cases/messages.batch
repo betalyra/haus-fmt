@@ -411,3 +411,49 @@ T 61 "a"
 00028 load ok
 00028 0 no 746162206865726520227122205c20c3a920f09f9880
 00028 1 no 6772c3b6c39f657220e289a420f09f9880
+
+=== rules length first: a bound beyond 64 bits, a sum (rules.md §9.2)
+pattern p = {c: digit*} where len(c) <= 9223372036854775807 otherwise "len"
+type T = closed < T String >
+  by "test"
+  where T(s): s is p "-" p otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 312d31 "1-1"
+T 2d "-"
+T 3131 "11"
+=== expected
+00029 load ok
+00029 0 ok
+00029 1 ok
+00029 2 no 6d
+
+=== rules ... a sum of 2^64: no bound of 0
+pattern p = {c: digit*} where len(c) <= 9223372036854775807 otherwise "len"
+type T = closed < T String >
+  by "test"
+  where T(s): s is p "--" p otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 312d2d31 "1--1"
+T 312d31 "1-1"
+=== expected
+00030 load ok
+00030 0 ok
+00030 1 no 6d
+
+=== rules no length first: len(c) <= -1 has no number without a sign
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: digit*} otherwise "m", len(c) <= -1 otherwise "neg"
+  ok  T("a")
+  bad T("b")
+=== cases
+T  ""
+T 61 "a"
+=== expected
+00031 load ok
+00031 0 no 6e6567
+00031 1 no 6d

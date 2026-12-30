@@ -38,8 +38,8 @@ const ROOT = `${import.meta.dirname}/../../..`
  * fuzz: then write the new ones here. When none of those has changed, a generator has.
  */
 const OLD = [
-  { seed: 7, schema: "8aefd67579c2053e542a919de6f9b365f718e00907a36cdc63a2f6fd659991ec", allErrors: "42367a41671d0456be3b903bbf84ef6af438c65391bc0a55d58f4e925495a699", write: "13aab00ae1bd78101afbb66d9a2b06379f6bcb522e2db5b52b086caa511bf9ad" },
-  { seed: 536646, schema: "5f109e97c42d38b0ad0f1ea45892ee4411ba7cca12a694256a0bd139c801f6a5", allErrors: "69fa22f2ed0d8b2e390c6bd48fe02544eb430243c1781b24493826930379aefa", write: "c1c8b824dfe776cd8a9261d37cd652915a9fb3f179633faf90885537a74731ca" },
+  { seed: 7, schema: "f51b537a2bf317b55adb59d252d9fe1de97545f513ce253b0f1e8f3582da5888", allErrors: "07b5c19a94b105fa7d3d8a7cb6bf31732008aa3733dfdf4d20085af2973ce0f4", write: "9b4df64da184c1de5c675cd503901925c44509f6facc256aed40b068cb4fdc9f" },
+  { seed: 536646, schema: "eb24ac66f11b118d3121486d88189be926d7153ab5787ae9db940f5f087d0a31", allErrors: "3c21faff0309b82d586bcd823dc41057be86a26de4fa7f1f7590a3bb2040eafe", write: "86a7ab537b6d8a67a8c227f318c290ac4d470e7bb7dc47186e86702fc6593cf7" },
 ] as const
 
 const hash = Effect.fn("hash")(function* (lines: Iterable<string>) {
