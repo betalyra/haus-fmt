@@ -61,7 +61,7 @@ export const outline: readonly Group[] = [
       { label: "Command line", slug: "docs/cli" },
       { label: "Editors", slug: "docs/editors" },
       { label: "Playground", link: "/play" },
-      { label: "Hash, compare, format", link: "/tools" },
+      { label: "Format, compare, hash", link: "/tools" },
     ],
   },
   {

@@ -21,15 +21,15 @@ const checks = [
 ];
 
 const tools = [
-  { key: "hash", label: "Hash" },
-  { key: "compare", label: "Compare" },
   { key: "format", label: "Format" },
+  { key: "compare", label: "Compare" },
+  { key: "hash", label: "Hash" },
 ];
 ---
 
 <Base
   title="Tools · haus"
-  description="Hash haus files, check whether two documents hold the same value, and format them. Everything runs in your browser."
+  description="Format haus files, check whether two documents hold the same value, and hash them. Everything runs in your browser."
 >
   <Nav />
   <main id="main" class="mx-auto w-full max-w-7xl px-6 pt-6 pb-20 sm:pt-10">
@@ -45,7 +45,7 @@ const tools = [
       <div class="max-w-[40rem]">
         <h1 class="text-[2.2rem] leading-[1.08] sm:text-[2.8rem]">Tools</h1>
         <p class="mt-3 text-[1.05rem] text-ink-2">
-          Hash a file, check whether two documents say the same thing, or tidy one up. It all runs in your browser:
+          Tidy up a file, check whether two documents say the same thing, or hash one. It all runs in your browser:
           nothing you paste is uploaded.
         </p>
       </div>
@@ -65,7 +65,7 @@ const tools = [
     </div>
 
     <!-- Hash -->
-    <div id="panel-hash" data-panel="hash" role="tabpanel" class="mt-8">
+    <div id="panel-hash" data-panel="hash" role="tabpanel" class="mt-8" hidden>
       <div class="mb-4 flex justify-end">
         <label class="sr-only" for="hash-example">Example</label>
         <select id="hash-example" class="play-select">
@@ -159,7 +159,7 @@ const tools = [
     </div>
 
     <!-- Format -->
-    <div id="panel-format" data-panel="format" role="tabpanel" class="mt-8" hidden>
+    <div id="panel-format" data-panel="format" role="tabpanel" class="mt-8">
       <div class="mb-4 flex justify-end">
         <label class="sr-only" for="fmt-example">Example</label>
         <select id="fmt-example" class="play-select">

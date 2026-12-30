@@ -10,7 +10,7 @@ import { analyze, schemaOptions, type Analysis } from "./analyze";
 import { prettyDeclarations } from "./pretty";
 import { inYourCode, type How } from "./in-code";
 import { createEditor, lintAgain, setLanguage, setText } from "./editor";
-import { presets } from "./presets";
+import { presetGroups, presets } from "./presets";
 import { copyLink, decodeState, encodeState } from "../share";
 import { analysisBudget, BUDGET_MS } from "./budget";
 
@@ -18,7 +18,7 @@ import { analysisBudget, BUDGET_MS } from "./budget";
 const nothing = (output: string, summary: string): Analysis => ({
   dataProblems: [],
   schemaProblems: [],
-  outputs: { inferred: output, typescript: output, json: output, formatted: output },
+  outputs: { inferred: output, typescript: output, json: output, jsonCaption: "", formatted: output },
   summary,
 });
 
@@ -178,7 +178,7 @@ async function start() {
     $("#play-summary").dataset.state = analysis.dataProblems.some((p) => p.severity === "error") || analysis.schemaProblems.length ? "error" : "ok";
     document.querySelectorAll<HTMLButtonElement>("[data-output]").forEach((b) => {
       b.setAttribute("aria-selected", String(b.dataset.output === output));
-      if (b.dataset.output === output) $("#play-caption").textContent = b.dataset.caption ?? "";
+      if (b.dataset.output === output) $("#play-caption").textContent = output === "json" ? analysis.outputs.jsonCaption : b.dataset.caption ?? "";
     });
     if (code) {
       $("#play-caption").textContent = how === "file"
@@ -217,7 +217,12 @@ async function start() {
 
   // Presets
   const select = $<HTMLSelectElement>("#play-preset");
-  presets.forEach((p, i) => select.add(new Option(p.name, String(i))));
+  for (const { label, presets: group } of presetGroups) {
+    const options = document.createElement("optgroup");
+    options.label = label;
+    options.append(...group.map((p) => new Option(p.name, String(presets.indexOf(p)))));
+    select.add(options);
+  }
   select.value = shared ? "" : "0";
   select.addEventListener("change", () => {
     const p = presets[Number(select.value)];
