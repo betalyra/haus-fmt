@@ -22,3 +22,16 @@ type Listing = closed { ...IntPage, total: Int }
 // A closed variant of spreads that copy no tag: accepted as written, it accepts no tag (spec §14).
 type NoTags = < >
 type ClosedNoTags = closed < ...NoTags >
+// A plain reference to a type that spreads this one is no spread cycle, also as a generic's argument (spec §14).
+type Linked = { next?: LinkedMore }
+type LinkedMore = { ...Linked, extra: Int }
+type Optional a = { val?: a }
+type OptionalNode = Optional Node
+type Node = { ...OptionalNode }
+// A copied case stays positional where a type parameter stood, whatever the argument (spec §15).
+type Disc = { r: Float64 }
+type Wrapped a = < C a >
+type WrappedDisc = Wrapped Disc
+type CopiedDisc = < ...WrappedDisc >
+type WrappedInline = Wrapped { r: Float64 }
+type CopiedInline = < ...WrappedInline | D Disc >

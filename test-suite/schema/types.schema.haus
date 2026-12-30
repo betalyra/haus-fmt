@@ -45,3 +45,7 @@ type A18 = A17
 type A19 = A18
 type A20 = A19
 type Aliased20 = Array A20
+// recursion guarded by a map's values, and by the field of a generic type (§9.9)
+type MapTree = Map MapTree
+type InField a = { v?: a }
+type FieldLoop = InField FieldLoop

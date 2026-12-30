@@ -37,3 +37,17 @@ Err { type: "Listing", input: { items: ["x"], total: 1 }, code: "type-mismatch",
 Err { type: "Listing", input: { items: [], total: 0, more: 1 }, code: "unknown-field", path: "$.more" },
 // rule: schema.reject.closed-empty-variant
 Err { type: "ClosedNoTags", input: A, code: "unknown-tag", path: "$" },
+// rule: schema.reject.spread-cycle
+Ok { type: "Linked", input: { next: { next: { extra: 1 }, extra: 2 } } },
+Err { type: "Linked", input: { next: { next: {}, extra: 2 } }, code: "missing-field", path: "$.next.next" },
+Ok { type: "Node", input: { val: { val: {} } } },
+Err { type: "Node", input: { val: { val: 1 } }, code: "type-mismatch", path: "$.val.val" },
+// rule: decode.variant.record-case-identity
+Ok { type: "CopiedDisc", input: C { r: 1.5 } },
+Err { type: "CopiedDisc", input: C { r: "x" }, code: "type-mismatch", path: "$[0].r" },
+Ok { type: "CopiedInline", input: C { r: 1.5 } },
+Err { type: "CopiedInline", input: C { r: "x" }, code: "type-mismatch", path: "$[0].r" },
+Err { type: "CopiedInline", input: C(1), code: "type-mismatch", path: "$[0]" },
+// a case with a record by name, its own, beside it: a record case
+Err { type: "CopiedInline", input: D { r: "x" }, code: "type-mismatch", path: "$.r" },
+Err { type: "CopiedInline", input: D(1), code: "wrong-payload", path: "$" },

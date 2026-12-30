@@ -32,6 +32,9 @@ Schema { schema: "type Odd = < Box { _tag: Int32 } | Fine >", warnings: [Warning
 Schema { schema: "type Odd = < Box { _args: Int32 } >", warnings: [Warning("no-json-form", 1, 14)] },
 Schema { schema: "type R = { _tag: Int32 }", warnings: [] },
 
+// ── a generic type that doesn't use its parameter: a name given to it there leads nowhere (spec §9.9) ──
+Schema { schema: "type Phantom a = Int\ntype A = Phantom A", warnings: [] },
+
 // ── open types: what they don't list is a hint; closed types: an error ──
 Data { schema: "type Root = { name: String }", type: "Root", data: "{ name: \"a\", nmae: \"b\" }", issues: [Hint("unlisted-field", "$.nmae")] },
 Data { schema: "type Root = { name: String }", type: "Root", data: "{ name: \"\u{1F600}\", nmae: \"b\" }", issues: [Hint("unlisted-field", "$.nmae")] },
@@ -84,6 +87,8 @@ Data { schema: "type Root = { key: Secret { a: Int } }", type: "Root", data: "{ 
 Data { schema: "type Root = { key: Secret (Array { a: Int }) }", type: "Root", data: "{ key: [{ a: 1, zz: 2 }] }", issues: [] },
 Data { schema: "type Root = { key: Secret < A | B > }", type: "Root", data: "{ key: C }", issues: [] },
 Data { schema: "type Root = { key: Secret { @deprecated a?: Int } }", type: "Root", data: "{ key: { a: 1 } }", issues: [] },
+// Beside a Secret in the same type the hint stays, at the place alone: the tag may be a misplaced secret (spec §15).
+Data { schema: "type Root = { key?: String, v: < Key (Secret String) > }", type: "Root", data: "{ v: MySecretTokenTag }", issues: [Hint("unlisted-tag", "$.v")] },
 Data { schema: "type Root = Secret < @deprecated Old | New >", type: "Root", data: "Old", issues: [] },
 Data { schema: "type Root = { @deprecated key?: Secret Int }", type: "Root", data: "{ key: 1 }", issues: [Hint("deprecated", "$.key")] },
 Data { schema: "type Root = { key: Secret closed { a: Int } }", type: "Root", data: "{ key: { a: 1, b: 2 } }", issues: [Error("invalid-secret", "$.key")] },

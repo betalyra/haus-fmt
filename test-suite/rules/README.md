@@ -95,8 +95,8 @@ in a comment how they are built.
 | `geo.batch` | 1 | 1 / 0 | 42 | `schemas/geo.schema.haus`, `=` lines: its 19 examples, the vector failing at `$[1]`, NaN, `-0`, infinities, errors |
 | `net.batch` | 2 | 2 / 0 | 285 | `schemas/net.schema.haus`: 206 `String` lines (hand-picked from RFC 3986, RFC 4291, WHATWG HTML and RFC 5321, length first included); its 79 examples as `=` lines |
 | `limits-operations.batch` | 76 | 45 / 31 | 115 | operations of a clause (§7.4): 32 for a tag clause, 96 for a case clause, each by itself; what one is (sets by their size, `NaN`, nested binders), and what isn't (shared and unneeded expressions, names nothing reads); more than 64 captures and uses of named patterns told apart, for an engine that keeps them as bits of a word |
-| `limits-steps.batch` | 44 | 26 / 18 | 41 | steps for each character (§7.5): width, comparisons, sets, `len`, the sum through nested binders |
-| `limits-load-cost.batch` | 41 | 19 / 22 | 33 | the load cost (core §14, §7.2, §7.3): pairs at 2²⁴ and one entry over, one for each kind of entry; `p*0`, which counts like `p*1`; ambiguous empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`) |
+| `limits-steps.batch` | 47 | 27 / 20 | 43 | steps for each character (§7.5): width, comparisons, sets, `len`, the sum through nested binders |
+| `limits-load-cost.batch` | 43 | 20 / 23 | 34 | the load cost (core §14, §7.2, §7.3): pairs at 2²⁴ and one entry over, one for each kind of entry; `p*0`, which counts like `p*1`; ambiguous empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`) |
 | `no-limit.batch` | 26 | 22 / 4 | 20 | what has no limit of its own (§7.1): positions, counts, nodes, captures, examples, runs, parameters |
 | `limits-nesting.batch` | 43 | 23 / 20 | 26 | 128 levels as written (§7.6): what a level is, references, which are none |
 | `limits-positions.batch` | 22 | 22 / 0 | 20 | 257 and 1025 positions, with and without captures (§7.3): they load |
@@ -113,13 +113,13 @@ in a comment how they are built.
 | `meaning.batch` | 168 | 51 / 117 | 145 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
 | `tag-clauses.batch` | 18 | 9 / 9 | 33 | tag clauses and `@TYPE` lines (§4.3) |
 | `error-order.batch` | 41 | 0 / 41 | 0 | the order of load errors (§8) |
-| `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
+| `messages.batch` | 32 | 32 / 0 | 62 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 11 | 5 / 6 | 25 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
-| `values.batch` | 21 | 21 / 0 | 211 | whole values (`=` lines, Appendix A "Whole values"): nested binders, a recursive type, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
+| `values.batch` | 22 | 22 / 0 | 215 | whole values (`=` lines, Appendix A "Whole values"): nested binders, a recursive type, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
 | `clean-rooms.batch` | 44 | 19 / 25 | 29 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
 | `limits-extra.batch` | 9 | 5 / 4 | 5 | deep binders, 4097 runs, 33 parameters, hundreds of `is`, Decimals of extreme exponents |
 | `boundaries.batch` | 49 | 40 / 9 | 114 | the edges of an implementation's fast path (§6.5, §7.2, §7.4, §9.6): numbers around 2^53, 2^62 and 2^63 as defaults, range ends and results, long texts of the schema on short values, a clause without operations beside a dear tag clause, twenty captures open at once |
-| **Total** | **898** | **436 / 462** | **1707** (511 `=`) | |
+| **Total** | **952** | **447 / 505** | **1732** (532 `=`) | |
 
 ## Where the expected output comes from
 

@@ -18,6 +18,9 @@ import "../../test-suite/valid/bom.hash" as valid_bom_hash : List(U8)
 import "../../test-suite/valid/bytes.haus" as valid_bytes : List(U8)
 import "../../test-suite/valid/bytes.canonical" as valid_bytes_canonical : List(U8)
 import "../../test-suite/valid/bytes.hash" as valid_bytes_hash : List(U8)
+import "../../test-suite/valid/comments-deep.haus" as valid_comments_deep : List(U8)
+import "../../test-suite/valid/comments-deep.canonical" as valid_comments_deep_canonical : List(U8)
+import "../../test-suite/valid/comments-deep.hash" as valid_comments_deep_hash : List(U8)
 import "../../test-suite/valid/comments-tabs-crlf.haus" as valid_comments_tabs_crlf : List(U8)
 import "../../test-suite/valid/comments-tabs-crlf.canonical" as valid_comments_tabs_crlf_canonical : List(U8)
 import "../../test-suite/valid/comments-tabs-crlf.hash" as valid_comments_tabs_crlf_hash : List(U8)
@@ -541,6 +544,18 @@ expect ConformanceTest.hash(valid_bytes) == valid_bytes_hash
 
 # valid/bytes.haus, streamed
 expect ConformanceTest.streams(valid_bytes)
+
+# valid/comments-deep.haus
+expect ConformanceTest.run(valid_comments_deep) == "[{\"num\":\"1\"}]"
+
+# valid/comments-deep.canonical
+expect ConformanceTest.canonical(valid_comments_deep) == valid_comments_deep_canonical
+
+# valid/comments-deep.hash
+expect ConformanceTest.hash(valid_comments_deep) == valid_comments_deep_hash
+
+# valid/comments-deep.haus, streamed
+expect ConformanceTest.streams(valid_comments_deep)
 
 # valid/comments-tabs-crlf.haus
 expect ConformanceTest.run(valid_comments_tabs_crlf) == "[{\"num\":\"1\"}]"

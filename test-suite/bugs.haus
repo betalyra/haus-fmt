@@ -896,3 +896,16 @@
   everywhere: ["test-suite/schema/variants.cases.haus#a payload that lists `_tag`: its fields are the variant's own"],
   own: ["typescript/packages/effect/test/level-places.test.ts#Odd{_tag:A,value:1}"],
 },
+{
+  bug: "In generated code, a case whose argument is a type parameter became a record case when a spread copied it from an instance with a record",
+  in: [Rust, Roc],
+  kind: HostTypes,
+  everywhere: ["test-suite/schema/spreads.cases.haus#Err { type: \"CopiedDisc\", input: C { r: \"x\" }", "test-suite/json/schema-based.cases.haus#a case copied by a spread stays positional"],
+},
+{
+  bug: "The code generated for an alias that doesn't use its type parameter didn't compile",
+  in: [Rust],
+  kind: HostTypes,
+  own: ["rust/haus-build/tests/errors.rs#type Tag a = Int"],
+  why: "Only Rust refuses an unused type parameter.",
+},

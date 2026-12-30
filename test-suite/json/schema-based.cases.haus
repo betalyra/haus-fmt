@@ -358,3 +358,23 @@ Ok { type: "Hollow", input: Full { x: 1 }, output: Full {}, json: "{\"_tag\": \"
 Ok { type: "Hollow", input: Bare, json: "{\"_tag\": \"Bare\"}" },
 Ok { type: "OnlyHollow", input: Full {}, json: "{\"_tag\": \"Full\"}" },
 Err { type: "OnlyHollow", json: "\"Full\"", code: "type-mismatch", path: "$" },
+
+// ── a Maybe of three levels through a generic alias ──
+Ok { type: "Opt3", input: None, json: "null" },
+Ok { type: "Opt3", input: Some(None), json: "{\"_tag\": \"None\"}" },
+Ok { type: "Opt3", input: Some(Some(None)), json: "{\"_tag\": \"Some\", \"value\": null}" },
+Ok { type: "Opt3", input: Some(Some(Some(5))), json: "{\"_tag\": \"Some\", \"value\": 5}" },
+
+// ── a case copied by a spread stays positional ──
+Ok { type: "CopiedDisc", input: C { r: 1.5 }, json: "{\"_tag\": \"C\", \"value\": {\"r\": 1.5}}" },
+
+// ── an integer in a string with an exponent beyond the limit: not an integer's text, whatever its size ──
+Err { type: "Big", json: "\"1e7000\"", code: "not-an-integer", path: "$" },
+Err { type: "I64", json: "\"1e7000\"", code: "not-an-integer", path: "$" },
+Err { type: "U64", json: "\"1e7000\"", code: "not-an-integer", path: "$" },
+
+// ── a std/time string is at the string itself, not at `$[0]` ──
+Err { type: "Day", json: "\"2026-02-30\"", code: "invalid-time", path: "$" },
+Err { type: "Day", json: "20260230", code: "type-mismatch", path: "$" },
+Err { type: "Day", json: "{\"_tag\": \"Date\", \"value\": \"2026-02-28\"}", code: "type-mismatch", path: "$" },
+Err { type: "SecretDay", json: "\"2026-02-30\"", code: "invalid-secret", path: "$" },

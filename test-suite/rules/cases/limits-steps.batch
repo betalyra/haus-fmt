@@ -1230,3 +1230,60 @@ type T = closed < T String >
   bad T("b")
 === expected
 00043 load err rule-too-large
+
+=== rules two readers around a type without a rule: 32 + 0 + 32 steps (rules.md §7.5)
+chars c = "a" | "b"
+type T0 = closed < T0 String >
+  by "test"
+  where T0(s): s is c* "a" c*14 otherwise "m0"
+  ok  T0("a")
+  bad T0("b")
+type T1 = closed < T1 T0 >
+type T2 = closed < T2 T1 >
+  by "test"
+  where T2(T1(T0(s))): s is c* "b" c*14 otherwise "m2"
+  ok  T2(T1(T0("a")))
+  bad T2(T1(T0("b")))
+=== cases
+=T2 543228543128543028226162616261626162616261626162616222292929 T2(T1(T0("abababababababab")))
+=T2 543228543128543028226261626162616261626162616261626122292929 T2(T1(T0("babababababababa")))
+=== expected
+00044 load ok
+00044 0 at $[0][0] 6d30
+00044 1 no 6d32
+
+=== rules ... 34 + 0 + 34
+chars c = "a" | "b"
+type T0 = closed < T0 String >
+  by "test"
+  where T0(s): s is c* "a" c*15 otherwise "m0"
+  ok  T0("a")
+  bad T0("b")
+type T1 = closed < T1 T0 >
+type T2 = closed < T2 T1 >
+  by "test"
+  where T2(T1(T0(s))): s is c* "b" c*15 otherwise "m2"
+  ok  T2(T1(T0("a")))
+  bad T2(T1(T0("b")))
+=== expected
+00045 load err rule-too-large
+
+=== rules two readers around a type whose rule skips the argument: 40 + 0 + 40 steps
+chars c = "a" | "b"
+type T0 = closed < T0 String >
+  by "test"
+  where T0(s): s is c* "a" c*18 otherwise "m0"
+  ok  T0("a")
+  bad T0("b")
+type T1 = closed < T1 T0 >
+  by "test"
+  where T1(_): 1 == 1
+  ok  T1(T0("a"))
+  bad T1(T0("b"))
+type T2 = closed < T2 T1 >
+  by "test"
+  where T2(T1(T0(s))): s is c* "b" c*18 otherwise "m2"
+  ok  T2(T1(T0("a")))
+  bad T2(T1(T0("b")))
+=== expected
+00046 load err rule-too-large

@@ -629,4 +629,46 @@ Types := [].{
 	encode_aliased20 : Aliased20, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_aliased20 = |v, e| Encode.list(v, e, encode_a1)
 
+	## recursion guarded by a map's values, and by the field of a generic type (§9.9)
+	##
+	## haus type `./types#MapTree`.
+	MapTree := [MapTree(List((Str, MapTree)))]
+
+	decode_map_tree : Value -> Try(MapTree, Decode.Error)
+	decode_map_tree = |v| Decode.within_depth(v, read_value_map_tree)
+
+	read_value_map_tree : Value -> Try(MapTree, Decode.Error)
+	read_value_map_tree = |v| Ok(MapTree(Decode.map(v, read_value_map_tree)?))
+
+	encode_map_tree : MapTree, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_map_tree = |v, e| match v {
+		MapTree(x) => Encode.map(x, e, encode_map_tree)
+	}
+
+	## haus type `./types#InField`.
+	InField(a) : { v : [Missing, Present(a)] }
+
+	decode_in_field : Value, (Value -> Try(a, Decode.Error)) -> Try(InField(a), Decode.Error)
+	decode_in_field = |v, decode_a| {
+		fs = Decode.strict_record(v)?
+		Ok({ v: Decode.optional_field(fs, "v", decode_a)? })
+	}
+
+	encode_in_field : InField(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_in_field = |v, e, encode_a| Encode.record(e, [("v", Encode.optional(v.v, encode_a))])
+
+	## haus type `./types#FieldLoop`.
+	FieldLoop := [FieldLoop(InField(FieldLoop))]
+
+	decode_field_loop : Value -> Try(FieldLoop, Decode.Error)
+	decode_field_loop = |v| Decode.within_depth(v, read_value_field_loop)
+
+	read_value_field_loop : Value -> Try(FieldLoop, Decode.Error)
+	read_value_field_loop = |v| Ok(FieldLoop(decode_in_field(v, read_value_field_loop)?))
+
+	encode_field_loop : FieldLoop, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_field_loop = |v, e| match v {
+		FieldLoop(x) => encode_in_field(x, e, encode_field_loop)
+	}
+
 }

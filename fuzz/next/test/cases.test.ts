@@ -15,13 +15,13 @@ const TIMES = [
   [536646, "69ab08575473ce2cbf7c18326fd02afee38e0746836f93a493caa54094b35739"],
 ] as const
 const TEXTS = [
-  [7, "525bcc2fc3bfeb6d552df91f091008d5e25ec760aa0ffc31a864bc0d76a3e116"],
-  [536646, "887b6beca0b40058cc250e0887e49d6f3d77d72c52bb29c94d183519f52a21b7"],
+  [7, "4302ca958d87f4b53eca0bd1c6306a6095f2cce4debbd3acc9cd5c138cb03422"],
+  [536646, "b0f60a4bb75a6311a19ba8b898ba0c2b372ee4ba08c64156df9cd2b5b70e43e1"],
 ] as const
 /** Of 5000 documents, in batches of 1000: indentation, width, whether a stream, and the text in hex. */
 const DOCUMENTS = [
-  [7, "640668d17831dfea7ed5efbb4562ee7a7694549475485d163ee918eafc6437d1"],
-  [536646, "ed29578ef81fea9ad4d87354168c045473a2658d92858373c5b063fc1ef2836b"],
+  [7, "4baf17e8aeae4cfaf997bf25861ff5878f4c47e5f66388dd20641f77f35be987"],
+  [536646, "41a5e68e7f9e17d6e175f09ed5f3d422b29d50f7bf0cc45827e6ce83f127eeb6"],
 ] as const
 const SHORT_TEXTS = "b491d019d6b2f7fbdb312ee6f257e679df3c235e4bdcdee2e1ab3d4099720a78"
 
