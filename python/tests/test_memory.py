@@ -1,5 +1,5 @@
 """The memory that values and schemas hold (spec §7, "Memory"), as `tracemalloc` counts it: what Python allocated and
-still holds, whoever asked for it. The shapes are those of fuzz/src/worst.ts.
+still holds, whoever asked for it. The shapes are those of fuzz/src/plain/worst-cells.ts.
 
 The native core's results are Python objects too, which `tracemalloc` sees. What Rust allocates for itself it doesn't:
 what is left of that once a call returns is a table of at most 4096 names, and a plan of each type decoded with.

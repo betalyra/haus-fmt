@@ -237,7 +237,7 @@ Numbers from a laptop vary with what else runs on it. The published speed number
 | `run.sh` | in a checkout: install, fetch, convert, build, then each language's speed benchmark and the report, per round; writes `bench/results/<date>-<commit>/` ([the files](#the-result-files)) |
 | `size.sh` | in a checkout, on any machine: bytes, compressed bytes and tokens; writes `bench/results/size-<date>-<commit>/` |
 | `remote.sh` | on your machine: creates the server (`hcloud`, `cloud-init.yaml` installs Docker), ships the commit (`git archive`), builds the image, runs `run.sh` in it, copies `bench/results/` back and deletes the server, also on failure or Ctrl-C |
-| `worst.sh` | in a checkout: the dearest inputs that the limits allow (`fuzz/src/worst.ts`): the time for a step of the spec's cost model and the memory for a character, for each language of the image; writes `bench/results/worst-<date>-<commit>/` |
+| `worst.sh` | in a checkout: the dearest inputs that the limits allow (`fuzz/src/plain/worst.ts`): the time for a step of the spec's cost model and the memory for a character, for each language of the image; writes `bench/results/worst-<date>-<commit>/` |
 | `remote.env` | not committed (git-ignored): your own, one line with the 1Password reference of the Hetzner API token (Read & Write, made in the project's Security → API tokens), `HCLOUD_TOKEN="op://<vault>/<item>/<field>"`, for `op run` |
 
 ```sh

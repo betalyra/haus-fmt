@@ -20,7 +20,7 @@ import org.hausfmt.Value;
  *
  * <ul>
  *   <li>{@code --build}: each line builds a value with the constructors (spec §11, "Values built in
- *       code"; fuzz/src/build.ts has the instructions) and writes it: {@code err CODE} if a
+ *       code"; fuzz/README.md, "Values built in code" has the instructions) and writes it: {@code err CODE} if a
  *       constructor rejects it, else {@code ok C H W}, the canonical form (hex of UTF-8), the hash
  *       and the compact writer's text (hex), each {@code !CODE} if it fails. Text is hex of
  *       generalized UTF-8: a lone surrogate's three bytes are that surrogate in a String.
@@ -28,7 +28,7 @@ import org.hausfmt.Value;
  *       none), loaded with {@code Schema.load} and no packages: {@code ok OWN IMPORTED} (type names,
  *       sorted, joined by {@code ,}; {@code -} for none) or {@code err CODE}.
  *   <li>{@code --strings}: each line is {@code KIND HEX}, a String as hex of its UTF-16 code units,
- *       through the APIs that take a String (fuzz/src/strings.ts has the kinds and outcomes).
+ *       through the APIs that take a String (fuzz/README.md, "String APIs" has the kinds and outcomes).
  * </ul>
  */
 final class ApiModes {

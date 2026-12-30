@@ -7,7 +7,7 @@
 
     /// The memory that values and schemas hold: what malloc has given out for them and not got back, its rounding
     /// included. The input text isn't counted, a copy of it that the result keeps is. The shapes are those of
-    /// fuzz/src/worst.ts.
+    /// fuzz/src/plain/worst-cells.ts.
     ///
     /// The limits are at most twice what was measured. To measure again, run `swift test --filter MemoryTests`:
     /// each cell prints what it holds.

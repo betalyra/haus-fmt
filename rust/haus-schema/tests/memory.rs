@@ -111,7 +111,7 @@ fn judge(over: &mut String, what: &str, held: usize, peak: usize, size: usize, u
 
 /// Bytes held for each character of a text of 512 Ki characters by its value,
 /// and by what decoding it gives (the value dropped); the text isn't counted.
-/// The shapes are those of fuzz/src/worst.ts.
+/// The shapes are those of fuzz/src/plain/worst-cells.ts.
 #[test]
 fn values_hold_little_for_each_character() {
     const TEXT: usize = 1 << 19;
@@ -149,7 +149,7 @@ fn values_hold_little_for_each_character() {
 }
 
 /// Bytes held by a loaded schema for each point of its load cost (spec §14),
-/// at about a quarter of the budget. The shapes are those of fuzz/src/worst.ts.
+/// at about a quarter of the budget. The shapes are those of fuzz/src/plain/worst-cells.ts.
 #[test]
 fn schemas_hold_little_for_each_point_of_their_cost() {
     let _alone = alone();

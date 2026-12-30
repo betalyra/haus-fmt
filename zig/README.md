@@ -458,7 +458,4 @@ writers (`--write`; both with `--stream`, the stream option of spec §11, which
 ABI's builders), `--build-value FILE` (Zig's constructors, `haus.values`),
 `--imports FILE` and `--rule FILE` (the types of the built-in `@haus-fmt/money`,
 `@haus-fmt/geo`, `@haus-fmt/net` and `std/uuid`, their rules in their schemas); `--time FILE`
-checks std/time's strings with the rule engine. It is registered as `zig` and `zig-stream` in
-`fuzz/src/runners.ts` and `fuzz/src/format.ts`, as `zig` in `schema.ts`,
-`schema-check.ts`, `time.ts`, `json.ts`, `imports.ts` and `rules.ts`, and as
-`zig` and `zig-value` in `build.ts`.
+checks std/time's strings with the rule engine. The fuzzer calls it `zig`, and `zig-value` for `--build-value`.

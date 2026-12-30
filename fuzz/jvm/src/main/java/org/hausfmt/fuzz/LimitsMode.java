@@ -17,7 +17,7 @@ import org.hausfmt.Value;
 import org.hausfmt.ValueReader;
 
 /**
- * The limits fuzzer's mode (fuzz/src/limits.ts), {@code --limits FILE}: a case a line, {@code DEPTH
+ * The limits fuzzer's mode (fuzz/README.md, "Limits"), {@code --limits FILE}: a case a line, {@code DEPTH
  * NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX}, each with limits of its own (spec §7). KIND says what
  * is done with the bytes: {@code parse} (one value), {@code stream} (in pieces), {@code json-read}
  * and {@code json-lines} (self-describing JSON), {@code json-import}, or {@code write}: parsed with

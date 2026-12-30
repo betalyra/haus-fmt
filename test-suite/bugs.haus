@@ -5,13 +5,13 @@
   bug: "Two mistakes in two clauses of one rule: a pattern with too many steps was reported before an ambiguous one of a later clause, as the steps were checked clause by clause",
   in: [Lean, Blood, Python, Zig],
   kind: Places,
-  everywhere: ["test-suite/rules/cases/error-order.batch#an ambiguous pattern of a later clause beats the steps of an earlier one", "fuzz/next/src/grammar/two-mistakes.ts#const MISTAKES"],
+  everywhere: ["test-suite/rules/cases/error-order.batch#an ambiguous pattern of a later clause beats the steps of an earlier one", "fuzz/src/grammar/two-mistakes.ts#const MISTAKES"],
 },
 {
   bug: "An entry file `order` that imports `./order` (`order.schema.haus`) gave the types of both files the same ids: the spec didn't say what happens",
   in: [Spec, Rust],
   kind: Packages,
-  everywhere: ["test-suite/packages/cases.haus#entry-id-of-an-import", "fuzz/next/src/api/import-lists.ts#const entryIds"],
+  everywhere: ["test-suite/packages/cases.haus#entry-id-of-an-import", "fuzz/src/api/import-lists.ts#const entryIds"],
 },
 {
   bug: "A stream that starts with `#haus` was read on to the next comma, so a small limit gave `text-too-long` instead of `version-directive`: the spec named no early end there",
@@ -29,21 +29,21 @@
   bug: "A word of the rule language where a type belongs (`{ x: digit }`) was read as a type parameter: `unknown-parameter`, not `schema-syntax`",
   in: [Zig],
   kind: Grammar,
-  everywhere: ["test-suite/schema/invalid/parameter-open-used.schema.haus#open", "fuzz/next/src/modes/schema-lists.ts#const NOT_PARAMETERS"],
+  everywhere: ["test-suite/schema/invalid/parameter-open-used.schema.haus#open", "fuzz/src/modes/schema-lists.ts#const NOT_PARAMETERS"],
 },
 {
   bug: "A `root` option that names the entry file itself was `import-not-found`, not `import-outside-root`",
   in: [TypeScript, Effect, Go],
   kind: Packages,
   own: ["typescript/packages/haus/test/read.test.ts#a root that is the entry file itself", "go/schema/security_test.go#The entry file itself is no directory"],
-  everywhere: ["fuzz/next/src/api/import-lists.ts#const ROOTS"],
+  everywhere: ["fuzz/src/api/import-lists.ts#const ROOTS"],
 },
 {
   bug: "A package of a folder whose `schema.haus` is a link or a directory was not found, where an import that reaches it must be `package-path`",
   in: [TypeScript, Effect],
   kind: Packages,
   own: ["typescript/packages/haus/test/read.test.ts#a package of a folder whose schema.haus is no regular file"],
-  everywhere: ["fuzz/next/src/api/import-lists.ts#link(\"v/p/schema.haus\""],
+  everywhere: ["fuzz/src/api/import-lists.ts#link(\"v/p/schema.haus\""],
 },
 {
   bug: "`undefined` for a field of type `Any` was left out when written, so the type refused its own output",
@@ -56,7 +56,7 @@
   bug: "Schema files with `_` before an argument (`_ Int`), or an attribute before `...` without a name, were `schema-syntax`: the check for them came only after the whole file had parsed",
   in: [Rust, Go, Swift, Jvm],
   kind: Grammar,
-  everywhere: ["test-suite/schema/invalid/underscore-type-argument.schema.haus#_ Int", "test-suite/schema/invalid/attribute-on-spread-no-name.schema.haus#@deprecated ...", "fuzz/next/src/main.ts#Every small schema file"],
+  everywhere: ["test-suite/schema/invalid/underscore-type-argument.schema.haus#_ Int", "test-suite/schema/invalid/attribute-on-spread-no-name.schema.haus#@deprecated ...", "fuzz/src/main.ts#Every small schema file"],
 },
 {
   bug: "`...` before a keyword or a word of the rule language (`...closed`, `...in`) was `schema-syntax`, not `row-parameter`",
@@ -68,14 +68,14 @@
   bug: "A case with an empty record (`< A {} >`) was taken for one without a payload: `A` was accepted, and `A {}` refused",
   in: [Effect],
   kind: HostTypes,
-  everywhere: ["test-suite/schema/variants.cases.haus#a case with an empty record takes a record", "fuzz/next/src/values/value-lists.ts#smallTypes"],
+  everywhere: ["test-suite/schema/variants.cases.haus#a case with an empty record takes a record", "fuzz/src/values/value-lists.ts#smallTypes"],
   own: ["typescript/packages/effect/test/type-forms.test.ts#a case with an empty record"],
 },
 {
   bug: "A Maybe inside itself (`type T = Maybe T`) was `null` in schema-based JSON under another name of it (`type Used = T`), where it must be tagged",
   in: [Effect],
   kind: HostTypes,
-  everywhere: ["test-suite/json/schema-based.cases.haus#a Maybe inside itself, by other names", "fuzz/next/src/values/value-lists.ts#smallTypes"],
+  everywhere: ["test-suite/json/schema-based.cases.haus#a Maybe inside itself, by other names", "fuzz/src/values/value-lists.ts#smallTypes"],
   own: ["typescript/packages/effect/test/type-forms.test.ts#a Maybe inside itself"],
 },
 {
@@ -95,32 +95,32 @@
   bug: "Loading a schema copied a type's name for each of its instances, to name it in a message that is hardly ever written",
   in: [Blood],
   kind: Cost,
-  everywhere: ["fuzz/src/scaling.ts#n instances of a type whose name has 16·n characters"],
+  everywhere: ["fuzz/src/plain/scaling.ts#n instances of a type whose name has 16·n characters"],
   own: ["blood/load_cost_tests.blood#a type's name isn't copied for each of its instances"],
 },
 {
   bug: "In a stream, a carriage return without a line feed after the quotes that open a block string counted for the text limit, though the item ends before it",
   in: [Blood, Zig],
   kind: Texts,
-  everywhere: ["test-suite/stream/limits.cases.haus#nor does it count: three characters before it", "fuzz/src/limits-gen.ts#The short texts, also after the quotes"],
+  everywhere: ["test-suite/stream/limits.cases.haus#nor does it count: three characters before it", "fuzz/src/plain/limits-gen.ts#The short texts, also after the quotes"],
 },
 {
   bug: "A `\\u` escape without four hex digits in JSON was reported after its backslash, or, as the second of a pair, at the first one",
   in: [TypeScript, Rust, Python, Go, Swift, Jvm, Roc],
   kind: Places,
-  everywhere: ["test-suite/limits/cases.haus#an escape: its own backslash", "fuzz/src/json-texts.ts#Short JSON texts"],
+  everywhere: ["test-suite/limits/cases.haus#an escape: its own backslash", "fuzz/src/plain/json-texts.ts#Short JSON texts"],
 },
 {
   bug: "A JSON number that breaks off (`-`, `1.`, `1e`) was reported where the digit is missing, not at its first character",
   in: [TypeScript, Python, Go, Swift, Jvm, Zig],
   kind: Places,
-  everywhere: ["test-suite/limits/cases.haus#a number that breaks off", "fuzz/src/json-texts.ts#Short JSON texts"],
+  everywhere: ["test-suite/limits/cases.haus#a number that breaks off", "fuzz/src/plain/json-texts.ts#Short JSON texts"],
 },
 {
   bug: "A blank first line of JSON Lines, or a second byte order mark there, was reported at column 1 whatever came before",
   in: [TypeScript, Zig],
   kind: Places,
-  everywhere: ["test-suite/limits/cases.haus#in a line of JSON Lines", "fuzz/src/json-texts.ts#Short JSON texts"],
+  everywhere: ["test-suite/limits/cases.haus#in a line of JSON Lines", "fuzz/src/plain/json-texts.ts#Short JSON texts"],
 },
 {
   bug: "An error in the text of a JSON Lines line had the line's index as its path, and not `$`",
@@ -144,7 +144,7 @@
   bug: "A string cut by a line break right after its opening quote was reported as the invalid UTF-8 that came after it",
   in: [Python],
   kind: Texts,
-  everywhere: ["test-suite/stream/limits.cases.haus#the line break has ended the item", "fuzz/src/short-texts.ts#Every text of up to three"],
+  everywhere: ["test-suite/stream/limits.cases.haus#the line break has ended the item", "fuzz/src/plain/short-texts.ts#Every text of up to three"],
 },
 {
   bug: "A second byte order mark at the start of a stream was skipped like the first",
@@ -165,7 +165,7 @@
   kind: Secrets,
   everywhere: [
     "test-suite/json/schema-based.cases.haus#an error inside is at the secret",
-    "fuzz/src/json-gen.ts#export function slipJ",
+    "fuzz/src/plain/json-gen.ts#export function slipJ",
   ],
   own: ["blood/json_map_tests.blood#an error in a Secret is at the secret, no key of its value named"],
 },
@@ -175,14 +175,14 @@
   kind: ExactNumbers,
   everywhere: [
     "test-suite/rules/cases/boundaries.batch#-2^63 and 2^63 - 1 in a set are integers of 64 bits",
-    "fuzz/src/rule-list.ts#sets",
+    "fuzz/src/plain/rule-list.ts#sets",
   ],
 },
 {
   bug: "Empty JSON Lines were read with a depth limit that isn't supported",
   in: [Rust, Blood, Roc],
   kind: Limits,
-  everywhere: ["test-suite/limits/cases.haus#a depth that isn't supported is refused", "fuzz/src/limits.ts#the complete list"],
+  everywhere: ["test-suite/limits/cases.haus#a depth that isn't supported is refused", "fuzz/src/plain/limits-gen.ts#the complete list"],
   own: [
     "rust/haus/tests/limits.rs#json_lines_check_their_limits_also_without_a_line",
     "blood/json_map_tests.blood#from_haus_json_lines validates limits even on empty",
@@ -219,7 +219,7 @@
   bug: "An exponent of ten digits was refused whatever the limit",
   in: [Jvm, Go],
   kind: Limits,
-  everywhere: ["fuzz/src/limits.ts#the complete list"],
+  everywhere: ["fuzz/src/plain/limits-gen.ts#the complete list"],
   own: [
     "jvm/haus/src/test/java/org/hausfmt/LimitsTest.java#anExponentLimitCanHaveTenDigits",
     "go/api_test.go#\"1e1000000000\", Limits{MaxExponent: 999999999}",
@@ -242,7 +242,7 @@
   bug: "`mod` near 2^53, and the digits of the 48 integers below it, were rounded",
   in: [TypeScript],
   kind: ExactNumbers,
-  everywhere: ["fuzz/src/rule-list.ts#2^53"],
+  everywhere: ["fuzz/src/plain/rule-list.ts#2^53"],
   own: ["typescript/packages/haus/test/rules-exact.test.ts#mod by a modulus near 2^53 stays exact"],
 },
 {
@@ -274,7 +274,7 @@
   in: [Python, Roc],
   kind: Cost,
   everywhere: [
-    "fuzz/src/scaling.ts#variant: \"schema-texts\"",
+    "fuzz/src/plain/scaling.ts#variant: \"schema-texts\"",
     "test-suite/rules/cases/boundaries.batch#long texts of the schema cost nothing for a short value",
     "fuzz/rules/costly.schema.haus#type Texts = closed < T String >",
   ],
@@ -353,7 +353,7 @@
   bug: "Thirty captures on a long text kept every path that had ended: over 12 GB of memory",
   in: [Go],
   kind: Cost,
-  everywhere: ["fuzz/src/scaling.ts#variant: \"live-captures\""],
+  everywhere: ["fuzz/src/plain/scaling.ts#variant: \"live-captures\""],
   own: ["go/schema/rulelang_dfa_test.go#TestCrossingsOfEndedPathsAreDropped"],
 },
 {
@@ -384,7 +384,7 @@
   bug: "A record that is a tag's only argument counted as a level of its own: values at the depth limit were refused",
   in: [TypeScript, Rust, Go, Swift, Jvm],
   kind: Depth,
-  everywhere: ["fuzz/src/json-depth.ts#[\"{ variant: Named(X) }\", 1]"],
+  everywhere: ["fuzz/src/plain/json-depth.ts#[\"{ variant: Named(X) }\", 1]"],
   own: [
     "typescript/packages/haus/test/json-depth.test.ts#the depth limit of schema-based JSON",
     "rust/haus-build-tests/tests/levels.rs#json_is_read_to_the_depth_of_its_haus_value",
@@ -398,7 +398,7 @@
   in: [TypeScript, Python, Go, Swift, Jvm],
   kind: Depth,
   everywhere: [
-    "fuzz/src/json-depth.ts#const BOTTOMS",
+    "fuzz/src/plain/json-depth.ts#const BOTTOMS",
     "test-suite/json/schema-based.cases.haus#its payload counts a level, an empty array or record too",
   ],
   own: [
@@ -444,7 +444,7 @@
   bug: "In JSON, invalid UTF-8 was reported before the text limit, and a byte order mark wasn't counted for the place",
   in: [Blood],
   kind: Texts,
-  everywhere: ["fuzz/src/limits-gen.ts#bad(`${BOM}123456`)", "test-suite/limits/cases.haus#{ do: ImportJson, maxTextLength: 5"],
+  everywhere: ["fuzz/src/plain/limits-gen.ts#bad(`${BOM}123456`)", "test-suite/limits/cases.haus#{ do: ImportJson, maxTextLength: 5"],
   own: ["blood/security_tests.blood#JSON: characters are counted before invalid bytes"],
 },
 {
@@ -501,7 +501,7 @@
   in: [Effect],
   kind: Cost,
   own: ["typescript/packages/effect/test/wide-records.test.ts#640 million visits if each record asked for each field"],
-  why: "fuzz/src/scaling.ts has it for the other bindings (field/wide/decode), and doesn't run Effect",
+  why: "fuzz/src/plain/scaling.ts has it for the other bindings (field/wide/decode), and doesn't run Effect",
 },
 {
   bug: "The members of a union were tried one by one: 4000 literals for each value, or two structs at each level, which doubles the work",
@@ -719,8 +719,8 @@
   in: [Blood],
   kind: Cost,
   everywhere: [
-    "fuzz/src/scaling.ts#n variants spread a case of n arguments, which each copy shares",
-    "fuzz/src/scaling.ts#n spreads of a record without fields in a generic type with n instances",
+    "fuzz/src/plain/scaling.ts#n variants spread a case of n arguments, which each copy shares",
+    "fuzz/src/plain/scaling.ts#n spreads of a record without fields in a generic type with n instances",
   ],
 },
 {

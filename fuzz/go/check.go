@@ -1,6 +1,6 @@
 package main
 
-// The schema-file fuzzer (`main.ts --schema-check`): lines `HEX`, a schema
+// The schema-file fuzzer (fuzz/README.md, "Schema files"): lines `HEX`, a schema
 // file's bytes as hex. Each is read by schema.Parse (which imports std/time
 // and packages, but no files, and is given no packages but the official
 // ones, built in): `ok` if it is a

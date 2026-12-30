@@ -1,4 +1,4 @@
-// The limits fuzzer's mode (fuzz/src/limits.ts), `swift-runner --limits FILE`:
+// The limits fuzzer's mode (fuzz/README.md, "Limits"), `swift-runner --limits FILE`:
 // a case a line, `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`, each with
 // limits of its own (spec §7). KIND says what is done with the bytes: `parse`
 // (one value), `stream` (in pieces), `json-read` and `json-lines`

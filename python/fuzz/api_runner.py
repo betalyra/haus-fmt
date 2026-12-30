@@ -1,7 +1,7 @@
 """The Python runner of the build, import and string-API fuzzers (fuzz/README.md).
 
 `api_runner.py --build FILE`: each line builds a value with the constructors
-(spec §11, "Values built in code"; fuzz/src/build.ts has the instructions) and
+(spec §11, "Values built in code"; fuzz/README.md, "Values built in code" has the instructions) and
 writes it: `err CODE` if a constructor rejects it, else `ok C H W`, the
 canonical form (hex of UTF-8), the hash and the compact writer's text (hex),
 each `!CODE` if it fails. Text is hex of generalized UTF-8: a lone surrogate's
@@ -12,7 +12,7 @@ three bytes are that surrogate in a `str`.
 IMPORTED` (type names, sorted, joined by `,`; `-` for none) or `err CODE`.
 
 `api_runner.py --strings FILE`: each line is `KIND HEX`, a `str` as hex of its
-UTF-16 code units, through the APIs that take a `str` (fuzz/src/strings.ts
+UTF-16 code units, through the APIs that take a `str` (fuzz/README.md, "String APIs"
 has the kinds and outcomes).
 """
 

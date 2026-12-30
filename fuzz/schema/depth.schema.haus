@@ -1,4 +1,4 @@
-/// Every way a value holds another one, for the depth limit (fuzz/src/json-depth.ts).
+/// Every way a value holds another one, for the depth limit (fuzz/src/plain/json-depth.ts).
 import std/time (Date)
 import std/uuid (Uuid)
 

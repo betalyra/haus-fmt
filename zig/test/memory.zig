@@ -1,7 +1,7 @@
 //! The memory that values and schemas hold: the bytes that the library
 //! allocated and hasn't freed when it returns. The input text isn't counted,
 //! the copy of it that a value keeps is. The shapes are those of
-//! fuzz/src/worst.ts. Run by `zig build test`.
+//! fuzz/src/plain/worst-cells.ts. Run by `zig build test`.
 //!
 //! The limits are at most twice what was measured. To measure again, run
 //! this program: it prints what each cell holds. It runs deep_payload.zig too.

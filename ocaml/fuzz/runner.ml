@@ -20,7 +20,7 @@
    Every mode's error is err LINE COLUMN CODE REASON, 0 0 where there is no place.
 
    Values are printed in the fuzzer's JSON encoding (num, bytes, rec, tag,
-   args: the suite's keys without their underscore, as fuzz/src/runners.ts). *)
+   args: the suite's keys without their underscore, as fuzz/README.md, "The line formats"). *)
 
 open Haus
 
@@ -79,7 +79,7 @@ let schema_check file =
       print_endline line)
     (lines file)
 
-(* --limits FILE (fuzz/src/limits.ts): each case with limits of its own. KIND says
+(* --limits FILE (fuzz/README.md, "Limits"): each case with limits of its own. KIND says
    what is done with the bytes: parse (one value), stream (in pieces) or write:
    parsed with the default limits, then encoded as an Any with the case's.
    PLACE is LINE:COLUMN in haus text, else the path. No JSON here: skip. *)

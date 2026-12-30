@@ -3,7 +3,7 @@
 # Roc rule engine, as one command:
 #
 #   node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh
-#   node fuzz/src/rule-diff.ts --runner roc="sh roc/scripts/rule-runner.sh" …
+#   node fuzz/src/main.ts rule-files --runners roc   # the fuzzer runs the two programs itself
 #
 # Roc loads no schema at run time (haus-gen compiles rules when it generates
 # a module), so the load side is Rust's: rule_compile (rust/haus-build/

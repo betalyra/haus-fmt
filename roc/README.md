@@ -251,7 +251,7 @@ load side from Rust (`rule_compile` in `rust/haus-build/examples`) and checks ev
 
 ```sh
 node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh
-node fuzz/src/rule-diff.ts --runners rust,roc
+node fuzz/src/main.ts rule-files --runners rust,roc
 ```
 
 ## Values

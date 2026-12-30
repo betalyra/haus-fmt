@@ -6,7 +6,7 @@ packages:
   - ../examples
   - ../editors/tree-sitter-haus
   - ../bench
-  - ../fuzz/next
+  - ../fuzz
 
 allowBuilds:
   esbuild: true

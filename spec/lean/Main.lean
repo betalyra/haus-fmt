@@ -61,7 +61,7 @@ import Lean.Data.Json
                                   `ok <canonical form>` or `err $ <code> <reason>`
     haus-ref --import-batch FILE         the same for the JSON import (spec §16.1)
     haus-ref --limits-batch FILE         each line `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`
-                                  with limits of its own (spec §7; fuzz/src/limits.ts): KIND is
+                                  with limits of its own (spec §7; fuzz/README.md, "Limits"): KIND is
                                   `parse` (one value), `stream`, `json-read`, `json-import`,
                                   `json-lines`, or `write` (parsed with the default limits, then
                                   built with the case's): `ok <canonical forms>`, a comma between
@@ -106,7 +106,7 @@ open Haus Lean
 
 /--
 The encoding the fuzzer compares parsers in (`suiteJson` in
-fuzz/src/runners.ts): self-describing JSON's forms (spec §16.2) without the
+fuzz/README.md, "The line formats"): self-describing JSON's forms (spec §16.2) without the
 underscores and without the envelope.
 -/
 partial def toJson : Value → Json
@@ -1004,7 +1004,7 @@ def runPackages (file : System.FilePath) (only : Option String) : IO UInt32 := d
   return if failed == 0 then 0 else 1
 
 /--
-`--packages-batch FILE`: the import fuzzer (`fuzz/src/imports.ts`). FILE holds
+`--packages-batch FILE`: the import fuzzer (fuzz/README.md, "Relative imports"). FILE holds
 cases in the package suite's format (their `expect` is ignored); for each
 one line: `ok` and the packages reached, `err CODE`, `skip` and why the
 reference can't run it, or `bad` and why the case can't be read.

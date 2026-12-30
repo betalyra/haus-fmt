@@ -1,5 +1,5 @@
 //! The Rust runner of the build fuzzer (fuzz/README.md, "Values built in
-//! code"): `build_runner FILE` reads lines of instructions (fuzz/src/build.ts),
+//! code"): `build_runner FILE` reads lines of instructions (fuzz/README.md, "Values built in code"),
 //! builds each value with the constructors (spec §11) and writes it: `err
 //! CODE` if a constructor rejects it, else `ok C H W`, the canonical form (hex
 //! of UTF-8), the hash and the compact writer's text (hex), each `!CODE` if

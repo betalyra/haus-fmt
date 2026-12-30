@@ -59,7 +59,7 @@ final class SchemaModes {
 
   /**
    * The schema file a line names, or null. A SUITE with a slash is a path from test-suite/schema,
-   * read when it is first used (the timing suite's matrix, fuzz/src/matrix.ts).
+   * read when it is first used (the timing suite's matrix, fuzz/README.md, "The scaling matrix").
    */
   private static Loaded suite(Map<String, Loaded> suites, String name) {
     if (!suites.containsKey(name) && name.contains("/")) {

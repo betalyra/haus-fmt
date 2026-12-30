@@ -60,7 +60,7 @@ lake build
 .lake/build/bin/haus-ref --format-options ../../test-suite/format/options.cases.haus  # the pretty layout's options (spec §11)
 .lake/build/bin/haus-ref --format-suite ../../test-suite/format  # the format suite with the standard formatter (spec §11)
 .lake/build/bin/haus-ref --format-batch pretty 2 80 DIR N  # the standard formatter for fuzz/: each file reformatted, as JSON
-.lake/build/bin/haus-rulelang DIR N               # the rule language's batch runner (fuzz/src/rule-diff.ts --runner lean=…)
+.lake/build/bin/haus-rulelang DIR N               # the rule language's batch runner (fuzz/README.md, "Rules")
 node ../../test-suite/rules/check.ts -- .lake/build/bin/haus-rulelang  # the rules suite (rules.md Appendix A)
 .lake/build/bin/haus-rulelang --report FILE…      # the compile report of each schema file (rules.md Appendix B)
 .lake/build/bin/haus-ref --packages-report ../../test-suite/packages/rules.haus  # the same for each case, with its imports
@@ -480,7 +480,7 @@ written by the formatter, which keeps source spellings (`0xFF`, `1_000`,
 them byte for byte on every input without those (60 of 70 compact and
 minimised files, 30 of 70 pretty files; PLAN.md L3, L5). The bindings'
 value writers are fuzzed against them (`haus-ref --write-batch`, `node
-fuzz/src/main.ts --format`, [`fuzz/README.md`](../../fuzz/README.md#formatters)).
+fuzz/src/main.ts format`, [`fuzz/README.md`](../../fuzz/README.md#formatters)).
 
 **About streams** (spec §6), in [`Haus/Stream/`](Haus/Stream). The model in
 [`Haus/Stream.lean`](Haus/Stream.lean) works like the readers of all three

@@ -12,7 +12,7 @@ import org.hausfmt.HausException;
 import org.hausfmt.StdTime;
 
 /**
- * The std/time fuzzer's mode (fuzz/src/time.ts), {@code jvm-runner --time FILE}: lines {@code TYPE
+ * The std/time fuzzer's mode (fuzz/README.md, "std/time"), {@code jvm-runner --time FILE}: lines {@code TYPE
  * HEX}, the text as hex UTF-8; prints {@code ok} if the text is a valid value of the std/time type
  * ({@link StdTime#check}), {@code no} if not, and {@code err invalid UTF-8} for bytes that aren't
  * UTF-8, as the Go runner does.

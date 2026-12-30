@@ -281,7 +281,7 @@ priv fn build_line(l: str) -> str {
 
 // ── the files of lines ──
 
-// ── limits of its own for each case (--limits, fuzz/src/limits.ts) ──
+// ── limits of its own for each case (--limits, fuzz/README.md, "Limits") ──
 
 priv fn limited_values(kind: str, data: [u8], i: u64, lim: haus.Limits) -> Vec<haus.Value> fails { haus.Error } {
     if kind == "stream" {

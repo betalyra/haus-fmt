@@ -1,1 +1,20 @@
-{ "name": "haus-fuzz", "private": true, "type": "module" }
+{
+  "name": "haus-fuzz",
+  "private": true,
+  "description": "The differential fuzzer, built with Effect (README.md). Never shipped",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --dir test --testTimeout 60000",
+    "lint": "effect-tsgo tsc@7.0.2 -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.0.6",
+    "@effect/tsgo": "0.69.0",
+    "@effect/vitest": "4.0.6",
+    "@types/node": "24.10.1",
+    "effect": "4.0.6",
+    "typescript": "5.9.3",
+    "vitest": "5.0.5"
+  }
+}

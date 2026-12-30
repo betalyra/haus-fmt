@@ -2,7 +2,7 @@
 // (fuzz/README.md, "Values built in code" and "Relative imports"), each a
 // FILE of lines, as the Go runner's:
 //
-//   swift-runner --build FILE    build instructions (fuzz/src/build.ts): `n:HEX` a number from
+//   swift-runner --build FILE    build instructions (fuzz/README.md, "Values built in code"): `n:HEX` a number from
 //                                a literal's text, `s:HEX` a string, `b:HEX` a byte string, `a:N`
 //                                an array of the N values that follow, `r:N` a record of N fields
 //                                (`k:HEX` and a value each), `v:HEX:N` a variant and its N
