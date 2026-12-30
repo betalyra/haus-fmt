@@ -901,6 +901,7 @@ impl<'a> Files<'a> {
                     Merged::Own(c) => Ok(Case {
                         tag: c.tag.clone(),
                         payload: c.payload.iter().map(|t| self.own(file, t, out)).collect::<Result<_>>()?,
+                        positional: c.positional,
                         pos: c.pos,
                         attrs: c.attrs.clone(),
                     }),
@@ -947,6 +948,14 @@ impl<'a> Files<'a> {
     /// A copy of the case `c`: the record it takes is written out, unless it is wide.
     fn case(&self, scope: Scope<'a>, c: &'a Case, out: &mut Out<'a>) -> Result<Case> {
         self.add(c.tag.len() + attributes_length(&c.attrs))?;
+        // Whether it is a record case is decided where it is written.
+        let positional = match c.payload.as_slice() {
+            [one @ (Ty::Name { .. } | Ty::Param { .. })] => {
+                let shape = |name: &str| self.origin(scope.file, name).ok().flatten().map(|o| o.shape);
+                record_case(one, shape).is_none()
+            }
+            _ => false,
+        };
         let payload = match c.payload.as_slice() {
             [record @ Ty::Record { closed, pos, .. }] => {
                 let members = self.members((scope, record))?;
@@ -966,6 +975,7 @@ impl<'a> Files<'a> {
         Ok(Case {
             tag: c.tag.clone(),
             payload,
+            positional,
             pos: self.pos(scope, c.pos, out),
             attrs: self.attrs(scope, &c.attrs, out),
         })

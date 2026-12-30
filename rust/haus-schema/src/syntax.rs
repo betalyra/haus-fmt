@@ -280,6 +280,9 @@ pub struct Case {
     pub tag: String,
     /// `Tag A B`: positional; `Tag { … }`: one record.
     pub payload: Vec<Ty>,
+    /// Set in a copy that a spread made, where a type parameter stood for the
+    /// one argument: no record case, whatever the argument is now (spec §15).
+    pub positional: bool,
     pub pos: usize,
     pub attrs: Vec<Attribute>,
 }
@@ -801,7 +804,7 @@ impl<'t> Parser<'t> {
             if self.starts_with("...") {
                 spreads.push(self.spread(&attrs, cases.len())?);
             } else if let Some(tag) = self.upper()? {
-                cases.push(Case { tag, payload: self.atoms()?, pos, attrs });
+                cases.push(Case { tag, payload: self.atoms()?, positional: false, pos, attrs });
             } else if !attrs.is_empty() {
                 return self.fail("a tag after the attributes");
             } else {

@@ -988,10 +988,9 @@ impl<'a> Gen<'a> {
             };
             return self.fail(def.pos, Code::InvalidParameter, reason);
         }
-        // An alias may leave one out, a struct or an enum may not.
+        // Neither a struct, an enum nor an alias may leave one out (E0392, E0091).
         let used = &self.used_params[def.name.as_str()];
-        let alias = matches!(def.ty, Ty::Name { .. }) && !self.cyclic.contains(def.name.as_str());
-        match def.params.iter().find(|p| !alias && !used.contains(p.as_str())) {
+        match def.params.iter().find(|p| !used.contains(p.as_str())) {
             Some(p) => {
                 let reason = format!(
                     "in {}, the type parameter `{p}` is not used, which Rust doesn't allow: remove it",
@@ -1303,7 +1302,7 @@ impl<'a> Gen<'a> {
                 let Input { imports, own, .. } = self.input;
                 let shape =
                     |name: &str| own.get(name).map(|o| &o.shape).or(imports.get(name).map(|i| &i.shape)).cloned();
-                match crate::graph::record_case(one, shape) {
+                match crate::graph::record_case(one, shape).filter(|_| !case.positional) {
                     Some(reserved) => {
                         let shown = match one {
                             Ty::Record { fields, .. } => record_shown(fields, imports),
