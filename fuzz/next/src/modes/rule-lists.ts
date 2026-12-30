@@ -14,6 +14,7 @@ import { between, firstOfEach, inTurn, type Long, longMap } from "../grammar/par
 import { codesIn, type RuleCase } from "../grammar/rule-case.ts"
 import { brokenConditions, brokenPatterns, conditions, definitions, moreRules, patterns } from "../grammar/rule-lists.ts"
 import { comparisons, scalarFile, scalarFiles } from "../grammar/scalars.ts"
+import { twoMistakes } from "../grammar/two-mistakes.ts"
 import type { Grammar } from "../grammar/w3c.ts"
 import type { Mode } from "../run/fuzz.ts"
 import { ofOld, type RuleFile, shorten, showFile, smallerFiles } from "./rule-files.ts"
@@ -48,6 +49,7 @@ const whole = (grammar: Grammar): ReadonlyArray<Listed> => [
   ...Array.flatMap(byTokens(grammar), ({ kind, list, whole: tokens }) => Array.map(Array.fromIterable(upTo(list, tokens)), as(kind, true))),
   ...Array.map(moreRules, as("rules", true)),
   ...Array.map(clauseFiles, as("clauses", true)),
+  ...Array.map(twoMistakes, as("two mistakes", true)),
   ...Array.map(ruleLimits, as("limits", true)),
   ...Array.map(firstOfEach(operatorFiles, (f) => f.aims ?? []), as("operators", true)),
   ...Array.map(firstOfEach(scalarFiles, (f) => f.aims ?? []), as("comparisons", true)),

@@ -1057,7 +1057,8 @@ function decimalExt(f: File): void {
 /** Quotes in a row, and after them what a reader must still see: too many parentheses, a forbidden character. */
 function quotes(f: File): void {
   const { r } = f
-  const run = r.pick(['""""', '"""" ""', '"""a"', '"a"""', '""""""', '"" ""'])
+  // Without a blank between two strings: schema-syntax, and never a block string.
+  const run = r.pick(r.chance(0.3) ? ['""""', '"""" ""', '"""a"', '"a"""', '""""""'] : ['"" ""', '"" "" ""', '"" "a"', '"a" ""', '""/**/""'])
   const depth = r.pick([1, 128, 129, 200, 4000])
   const hidden = r.pick([
     () => `type X = ${"(".repeat(depth)}Int${")".repeat(depth)}`,
@@ -1065,7 +1066,7 @@ function quotes(f: File): void {
     () => `/* ${r.pick(["\u202E", "\u0001", "plain", '"""'])} */`,
   ])()
   f.defs.push(`pattern p0 = ${run}`, hidden)
-  if (r.chance(0.3)) f.defs.push('pattern p1 = """"') // a block string would end here
+  if (r.chance(0.1)) f.defs.push('pattern p1 = """"') // a block string would end here
   stringType(f, "T0", ["s is p0"], ["", "a", "aa", '"', "b"])
 }
 

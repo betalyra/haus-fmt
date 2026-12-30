@@ -1,6 +1,6 @@
 /**
  * Lean's own reading of a schema file, with a line for each case: `haus-rulelang` decodes whole values (`=TYPE HEX`,
- * spec/rules.md Appendix A) with the types and rules that it read from the file's text itself. It takes the cases by
+ * test-suite/rules/formats.md, Appendix A) with the types and rules that it read from the file's text itself. It takes the cases by
  * schema file and prints them so; this program puts them in and out of that order.
  *
  *   node lean-whole.ts HAUS-RULELANG RULES MANIFEST FILE

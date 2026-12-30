@@ -1,4 +1,4 @@
-/** The lines of the rule runners (spec/rules.md, Appendix A): for each file `FILE load ok` or `FILE load err CODE`, and for each of its values `FILE VALUE VERDICT`. */
+/** The lines of the rule runners (test-suite/rules/formats.md, Appendix A): for each file `FILE load ok` or `FILE load err CODE`, and for each of its values `FILE VALUE VERDICT`. */
 import { Array, Option, pipe, Record, Result, String } from "effect"
 import { Hex } from "effect/encoding"
 import { STEP_BUDGET } from "../../../src/step-budget.ts"

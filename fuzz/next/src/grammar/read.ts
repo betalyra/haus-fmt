@@ -6,7 +6,7 @@
 import { Array, Option, Record, Result, String } from "effect"
 import { type Derivation, Part, rowsOf } from "./derivation.ts"
 import { Expr, type Grammar } from "./w3c.ts"
-import { BLANKS, CONDITIONS, type Condition, isKeyword, WORDS } from "./words.ts"
+import { BLANKS, CONDITIONS, type Condition, isKeyword, NEEDED_BLANKS, WORDS } from "./words.ts"
 
 /** The furthest place that a reading came to, and what it looked for there: signs, and names of words. */
 export interface Miss {
@@ -62,10 +62,10 @@ export const read = (grammar: Grammar, start: string) => {
 
     const refer = (name: string, inside: string, state: State): Step => {
       const { states, miss } = definition(name, inside, state.at)
-      if (name === BLANKS) {
+      if (Array.contains(BLANKS, name)) {
         // What follows blanks never starts with one, so only the longest run can lead on.
         return reach(Array.map(Array.takeRight(states, 1), (s) =>
-          past(state, Part.Gap({ sameLine: false, text: between(state.at, s.at), rows: [name, ...rowsIn(s.trail)] }), s.at - state.at)))
+          past(state, Part.Gap({ sameLine: false, needed: name === NEEDED_BLANKS, text: between(state.at, s.at), rows: [name, ...rowsIn(s.trail)] }), s.at - state.at)))
       }
       if (Record.has(WORDS, name)) {
         return Array.isReadonlyArrayEmpty(states)

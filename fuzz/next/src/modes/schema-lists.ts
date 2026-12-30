@@ -35,7 +35,7 @@ const byTokens = (grammar: Grammar): ReadonlyArray<{ readonly kind: string; read
 
 const one = (code: string) => (text: string): TextCase => ({ text, expected: Expected.Wrong({ codes: [code] }), derivation: Option.none() })
 /** Words that are no parameter (rules.syntax.words-not-parameters). */
-const NOT_PARAMETERS = "import closed type fn pattern chars where is otherwise in by ok bad tag if then else and or not div mod has len digit upper lower alpha alnum"
+const NOT_PARAMETERS = "import closed open type fn pattern chars where is otherwise in by ok bad tag if then else and or not div mod has len digit upper lower alpha alnum"
 /** Words that are no name, where a name goes. */
 const reserved: ReadonlyArray<TextCase> = [
   one("underscore-type")("type T = _ Int"),

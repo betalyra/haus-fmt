@@ -68,16 +68,18 @@ export function number(r: Rng): string {
   }
 }
 
-export const STRING_PARTS = ["a", "hello", " ", "é", "😀", "中文", "\\n", "\\t", '\\"', "\\\\", "\\u{41}", "\\u{1F600}", "\\u{0}", "\\u{1B}", "\\u{7F}", "\\u{85}", "\\u{202E}", "\\r", "'", "/*", "*/", "//", ",", "\u2028", "\u2029", "\\u{2028}", "\\u{2029}"]
+export const STRING_PARTS = ["a", "hello", " ", "é", "😀", "中文", "\\n", "\\t", '\\"', "\\\\", "\\u{41}", "\\u{1F600}", "\\u{0}", "\\u{1B}", "\\u{7F}", "\\u{85}", "\\u{202E}", "\\r", "'", "/*", "*/", "//", ",", "\\u{2028}", "\\u{2029}"]
+/** Line and paragraph separators, which no text may have raw (spec §4). */
+const SEPARATORS = ["\u2028", "\u2029"]
 
 export function basicString(r: Rng): string {
-  return '"' + r.times(5, () => r.pick(STRING_PARTS)).join("") + '"'
+  return '"' + r.times(5, () => r.pick(r.chance(0.003) ? SEPARATORS : STRING_PARTS)).join("") + '"'
 }
 
 export function blockString(r: Rng, indent: string): string {
   const nl = r.chance(0.2) ? "\r\n" : "\n"
   const inner = indent + r.pick(["", "  ", "\t"])
-  const lines = r.times(3, () => r.pick(["", inner + "line", inner + 'say "hi" \\"""', inner + "  deeper", inner + "tab\there", inner + "😀 \\u{1B}", inner + "end  ", inner + "tab\t", inner + "   ", inner + "\u2028"]))
+  const lines = r.times(3, () => r.pick(["", inner + "line", inner + 'say "hi" \\"""', inner + "  deeper", inner + "tab\there", inner + "😀 \\u{1B}", inner + "end  ", inner + "tab\t", inner + "   ", inner + "\\u{2028}"]))
   return '"""' + r.pick(["", " "]) + nl + lines.map((l) => l + nl).join("") + inner + '"""'
 }
 

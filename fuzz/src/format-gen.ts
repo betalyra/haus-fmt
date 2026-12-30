@@ -25,7 +25,7 @@ export class Doc {
     return this.ending === "mixed" ? this.r.pick(["\n", "\r\n"]) : this.ending
   }
 
-  /** A block comment: on one line, nested, over several lines, or with blanks and separators inside. */
+  /** A block comment: on one line, nested, over several lines, or with blanks inside. */
   block(): string {
     const n = this.comments++
     const r = this.r
@@ -35,14 +35,14 @@ export class Doc {
       case 2: return `/* b${n}${this.nl()}   second line  ${this.nl()} */`
       case 3: return `/*b${n}*/`
       case 4: return `/* b${n} trailing blanks \t${this.nl()}*/`
-      default: return `/* b${n} café 😀   */`
+      default: return `/* b${n} café 😀 \t */`
     }
   }
 
   /** A line comment with its line ending (none at the end of the file). */
   line(end = true): string {
     const n = this.comments++
-    const text = this.r.pick([`// c${n}`, `//c${n}`, `// c${n} ends in blanks \t `, `// c${n} 😀 /* not a block */`, `// c${n}   sep`, `/// c${n}`])
+    const text = this.r.pick([`// c${n}`, `//c${n}`, `// c${n} ends in blanks \t `, `// c${n} 😀 /* not a block */`, `// c${n} ‧ sep`, `/// c${n}`])
     return end ? text + this.nl() : text
   }
 
@@ -169,8 +169,8 @@ function record(d: Doc, depth: number, ind: string): string {
   const used = new Set<string>()
   const fields: string[] = []
   for (let n = r.int(5); n > 0; n--) {
-    // A key with a raw line separator: every layout writes it escaped.
-    const k = r.chance(0.03) ? '"line\u2028sep"' : key(r)
+    // A key with a line separator: every layout keeps the escape.
+    const k = r.chance(0.03) ? '"line\\u{2028}sep"' : key(r)
     if (used.has(k)) continue
     used.add(k)
     // Comments between the key and the value move above the entry.

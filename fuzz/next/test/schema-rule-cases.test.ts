@@ -18,17 +18,17 @@ import type { Mode } from "../src/run/fuzz.ts"
 const OLD = {
   7: {
     rules: "48b30fb02b3aef0efde2fa813f18f0fdc5a9756686968e8fc635e01501c41fd1",
-    files: "63d3a14855c3358b271d73cdd293f4ff1226503fb79293a7bb9c94a8c4c971e2",
-    hostile: "26ce2f487fcee18a542d99695aaa4b704eb424154ed7114a150b181c6c606e5a",
+    files: "236a4c756b976a6fcfa85a1415cd2661be1240513dfb880f50829cffb28b40ec",
+    hostile: "bec61cedc41f41f663754bcb2af6cf8edd61e8da94b8774ade0c3f7fe96d3e69",
     schemas: "1c45883fe563d6556b0abde660b037e0d9e2df19377d07a5b808bcec1b267e99",
-    limits: "8eb5bbfa0266d2817aec1d30697442d07e471f10228ee17bdc9d9f3f3a0a879a",
+    limits: "fd41def8835ea29a28c4f15349836714a92a3f7f1c6ef1e8e4bccae101dae08a",
   },
   536646: {
     rules: "d750a137f8a4b3d729b6300e3e294f0120ac3d44f8a7672d457058eec9e75dfd",
-    files: "0158be51243221761c9d069cc2a10936cd6fbfe8c09b6c02261c28fa2c3478ef",
-    hostile: "2d421b814641b6d21e0c6dae6a1c2405d279d4eda1a252844e179ca348dac40f",
+    files: "a53e71bea99b456a8cd366ac6f787158cc4b829b25eb9a8c20c2ee0dc1a41283",
+    hostile: "2f5367ceb63f921ea126c28dcc0e0ba89bcd570aa1c69aee88cadeeec5411f68",
     schemas: "db5bd9ef26162f793637c430a86616b50bf22993bb01d6f2a349de072ead4aa5",
-    limits: "56d36c6baf6e7710a410c2bac28c35cb5aff6e3acb4b556fe2bb240facaf982d",
+    limits: "5ee6509718bafbb3a68eb00a2bd4983639d2e370d1aa313121b4057ef67538f0",
   },
 } as const
 const LIMITS_LIST = "e620b4a258031dadc0c695397831af50bacc0d004c66ff4ce05178fa09b2c848"

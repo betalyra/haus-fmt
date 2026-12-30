@@ -112,6 +112,12 @@ export const moreRules: ReadonlyArray<RuleCase> = [{
   expect: Option.none(),
   derivation: Option.none(),
 }, {
+  // The blank that must stand between two parts of a pattern, in every form.
+  text: typeWith("String", "s", ['s is "a" "b"\n"c"/**/"d" /**/ \t// e\n"f"'], '""'),
+  cases: Array.map(["abcdf", "abcd", "ab"], (s) => ({ type: "T", s })),
+  expect: Option.none(),
+  derivation: Option.none(),
+}, {
   text: typeWith("Decimal", "d", ["d != 1_0.2_5", "d in {0.5, 1_1.0}", "d in 0.25..2_0"], "1"),
   cases: Array.map(["0.5", "10.25", "11", "0.50"], (d) => ({ type: "=T", s: `T(${d})` })),
   expect: Option.none(),

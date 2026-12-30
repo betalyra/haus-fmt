@@ -101,8 +101,7 @@ const positional = (v: Extract<Value, { kind: "variant" }>) => v.args.length > 0
  * The rules of spec §11 that a layout's text shows, checked without either
  * formatter. Returns [check, detail] pairs.
  *
- * Every layout: keys are bare when they can be; raw U+2028 and U+2029 only
- * in comments. Pretty and compact: one space after `:` and `,`, one between
+ * Every layout: keys are bare when they can be. Pretty and compact: one space after `:` and `,`, one between
  * a tag and its `{`, none between a tag and its `(`; minimised: no space or
  * tab outside strings and byte strings. Pretty: every non-empty record and
  * array broken over lines, each entry one level deeper than its brackets and
@@ -199,7 +198,6 @@ export function layoutRules(style: Style, out: string, options: Options): [strin
 
   // What the layout itself writes: literals as `s`, comments as `c`.
   const skeleton = mask(mask(out, literals, "s"), comments, "c")
-  if (/[\u2028\u2029]/.test(mask(out, comments, "c"))) problem("separators", "a raw U+2028 or U+2029 outside a comment")
   const spacing: [RegExp, string][] =
     style === "minimised"
       ? [[/[ \t]/, "a space or tab"]]

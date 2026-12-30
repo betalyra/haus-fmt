@@ -17,9 +17,9 @@ const all = <A>(list: Complete<A>, tokens: number) => Array.fromIterable(upTo(li
 const codesOf = (c: TextCase) => (c.expected._tag === "Wrong" ? c.expected.codes : [])
 
 describe("the grammar as data", () => {
-  it("has each definition, and `field` twice", () => {
-    assert.strictEqual(Record.size(grammar), 85)
-    assert.deepStrictEqual(Array.filter(Record.keys(grammar), (name) => /_\d$/.test(name)), ["field_2"])
+  it("has each definition, and none twice", () => {
+    assert.strictEqual(Record.size(grammar), 86)
+    assert.deepStrictEqual(Array.filter(Record.keys(grammar), (name) => /_\d$/.test(name)), [])
   })
   it("says of each definition how to write it: a new one needs tokens, or words in words.ts", () => {
     assert.deepStrictEqual(unexplained(grammar), [])
@@ -44,7 +44,9 @@ describe("reading", () => {
   })
   it("knows a word from the start of a longer one", () => {
     const rule = (condition: string) => `type T = < A Int32 > by "x" where A(n): ${condition} ok A(1) bad A(0)`
-    assert.isTrue(Result.isSuccess(schema(rule("n in 0..5otherwise \"m\""))))
+    assert.isTrue(Result.isSuccess(schema(rule("n in 0..5 otherwise \"m\""))))
+    assert.isTrue(Result.isFailure(schema(rule("n in 0..5otherwise \"m\""))))
+    assert.isTrue(Result.isFailure(schema(rule("2in 0..5"))))
     assert.isTrue(Result.isSuccess(schema(rule("index == 1"))))
     assert.isTrue(Result.isFailure(schema(rule("n in 0.. 1."))))
     assert.isTrue(Result.isFailure(schema(rule("in == 1"))))
@@ -52,7 +54,15 @@ describe("reading", () => {
     assert.isTrue(Result.isFailure(schema(rule("s is digit*1_a"))))
     assert.isTrue(Result.isSuccess(schema(rule("s is digit*1 _a"))))
     assert.isTrue(Result.isFailure(schema(rule('A is "a" ?'))))
-    assert.isTrue(Result.isSuccess(schema('type T = < > by "x" where tag is """A" ok A bad B')))
+    // Two parts of a pattern stand apart.
+    const tag = (pattern: string) => `type T = < > by "x" where tag is ${pattern} ok A bad B`
+    assert.deepStrictEqual(Array.filter(['"" "A"', '""/**/"A"', '("A"|"B")', '"A"\n(upper)'], (p) => Result.isFailure(schema(tag(p)))), [])
+    assert.deepStrictEqual(Array.filter(['"""A"', '"A"upper', 'upper"A"', 'upper("A")', '("A")("B")', '"A"?"B"', '{a: "A"}"B"'], (p) => Result.isSuccess(schema(tag(p)))), [])
+  })
+  it("wants the imports first, and a case after a bar", () => {
+    assert.isTrue(Result.isSuccess(schema("import std/time (Date) import ./a (A) type T = < | A >")))
+    assert.isTrue(Result.isFailure(schema("type T = A import ./a (A)")))
+    assert.isTrue(Result.isFailure(schema("type T = < | >")))
   })
   it("says where a text goes wrong, and what could have stood there", () => {
     const miss = Result.getOrThrow(Result.flip(file("{ a 1 }")))
@@ -70,7 +80,7 @@ describe("complete lists", () => {
   it("has these counts: a change here is a change of what the fuzzer tries", () => {
     assert.deepStrictEqual(counts(hausTexts(grammar), 0, 10), [1, 7, 15, 60, 141, 554, 1509, 5715, 17047, 63288, 201755])
     assert.deepStrictEqual(counts(anyTokens(grammar), 0, 5), [1, 18, 307, 5220, 88741, 1508598])
-    assert.deepStrictEqual(counts(schemaTypes(grammar), 1, 7), [6, 38, 239, 1555, 10457, 72250, 509733])
+    assert.deepStrictEqual(counts(schemaTypes(grammar), 1, 7), [6, 38, 238, 1548, 10384, 71544, 503482])
     assert.deepStrictEqual(counts(conditions(grammar), 1, 6), [6, 18, 534, 2138, 38592, 197062])
     assert.deepStrictEqual(counts(brokenTexts(grammar), 1, 5), [120, 440, 3140, 9620, 50920])
   })
@@ -91,7 +101,8 @@ describe("complete lists", () => {
 })
 
 describe("made and read are the same", () => {
-  const blanks = read(grammar, "ws")
+  const [blanks, needed] = [read(grammar, "ws"), read(grammar, "ws1")]
+  const rowsOfBlank = (blank: string) => [...rowsOf(Result.getOrThrow(blanks(blank))), ...rowsOf(Result.getOrElse(needed(blank), () => []))]
   const same = (start: string, words = withWords({})) => {
     const [list, reading] = [derivations(grammar, words)(start), read(grammar, start)]
     return (tokens: number, index: number, gap: string) => {
@@ -103,7 +114,7 @@ describe("made and read are the same", () => {
         onSuccess: (found) => {
           const lost = Array.difference(rowsOf(made), rowsOf(found))
           // What the blanks look like is known only when a text is written.
-          const fresh = Array.difference(rowsOf(found), [...rowsOf(made), ...Array.flatMap(["", " ", gap], (blank) => rowsOf(Result.getOrThrow(blanks(blank))))])
+          const fresh = Array.difference(rowsOf(found), [...rowsOf(made), ...Array.flatMap(["", " ", gap], rowsOfBlank)])
           return Array.isReadonlyArrayEmpty(lost) && Array.every(fresh, (row) => /^variant: (?:no|some) \[/.test(row))
         },
       })

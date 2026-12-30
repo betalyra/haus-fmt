@@ -115,7 +115,7 @@ the repair.
 In [`src/values`](src/values). Their random cases are the old modes' byte for byte: a batch of `json` has the old five
 kinds, and then JSON Lines, `--count` of each.
 
-**The complete lists.** Every small type that the grammar allows and that loads (193, of up to 5 tokens) with every small
+**The complete lists.** Every small type that the grammar allows and that loads (190, of up to 5 tokens) with every small
 value (158): decoded, encoded, checked and written as JSON. Each of these types also reads all JSON that is written for any
 of them. Then the examples of `spec/errors.haus`, which must have their codes; values without a JSON form, also in a
 `Secret`; all ways to nest at the depth limit; and 150,000 short JSON texts. `json --quick`, for pull requests, leaves the

@@ -52,6 +52,23 @@ const graphs: ReadonlyArray<ImportCase> = pipe(
   }),
 )
 
+// ── the entry file's id ──────────────────────────────────────
+
+/** An entry file `a` has the id of `a.schema.haus` beside it, which is then an import of itself (spec/README.md §13.3). */
+const entryIds: ReadonlyArray<ImportCase> = Array.flatMap(["a", "a.b", "a.haus"], (entry) => {
+  const start = (...lines: ReadonlyArray<string>): Entry => ({ kind: "File", path: entry, text: Array.join(lines, "\n") })
+  const same = file(entry, "type S = Int")
+  const here = start(`import ./${entry} (S)`, "type Root = S")
+  return [
+    tree("the entry file's id", [here, same], { entry, want: ["import-cycle"] }),
+    tree("the entry file's id", [here], { entry, want: ["import-not-found"] }),
+    tree("the entry file's id", [here, { kind: "File", path: `${entry}.schema.haus/x`, text: "" }], { entry, want: ["import-not-found"] }),
+    tree("the entry file's id", [here, { kind: "Link", path: `${entry}.schema.haus`, target: "c.schema.haus" }, file("c", "type S = Int")], { entry, want: ["import-not-found"] }),
+    tree("the entry file's id", [start("import ./c (C)", "type Root = C"), file("c", `import ./${entry} (S)`, "type C = S"), same], { entry, want: ["import-cycle"] }),
+    tree("the entry file's id", [start(`import ./x/${entry} (S)`, "type Root = S"), file(`x/${entry}`, "type S = Int")], { entry, want: ["ok"] }),
+  ]
+})
+
 // ── names ────────────────────────────────────────────────────
 
 const B = file("b", "type B = Int", "type Bb = String")
@@ -81,7 +98,7 @@ const names: ReadonlyArray<ImportCase> = Array.map(
 
 // ── paths, links and roots ───────────────────────────────────
 
-const STEPS = [".", "..", "b", "B", "sub", "Sub", "", "b.schema.haus", "ünder", "x y"]
+const STEPS = [".", "..", "b", "B", "sub", "Sub", "", "b.", "b.schema.haus", "ünder", "x y"]
 const paths: ReadonlyArray<string> = Array.flatMap(STEPS, (one) => [one, ...Array.flatMap(STEPS, (two) => [`${one}/${two}`, ...Array.map(STEPS, (three) => `${one}/${two}/${three}`)])])
 
 const IN_FOLDERS: ReadonlyArray<Entry> = [file("w/b", "type B = Int"), file("w/x/b", "type B = Int"), file("w/x/sub/b", "type B = Int"), file("b", "type B = Int"), file("other/b", "type B = Int")]
@@ -182,4 +199,4 @@ const limits: ReadonlyArray<ImportCase> = [
   tree("limits on files", [using("@acme/p"), pack("v/p"), ...Array.map(Array.range(2, 4097), (i): Entry => ({ kind: "File", path: `v/${i}`, text: "" }))], { folders: ["v"], want: ["too-many-files"] }),
 ]
 
-export const importLists: ReadonlyArray<ImportCase> = [...graphs, ...names, ...spelled, ...roots, ...links, ...others, ...packages, ...limits]
+export const importLists: ReadonlyArray<ImportCase> = [...graphs, ...entryIds, ...names, ...spelled, ...roots, ...links, ...others, ...packages, ...limits]

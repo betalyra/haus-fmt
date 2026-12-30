@@ -1,4 +1,4 @@
-/** Files of the rule language with values to check, in the batch format of spec/rules.md, Appendix A. */
+/** Files of the rule language with values to check, in the batch format of test-suite/rules/formats.md, Appendix A. */
 import { Array, Option, String } from "effect"
 import { Hex } from "effect/encoding"
 import type { Derivation } from "./derivation.ts"

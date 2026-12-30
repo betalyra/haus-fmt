@@ -1,4 +1,4 @@
-/** The rule-language runners, `RUNNER DIR N` (spec/rules.md, Appendix A): each reads files of rules and values, DIR/00000.rules and DIR/00000.cases, … */
+/** The rule-language runners, `RUNNER DIR N` (test-suite/rules/formats.md, Appendix A): each reads files of rules and values, DIR/00000.rules and DIR/00000.cases, … */
 import { Array, Duration, Effect } from "effect"
 import { Hex } from "effect/encoding"
 import { always, NODE, onlyJudge, runner, under } from "../programs.ts"

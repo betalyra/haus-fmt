@@ -100,8 +100,8 @@ const fileOf = (pair: Pair, source: Source): RuleCase => {
   const compute = ARITHMETIC[operator]
   const text = expression(pair, source.operand(v))
   const interval = source.interval(v)
-  // The numbers of a set are in no calculation, so they may have any size.
-  const loads = allowed(pair) && (written(k) || operator === "in set") && (compute === undefined || fits(intervalOf(pair, interval)))
+  // The numbers of a set are in no calculation: -2^63 may be one of them, though its digits alone are too large.
+  const loads = allowed(pair) && (operator === "in set" ? fits([k, k]) : written(k)) && (compute === undefined || fits(intervalOf(pair, interval)))
   const result = compute === undefined || !allowed(pair) ? 0n : left ? compute(v, k) : compute(k, v)
   const other = result === MAX ? result - 1n : result + 1n
   const holds = (RELATIONS[operator] ?? (() => false))(left ? signOf(v, k) : signOf(k, v))

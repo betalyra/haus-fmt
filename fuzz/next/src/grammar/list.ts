@@ -7,7 +7,7 @@ import { type Derivation, Part, rowsOf } from "./derivation.ts"
 import { read } from "./read.ts"
 import { remember } from "./remember.ts"
 import { Expr, type Grammar, isBlank } from "./w3c.ts"
-import { BLANKS, type Words } from "./words.ts"
+import { BLANKS, NEEDED_BLANKS, type Words } from "./words.ts"
 
 export interface Complete<A> {
   /** How many entries of exactly so many tokens there are. */
@@ -56,7 +56,7 @@ const pick = (slots: ReadonlyArray<Slot>, index: number, from = 0): Derivation =
 export const derivations = (grammar: Grammar, words: Words) => (start: string): Complete<Derivation> => {
   const tokens = Record.map(words, (texts, of) =>
     Array.map(texts, (text) => one([Part.Token({ of, text, rows: Result.match(read(grammar, of)(text), { onFailure: () => [], onSuccess: rowsOf }) })])))
-  const gap = (sameLine: boolean): Slot => one([Part.Gap({ sameLine, text: "", rows: [] })])
+  const gap = (sameLine: boolean, needed = false): Slot => one([Part.Gap({ sameLine, needed, text: "", rows: [] })])
   const only = (condition: boolean, slot: Slot): ReadonlyArray<Slot> => (condition ? [slot] : [])
 
   /** A first part of k tokens with a rest of n - k: every one with every one. A rest is asked for only after a first part, or `( type )` would ask for itself without end. */
@@ -74,7 +74,7 @@ export const derivations = (grammar: Grammar, words: Words) => (start: string): 
       // A character by itself is never a token: ./words.ts has a word for whatever is made of them.
       Chars: () => [],
       Ref: ({ name }) => {
-        if (name === BLANKS) return only(n === 0, gap(false))
+        if (Array.contains(BLANKS, name)) return only(n === 0, gap(false, name === NEEDED_BLANKS))
         const word = Record.get(tokens, name)
         if (Option.isSome(word)) return n === 1 ? word.value : []
         const body = grammar[name] ?? Expr.Nothing()

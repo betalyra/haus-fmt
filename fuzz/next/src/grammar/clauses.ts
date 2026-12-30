@@ -1,6 +1,6 @@
 /** Which clause speaks for a value: tag clause or not, a clause for its case or for the other, payload or not (spec/rules.md §9.1). */
 import { Array, Option } from "effect"
-import { accepted, LOADS, rejected, type RuleCase } from "./rule-case.ts"
+import { accepted, LOADS, refusedWith, rejected, type RuleCase } from "./rule-case.ts"
 
 const TAG = 'where tag is "A" | "B" otherwise "tag"'
 const OF_A = 'where A: 1 > 2 otherwise "case"'
@@ -19,7 +19,7 @@ const message = (tag: boolean, clauses: ReadonlyArray<string>, s: string, payloa
   return (s === "A" && Array.contains(clauses, OF_A)) || (s === "B(0)" && Array.contains(clauses, OF_B)) ? Option.some("case") : Option.none()
 }
 
-/** One value a file, so that a row counts the values of its own. */
+/** One value a file, so that a row counts the values of its own. Beside a tag clause, one for a case with a payload is never reached: refused (§4.3). */
 export const clauseFiles: ReadonlyArray<RuleCase> = Array.flatMap([true, false], (tag) =>
   Array.flatMap(CASES, ({ name, clauses }) =>
     Array.map(VALUES, ({ s, payload }): RuleCase => {
@@ -28,7 +28,9 @@ export const clauseFiles: ReadonlyArray<RuleCase> = Array.flatMap([true, false],
       return {
         text: `type T = < A | B Int32 >${rule}\n`,
         cases: [{ type: "=T", s }],
-        expect: Option.some([LOADS, Option.match(message(tag, clauses, s, payload), { onNone: () => accepted(0), onSome: (m) => rejected(0, m) })]),
+        expect: Option.some(tag && Array.contains(clauses, OF_B)
+          ? refusedWith("rule-invalid")
+          : [LOADS, Option.match(message(tag, clauses, s, payload), { onNone: () => accepted(0), onSome: (m) => rejected(0, m) })]),
         derivation: Option.none(),
         aims: [clauseRow(tag, name, payload)],
       }

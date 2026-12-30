@@ -94,7 +94,7 @@ layer(services, { excludeTestServices: true })("a run with a complete list", (it
   it.effect("has as many cases as are written here: another number is another list", () =>
     Effect.gen(function* () {
       const [schemas, rules] = yield* Effect.all([schemaLists(true), ruleLists(true)], { concurrency: 1 })
-      assert.deepStrictEqual([schemas.listed.length, rules.listed.length], [18424, 12174])
+      assert.deepStrictEqual([schemas.listed.length, rules.listed.length], [18155, 12315])
       const [less, none] = yield* Effect.all([schemaLists(false), ruleLists(false)], { concurrency: 1 })
       assert.deepStrictEqual([less.listed.length, none.listed.length, less.coverage, none.coverage], [0, 0, undefined, undefined])
     }))

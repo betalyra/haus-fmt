@@ -54,7 +54,7 @@ const RULES: ReadonlyArray<Limit> = [
   { name: "depth of an expression", at: 128, code: "rule-too-large", make: (n) => onText(`len(s) > ${nested("(", "5", ")")(n)}`) },
   { name: "digits of a capture", at: 18, code: "rule-too-large", make: (n) => onText(`s is {d: digit*${n} in 0..9}`) },
   { name: "characters of a message", at: 512, code: "rule-too-large", make: (n) => onText(`len(s) > 0 otherwise "${String.repeat(n)("x")}"`) },
-  { name: "characters of a rule's number", at: 1000, code: "number-too-long", make: (n) => onText(`len(s) in {${String.repeat(n)("7")}}`) },
+  { name: "characters of a rule's number", at: 1000, code: "number-too-long", make: (n) => typeWith("Int", "i", [`i in {${String.repeat(n)("7")}}`], "1") },
 ]
 
 const STEPS = [-1, 0, 1] as const
