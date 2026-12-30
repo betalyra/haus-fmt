@@ -163,8 +163,8 @@ type Root = { total: Money, deliverTo: LatLng, receipt: Url }`),
   {
     name: "A secret stays hidden",
     data: trim(`
-// The file holds the key. Your code gets a Secret,
-// which logs as <redacted>.
+// The schema marks the key as Secret. Here it stays a plain string.
+// Your code gets a Secret, which logs as <redacted>.
 {
   port: 8080,
   paymentsKey: "sk-example-4f9a2c7e1b",
