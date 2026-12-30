@@ -1,16 +1,16 @@
 ---
 title: Where types come from
-description: Built-in types, standard modules and packages, and how your schema uses each.
+description: Built-in types, standard modules and packages, what sets them apart, and how your schema uses each.
 ---
 
-Your schema can use types from three places:
+Your schema can use four kinds of types:
 
-| | Built-in | Standard modules | Packages |
+| Kind | Examples | In your schema | Made by |
 |---|---|---|---|
-| Examples | `String`, `Int`, `Decimal`, `Maybe` | `Date`, `Instant`, `Uuid` | `Money`, `LatLng`, `Url`, your own |
-| In your schema | just use them | `import std/time (Date)` | `import @haus-fmt/money (Money)` |
-| To install | nothing | nothing | nothing for the official ones (in Rust and Roc, add them); others like any dependency |
-| Can it change? | never after 1.0 | only gains types | with a new major version |
+| **Built-in** | `String`, `Int`, `Maybe` | just use them | haus |
+| **Standard modules** | `Date`, `Uuid` | `import std/time (Date)` | haus |
+| **Official packages** | `Money`, `LatLng`, `Url` | `import @haus-fmt/money (Money)` | haus |
+| **Other packages** | your company's types | `import @acme/orders (Order)` | anyone |
 
 ```haus-schema title="workshop.schema.haus"
 import std/time (Date)
@@ -27,9 +27,22 @@ type Root = { signupBy: Date, price: Money, seats: UInt16 }
 }
 ```
 
-Only schemas import. Your data never does: it reads the same with a schema or without one.
+Only schemas import. Your data never does: it reads the same with a schema or without one. If you forget an import, the error tells you what to write.
 
-If you forget an import, the error tells you what to write, and your editor can add it for you.
+## Standard module or official package?
+
+Both come from us, both are ready to use, and both are checked in every language. The name tells you **how much you can rely on them never changing**:
+
+| | `std/…` | `@haus-fmt/…` |
+|---|---|---|
+| What it is | part of haus itself, like a language's standard library | a package like any other, that we maintain |
+| Can a value that is valid today be rejected later? | **no, never** after 1.0 | only with a new major version, which you choose |
+| Version | none: it has the version of haus | its own, `import @haus-fmt/money@1 (Money)` |
+| To install | nothing | nothing, except in Rust and Roc |
+
+**Why the difference?** Some things have one definition that everyone agrees on: `2027-02-30` is no date anywhere, and never will be. Those go into `std`. Others leave room for choice. Which codes are currencies? Your bank, your shop and a crypto exchange have different answers, and we may learn a better one. Those are packages, so they can improve without breaking you.
+
+**What this means for you:** use both the same way. You only notice the difference when a package gets a new major version, and then you decide when to move.
 
 ## Find a type
 
@@ -38,16 +51,16 @@ If you forget an import, the error tells you what to write, and your editor can 
 | [Built-in types](/docs/types/built-in) | text, numbers, lists, records, `Maybe`, `Secret` and more |
 | [std/time](/docs/types/time) | `Date`, `Time`, `DateTime`, `Instant`, `ZonedDateTime`, `Duration`, `YearMonth`, `TimeZone` |
 | [std/uuid](/docs/types/uuid) | `Uuid` |
-| [Money](/docs/types/money) | `Money`, `Currency` |
-| [Geo](/docs/types/geo) | `LatLng`, `BBox` |
-| [Net](/docs/types/net) | `Url`, `Email`, `Ipv4`, `Ipv6`, `Ip` |
+| [@haus-fmt/money](/docs/types/money) | `Money`, `Currency` |
+| [@haus-fmt/geo](/docs/types/geo) | `LatLng`, `BBox` |
+| [@haus-fmt/net](/docs/types/net) | `Url`, `Email`, `Ipv4`, `Ipv6`, `Ip` |
 
-What each becomes in your code: [Host types](/docs/languages/host-types). To share types of your own: [Sharing your types](/docs/packages).
+What each becomes in your code: [Host types](/docs/languages/host-types). To publish types of your own: [Sharing your types](/docs/packages).
 
-## Why three?
+## More questions
 
 **Why isn't time built in?** Built-in names are taken in every schema. If `Time` were one, you couldn't have a `Time` type of your own. With a module, a name is only taken when you import it.
 
-**Why is time a standard module, and money a package?** A standard module's rules can never change, so a type only goes there if everyone agrees on it. `2027-02-30` is no date anywhere. But which codes are currencies? Your bank, your shop and a crypto exchange have different answers. [Spec §13.2](/docs/spec#132-standard-modules)
-
 **Can my schema say "at most 100"?** Yes, with a rule: [Your first rule](/docs/tours/rules).
+
+The exact conditions for a standard module: [spec §13.2](/docs/spec#132-standard-modules).

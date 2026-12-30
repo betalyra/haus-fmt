@@ -96,10 +96,11 @@ export default defineConfig({
           items: [
             { label: 'Welcome', slug: 'docs' },
             { label: 'Quick start', slug: 'docs/quick-start' },
-            { label: 'Install', slug: 'docs/install' },
+            { label: 'With a coding agent', slug: 'docs/using-agents' },
             { label: 'A tour of haus', slug: 'docs/tour' },
             { label: 'Coming from JSON', slug: 'docs/from-json' },
             { label: 'Cheat sheet', slug: 'docs/cheat-sheet' },
+            { label: 'Install', slug: 'docs/install' },
           ],
         },
         {
@@ -124,9 +125,9 @@ export default defineConfig({
             { label: 'Built-in types', slug: 'docs/types/built-in' },
             { label: 'std/time', slug: 'docs/types/time' },
             { label: 'std/uuid', slug: 'docs/types/uuid' },
-            { label: 'Money', slug: 'docs/types/money' },
-            { label: 'Geo', slug: 'docs/types/geo' },
-            { label: 'Net', slug: 'docs/types/net' },
+            { label: '@haus-fmt/money', slug: 'docs/types/money' },
+            { label: '@haus-fmt/geo', slug: 'docs/types/geo' },
+            { label: '@haus-fmt/net', slug: 'docs/types/net' },
           ],
         },
         {
@@ -134,7 +135,8 @@ export default defineConfig({
           items: [
             { label: 'Command line', slug: 'docs/cli' },
             { label: 'Editors', slug: 'docs/editors' },
-            { label: 'Coding agents', slug: 'docs/using-agents' },
+            { label: 'Playground', link: '/play' },
+            { label: 'Hash, compare, format', link: '/tools' },
           ],
         },
         {
@@ -155,16 +157,6 @@ export default defineConfig({
           ],
         },
         {
-          label: 'Reference',
-          items: [
-            { label: 'Error codes', slug: 'docs/errors' },
-            { label: 'Specification', slug: 'docs/spec' },
-            { label: 'Rule language', slug: 'docs/spec/rules' },
-            { label: 'Packages', slug: 'docs/spec/packages' },
-            { label: 'std/time: reasons', slug: 'docs/spec/time' },
-          ],
-        },
-        {
           label: 'About haus',
           items: [
             { label: 'Design and FAQ', slug: 'docs/design' },
@@ -172,6 +164,16 @@ export default defineConfig({
             { label: 'Performance', slug: 'docs/performance' },
             { label: 'Size and tokens', slug: 'docs/size' },
             { label: 'Benchmark details', slug: 'docs/benchmarks' },
+          ],
+        },
+        {
+          label: 'Reference',
+          items: [
+            { label: 'Error codes', slug: 'docs/errors' },
+            { label: 'Specification', slug: 'docs/spec' },
+            { label: 'Spec: rules', slug: 'docs/spec/rules' },
+            { label: 'Spec: packages', slug: 'docs/spec/packages' },
+            { label: 'Spec: std/time', slug: 'docs/spec/time' },
           ],
         },
       ],

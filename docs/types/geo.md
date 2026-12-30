@@ -1,6 +1,6 @@
 ---
-title: Geo
-description: Points and boxes on the map, from the official package @haus-fmt/geo.
+title: "@haus-fmt/geo"
+description: Points and boxes on the map. An official package.
 ---
 
 ```haus-schema

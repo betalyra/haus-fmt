@@ -114,4 +114,4 @@ The prelude's rules are in the spec. Every other rule is its text in the rule la
 
 The language has no loops and no recursion, matches a pattern in one pass without backtracking, and bounds every size when the schema is loaded. So every check terminates, takes time linear in the value, and gives the same answer in every binding, and a schema with rules is safe to load from anyone. A rule's `ok` and `bad` examples test it: `haus package check`, `haus check`, the editor and the conformance suite run them.
 
-When a type belongs in a standard module and when in a package: [Where types come from](/docs/types#why-three).
+When a type belongs in a standard module and when in a package: [Where types come from](/docs/types#standard-module-or-official-package).

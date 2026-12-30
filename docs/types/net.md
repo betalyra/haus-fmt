@@ -1,6 +1,6 @@
 ---
-title: Net
-description: URLs, email addresses and IP addresses, from the official package @haus-fmt/net.
+title: "@haus-fmt/net"
+description: URLs, email addresses and IP addresses. An official package.
 ---
 
 ```haus-schema
@@ -35,6 +35,7 @@ It is built in, so there is nothing to install. Only Rust (`cargo add haus-fmt-n
 |---|---|---|
 | `Url("example.org")` | the scheme is missing | `Url("https://example.org")` |
 | `Url("/about")` | not a full address | the whole URL |
+| `Url("https:example.org")` | `http` and `https` need `//` and a host | `Url("https://example.org")` |
 | `Url("https://example.org/a b")` | a space | `Url("https://example.org/a%20b")` |
 | `Email("jan.@example.org")` | a dot right before the `@` | |
 | `Email("jän@example.org")` | only ASCII letters | |
@@ -45,7 +46,6 @@ It is built in, so there is nothing to install. Only Rust (`cargo add haus-fmt-n
 
 - **Whether it exists.** haus never looks anything up.
 - **Whether two spellings mean the same.** `HTTP://Example.org` and `http://example.org` both pass and stay two values.
-- **Whether a web address has a host.** `Url("https:;//example.org")` is a typo, but it passes: the URL standard (RFC 3986) allows almost anything after the first `:`.
 - **Which scheme it is.** `file:` and `javascript:` URLs pass too. If a URL comes from someone else, check the scheme before you open it or put it in a link.
 - **The length of a URL.** Check it if your database column has a limit.
 

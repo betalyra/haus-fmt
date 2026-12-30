@@ -1,6 +1,6 @@
 ---
 title: std/uuid
-description: UUIDs of any version, in their lowercase form.
+description: UUIDs of any version, in their lowercase form. A standard module.
 ---
 
 ```haus-schema
