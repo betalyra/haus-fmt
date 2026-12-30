@@ -8,7 +8,9 @@ import {
   hoverMarkdown,
   inferSchema,
   parseAll,
+  parseOptionsOf,
   parseSchemaFile,
+  Sources,
   type Value,
 } from "../src/index.js"
 import { plainDeclarations } from "../src/plain.js"
@@ -21,7 +23,9 @@ function checkRoundTrip(values: readonly Value[], allowAny = true): string {
     throw new Error(`inferSchema failed:\n${result.failure.message}`)
   }
   const text = result.success
-  const { schemas, streams } = compileSchemaFile(text)
+  const sources = Sources.make("inferred.schema.haus", { "inferred.schema.haus": text })
+  if (sources._tag === "Failure") throw sources.failure
+  const { schemas, streams } = compileSchemaFile(text, parseOptionsOf(sources.success).options)
   const rootName = values.length !== 1 ? "Item" : "Root"
   const schema = schemas[rootName]
   if (!schema) throw new Error(`missing ${rootName} in compiled schema:\n${text}`)
@@ -83,8 +87,37 @@ describe("inference soundness & validity (Appendix A)", () => {
     expect(mixed).toContain("Array < Date String >")
   })
 
+  it("imports the official packages' types where every value is one, its rule included", () => {
+    const all = checkRoundTrip(parseAll(`{
+      price: Money(19.90, EUR), at: LatLng(38.7, -9), box: BBox(LatLng(0, 1), LatLng(2, 3)),
+      url: Url("https://example.org/"), mail: Email("ada@example.org"), ip: Ip("::1"),
+      tips: [Money(1, EUR), Money(2.50, BTC)], maybe: Some(Money(1, EUR)),
+    }`), false)
+    expect(all).toContain("import @haus-fmt/money (Money)\nimport @haus-fmt/geo (LatLng, BBox)\nimport @haus-fmt/net (Url, Email, Ip)\n")
+    expect(all).toContain("price: Money,")
+    expect(all).toContain("box: BBox,")
+    expect(all).toContain("tips: Array Money,")
+    expect(all).toContain("maybe: Maybe Money,")
+
+    // A value the rule or the shape rejects: the tag is one of the data's own.
+    for (const [text, type] of [
+      ["Money(19.90, Eur)", "< Money Decimal < Eur > >"],
+      ['Money("19.90", EUR)', "< Money String < EUR > >"],
+      ["[Money(1, EUR), Money(1, Eur)]", "Array < Money Int < EUR | Eur > >"],
+      ["LatLng(91, 0)", "< LatLng Int Int >"],
+      ['Url("example.org")', "< Url String >"],
+      ["Money { amount: 1 }", "< Money { amount: Int } >"],
+    ] as const) {
+      const schema = checkRoundTrip(parseAll(text), false)
+      expect(schema).not.toContain("import")
+      expect(schema).toContain(type)
+    }
+    // Beside other tags it is a case, as `Date` is.
+    expect(checkRoundTrip(parseAll("[Money(1, EUR), Free]"), false)).toContain("Money Int < EUR >")
+  })
+
   it("C2 & M4: recursive types never redefine prelude names or shadow plain.ts built-ins", () => {
-    for (const tag of ["Map", "Result", "Bytes", "Any", "Secret", "Int8", "Float64", "Date", "Uuid"]) {
+    for (const tag of ["Map", "Result", "Bytes", "Any", "Secret", "Int8", "Float64", "Date", "Uuid", "Money", "Ip"]) {
       const schema = checkRoundTrip(parseAll(`${tag} { next: ${tag} {} }`), false)
       expect(schema).toContain(`type ${tag}Type =`)
     }

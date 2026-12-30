@@ -31,7 +31,8 @@ export { checkUnchanged } from "./written.js"
 export { floatText, floatValue, specialFloat, toFloat, toFloat32, toFloat64, type FloatType } from "./float.js"
 export { isNormalizedNumber, normalizeNumber, numberLimitIssue } from "./number.js"
 export { quoteKey, quoteNames, unpairedSurrogate } from "./chars.js"
-export { HausInferenceError, infer, inferenceProblems, inferSchema, MAX_INFERENCE_PROBLEMS, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type InferenceProblem, type InferOptions, type PrintOptions } from "./infer.js"
+export { infer, inferSchema, type InferOptions } from "./infer-schema.js"
+export { HausInferenceError, inferenceProblems, MAX_INFERENCE_PROBLEMS, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type InferenceProblem, type PrintOptions } from "./infer.js"
 export { attempt, pipe, Result, type Failure, type Success } from "./result.js"
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Effect } from "effect"
-import { compileSchemaFile, format, inferSchema, MAX_INFERENCE_PROBLEMS, parse, parseAll, parseDocument, parseWithLocations, stringify, infer, printShape } from "../src/index.js"
+import { compileSchemaFile, format, inferenceProblems, inferSchema, MAX_INFERENCE_PROBLEMS, parse, parseAll, parseDocument, parseWithLocations, stringify, infer, printShape } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { suiteJson } from "./suite-json.js"
 import { decode, fixtures, repoFile, schemaText } from "./haus.js"
@@ -226,7 +226,7 @@ describe("infer", () => {
       A { jobs: [Job { from: Date("2021-01-01"), to: Some(Date("2022-01-01")), pay: Money(2, GBP), role: Ops { oncall: True } }] },
     `)
     expect(printShape(infer(values).root, { width: 200 })).toBe(
-      "< A { jobs: Array < Job { from: Date, to: Maybe Date, pay: < Money Decimal < EUR | GBP > >, role: < Dev { langs: Array < Rust > } | Ops { oncall: Bool } > } > } >",
+      "< A { jobs: Array < Job { from: Date, to: Maybe Date, pay: Money, role: < Dev { langs: Array < Rust > } | Ops { oncall: Bool } > } > } >",
     )
   })
 
@@ -276,13 +276,13 @@ describe("infer: where no schema type fits, inference fails", () => {
   })
 
   it("gives at most MAX_INFERENCE_PROBLEMS problems, counts the rest, and cuts long keys in their paths", () => {
-    const fields = Array.from({ length: MAX_INFERENCE_PROBLEMS + 50 }, (_, i) => `a${i}: []`).join(", ")
+    const fields = Array.from({ length: MAX_INFERENCE_PROBLEMS + 50 }, (_, i) => `a${i}: [1, "x"]`).join(", ")
     const r = inferSchema(parseAll(`{ ${fields} }`))
     if (r._tag === "Success") throw new Error("expected a failure")
     expect(r.failure.problems).toHaveLength(MAX_INFERENCE_PROBLEMS)
     expect(r.failure.more).toBe(50)
     expect(r.failure.message).toContain("…and 50 more not shown")
-    expect(problems(`{ ${"k".repeat(60)}: [] }`)).toEqual([`no-element $["${"k".repeat(39)}…"][*]`])
+    expect(problems(`{ ${"k".repeat(60)}: [1, "x"] }`)).toEqual([`mixed-kinds $["${"k".repeat(39)}…"][*]`])
   })
 
   it("a tag seen in several payload forms", () => {
@@ -292,17 +292,26 @@ describe("infer: where no schema type fits, inference fails", () => {
   })
 
   it("nothing to infer from: an empty array, a Maybe only seen as None", () => {
-    expect(problems("[]")).toEqual(["no-element $[*]"])
-    expect(problems("{ tags: [], next: None }")).toEqual(["no-element $.tags[*]", "only-none $.next"])
-    expect(problems("[None, None]")).toEqual(["only-none $[*]"])
+    // Not a conflict: the schema is written, with a comment at each place to fill in.
+    const gaps = (text: string) => inferenceProblems(infer(parseAll(text))).map((p) => `${p.kind} ${p.path}`)
+    expect(gaps("[]")).toEqual(["no-element $[*]"])
+    expect(gaps("{ tags: [], next: None }")).toEqual(["no-element $.tags[*]", "only-none $.next"])
+    expect(gaps("[None, None]")).toEqual(["only-none $[*]"])
+    const schema = schemaText(parseAll("{ tags: [], next: None }"))
+    expect(schema).toContain("tags: Array Any,  // no element seen: replace Any with the element type")
+    expect(schema).toContain("next: Maybe Any,  // only None seen: replace Any with the type in Some")
+    expect(schemaText([])).toContain("type Root = Stream Item")
   })
 
   it("every problem at once, shallow ones first, each position once, inside recursive types too", () => {
-    expect(problems('{ a: [1, "x"], b: { c: [] } }, { a: [], b: { c: [] }, d: None }')).toEqual([
+    const mixed = '{ a: [1, "x"], b: { c: [] } }, { a: [], b: { c: [] }, d: None }'
+    expect(inferenceProblems(infer(parseAll(mixed))).map((p) => `${p.kind} ${p.path}`)).toEqual([
       "only-none $[*].d",
       "mixed-kinds $[*].a[*]",
       "no-element $[*].b.c[*]",
     ])
+    // Only the conflict keeps the data from having a schema.
+    expect(problems(mixed)).toEqual(["mixed-kinds $[*].a[*]"])
     // A Comment nested in a Comment shares one shape: one problem, at its shortest path.
     expect(problems('Comment { text: "a", replies: [Comment { text: 1, replies: [] }] }')).toEqual(["mixed-kinds $.text"])
   })

@@ -16,7 +16,7 @@
 import { defineOwn } from "./own.js"
 import { decodeTooDeep, guardStack } from "./errors.js"
 import { checkText, DEFAULT_LIMITS, Parser } from "./parser.js"
-import { infer, isMaybeShape, printShape, recursiveNames, resolve, type RecordShape, type Shape, type VariantShape } from "./infer.js"
+import { inferShapes, isMaybeShape, printShape, recursiveNames, resolve, type RecordShape, type Shape, type VariantShape } from "./infer.js"
 import { isContainer, type Value } from "./value.js"
 
 const parseAll = (text: string): Value[] => {
@@ -128,7 +128,7 @@ class TypePrinter {
 /** A TypeScript module declaring the file's default export, in the plain view. */
 export function plainDeclarations(text: string, fileName = "value.haus"): string {
   const values = parseAll(text)
-  const { root } = infer(values)
+  const { root } = inferShapes(values)
   const names = recursiveNames(resolve(root), ["ReadonlyArray", "Uint8Array"])
   const printer = new TypePrinter(names)
   const doc = (body: string) => `/**\n * ${body.replaceAll("*/", "*\\/").split("\n").join("\n * ")}\n */\n`
@@ -219,7 +219,7 @@ function fields(r: Extract<Value, { kind: "record" }>, rs: RecordShape, modes: M
 export function toPlain(values: readonly Value[]): unknown[] {
   // The engine's stack overflow is `nesting-too-deep` at `$` (spec §7).
   return guardStack(() => {
-    const { root } = infer(values)
+    const { root } = inferShapes(values)
     const modes = variantModes()
     return values.map((v) => plain(v, root, modes))
   }, decodeTooDeep(), () => values.some(isContainer))

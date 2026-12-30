@@ -18,7 +18,8 @@
 import { quoteText } from "./chars.js"
 import { checkData, describeType } from "./check.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
-import { infer, printShape, resolve, type Inference } from "./infer.js"
+import { printShape, resolve, type Inference } from "./infer.js"
+import { infer } from "./infer-schema.js"
 import type { Definition, SchemaFile, Type } from "./schema-file.js"
 import type { Value } from "./value.js"
 
