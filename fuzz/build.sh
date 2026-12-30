@@ -28,18 +28,18 @@ python() { (cd python && uv sync -q); }
 go() {
   mkdir -p fuzz/.build
   (cd fuzz/go && command go build -o ../.build/go-runner .)
-  # The rule language's batch runner (src/rule-diff.ts).
+  # The rule language's batch runner (README.md, "Rules").
   (cd go && command go build -o ../fuzz/.build/go-rule-runner ./internal/cmd/haus-rule-runner)
 }
 
 # The Zig runner (zig/test/fuzz_runner.zig): zig/zig-out/bin/zig-runner, and the
-# rule language's batch runner (src/rule-diff.ts): zig/zig-out/bin/haus-rule-runner.
+# rule language's batch runner (README.md, "Rules"): zig/zig-out/bin/haus-rule-runner.
 # For the baseline CPU, not the build machine's (Zig's default): in CI the
 # fuzz jobs run on other machines, and a newer instruction there is SIGILL.
 zig() { (cd zig && command zig build fuzz-runner rule-runner -Doptimize=ReleaseSafe -Dcpu=baseline); }
 
 # The Swift runner (fuzz/swift-runner): fuzz/.build/swift-runner, and the rule
-# language's batch runner (src/rule-diff.ts, src/rules.ts), the haus-rule-runner
+# language's batch runner (README.md, "Rules"), the haus-rule-runner
 # product of swift/: fuzz/.build/swift-rule-runner.
 swift() {
   mkdir -p fuzz/.build
@@ -50,7 +50,7 @@ swift() {
 }
 
 # The JVM runner (fuzz/jvm): Gradle installs it into fuzz/.build/jvm-runner; and the
-# rule language's batch runner (src/rule-diff.ts), jvm/scripts/rule-runner.sh, which
+# rule language's batch runner (README.md, "Rules"), jvm/scripts/rule-runner.sh, which
 # runs from jvm/haus/build's class directories.
 jvm() { (cd jvm && ./gradlew -q --no-daemon :fuzz-runner:installDist :haus:testClasses); }
 
@@ -70,7 +70,7 @@ roc() {
 
 # The OCaml runner (ocaml/fuzz/runner.ml, a clean-room test implementation):
 # ocaml/_build/default/fuzz/runner.exe, and the rule language's batch runner
-# (src/rule-diff.ts): ocaml/_build/default/fuzz/rule_runner.exe. Needs OCaml 5 with dune and digestif.
+# (README.md, "Rules"): ocaml/_build/default/fuzz/rule_runner.exe. Needs OCaml 5 with dune and digestif.
 ocaml() { (cd ocaml && command dune build fuzz/runner.exe fuzz/rule_runner.exe); }
 
 # The Blood runner (blood/fuzz): fuzz/.build/blood-runner.

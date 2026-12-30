@@ -1,6 +1,6 @@
 package main
 
-// The limits fuzzer (fuzz/src/limits.ts), `--limits FILE`: a case a line,
+// The limits fuzzer (fuzz/README.md, "Limits"), `--limits FILE`: a case a line,
 // `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`, each with limits of its
 // own (spec §7). KIND says what is done with the bytes:
 //

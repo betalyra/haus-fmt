@@ -1,6 +1,6 @@
 package main
 
-// The schema fuzzer (`main.ts --schema`): lines `SUITE TYPE HEX` (a value's
+// The schema fuzzer (fuzz/README.md, "Schema decoding"): lines `SUITE TYPE HEX` (a value's
 // haus text as hex UTF-8). The value is decoded with the type of the schema
 // file SUITE (test-suite/schema or fuzz/schema) by package schema, and what
 // was decoded is encoded again: `ok <canonical form>` (the value an encoder
@@ -49,7 +49,7 @@ func schemas(dirs ...string) (map[string]loaded, error) {
 
 // suiteOf is the schema file a line names. A SUITE with a slash is a path
 // from test-suite/schema, read when it is first used (the timing suite's
-// matrix, fuzz/src/matrix.ts).
+// matrix, fuzz/README.md, "The scaling matrix").
 func suiteOf(suites map[string]loaded, suite string) (loaded, bool) {
 	if l, ok := suites[suite]; ok || !strings.Contains(suite, "/") {
 		return l, ok

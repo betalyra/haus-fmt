@@ -2,7 +2,7 @@ namespace haus
 
 // Memory regression test (docs/trust.md, "How much memory and time"):
 // Measures cumulative heap bytes allocated per character via `std.perf.heap_bytes()`
-// across the 9 worst-case shapes from `fuzz/src/worst.ts` (parsed and decoded).
+// across the 9 worst-case shapes from `fuzz/src/plain/worst-cells.ts` (parsed and decoded).
 
 priv fn mem_repeat_array(piece: str, target_chars: u64) -> str {
     let step = piece.len() + 1

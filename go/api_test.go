@@ -645,7 +645,7 @@ func TestFormatStream(t *testing.T) {
 }
 
 // TestFormatComments: where comments and blank lines land, as the other
-// formatters put them (found by the differential fuzzer, main.ts --format).
+// formatters put them (found by the differential fuzzer).
 func TestFormatComments(t *testing.T) {
 	cases := []struct{ in, want string }{
 		// A blank line before a record payload's '}' stays, before the comments moved inside.

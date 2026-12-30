@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The dearest inputs of one machine: what a step of the spec's cost model takes
 # and what a character needs in memory, in each language of the bench image
-# (fuzz/src/worst.ts). A language whose runner can't be built is left out. Meant for the image of bench/Dockerfile (bench/remote.sh
+# (fuzz/src/plain/worst.ts). A language whose runner can't be built is left out. Meant for the image of bench/Dockerfile (bench/remote.sh
 # --worst runs it on a Hetzner server), but runs anywhere with the toolchains:
 #
 #   bench/worst.sh                                 # writes bench/results/worst-<date>-<commit>/
@@ -82,7 +82,7 @@ export HAUS_JVM_OPTIMIZE=1
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xmx$(( rss * 3 / 4 ))m"
 printf 'commit %s\nmachine %s\nnode %s, %s, %s\n\n' "$commit" "$machine" "$(node --version)" "$(rustc --version 2>/dev/null)" "$(go version 2>/dev/null)" > "$dest/results.txt"
 [ -z "$failed" ] || printf 'not measured, the build failed (the log says why):%s\n\n' "$failed" | tee -a "$dest/results.txt"
-node fuzz/src/worst.ts --runners "$built" --rss "$rss" --out "$json" ${BENCH_QUICK:+--quick} | tee -a "$dest/results.txt" \
+node fuzz/src/plain/worst.ts --runners "$built" --rss "$rss" --out "$json" ${BENCH_QUICK:+--quick} | tee -a "$dest/results.txt" \
   || echo "a runner failed: the numbers of the others are in $dest"
 if [ -f "$json" ]; then node bench/to-haus.ts worst "$json" "$dest/worst.haus" || cp "$json" "$dest/"; fi
 step "done: $dest"

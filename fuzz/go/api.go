@@ -1,6 +1,6 @@
 package main
 
-// The build fuzzer (`main.ts --build`, fuzz/src/build.ts): each line builds
+// The build fuzzer (fuzz/README.md, "Values built in code"): each line builds
 // a value with the constructors (spec §11, "Values built in code") and
 // writes it: `err CODE` if a constructor rejects it (a string that isn't
 // UTF-8, such as a lone surrogate's three bytes, is cannot-encode; anything
@@ -8,7 +8,7 @@ package main
 // canonical form (hex), the hash and the compact writer's text (hex), which
 // can't fail for a value that exists.
 //
-// The import fuzzer (`main.ts --imports`, fuzz/src/imports.ts): each line is
+// The import fuzzer (fuzz/README.md, "Relative imports"): each line is
 // `ENTRY ROOT` (hex; ROOT `-` for none), read with schema.ReadSources and
 // compiled with no packages: `ok OWN IMPORTED` (type names, sorted, joined
 // by `,`; `-` for none) or `err CODE`.

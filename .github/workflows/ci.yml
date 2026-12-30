@@ -3,8 +3,7 @@
 # Pull requests and pushes to main run everything with a modest fuzzing
 # budget; the nightly run fuzzes much longer, and so does a manual run with
 # `nightly` checked (`gh workflow run ci.yml -f nightly=true`). A fuzzing
-# failure prints its seed: `node fuzz/src/main.ts --seed S` (or
-# fuzz/src/time.ts, fuzz/src/rules.ts, fuzz/src/rule-diff.ts) repeats it.
+# failure prints its seed: `node fuzz/src/main.ts MODE --seed S` repeats it.
 #
 # The nightly run only fuzzes: every push to main has run the tests already,
 # and a new seed each night is what finds new failures. On Mondays it runs
@@ -102,7 +101,7 @@ jobs:
           echo "packages=$packages" >> "$GITHUB_OUTPUT"
           # The Tree-sitter grammars: their sources, and what they are checked against
           # (every haus file, the reference parser, the fuzzer's generator).
-          if printf '%s\n' "$files" | grep -qE '^(editors/tree-sitter-haus/|spec/grammar\.ebnf|typescript/packages/haus/|fuzz/src/generate\.ts|\.github/workflows/ci\.yml)|\.(haus|pretty|compact|minimised|error)$'; then tree_sitter=true; else tree_sitter=false; fi
+          if printf '%s\n' "$files" | grep -qE '^(editors/tree-sitter-haus/|spec/grammar\.ebnf|typescript/packages/haus/|fuzz/src/plain/generate\.ts|\.github/workflows/ci\.yml)|\.(haus|pretty|compact|minimised|error)$'; then tree_sitter=true; else tree_sitter=false; fi
           echo "tree_sitter=$tree_sitter" >> "$GITHUB_OUTPUT"
           # The JVM binding: its sources, the suites and examples it runs, and the error catalogue it is generated from.
           if printf '%s\n' "$files" | grep -qE '^(jvm/|fuzz/jvm/|test-suite/|examples/|extensions/|spec/std/|spec/errors\.haus|spec/scripts/errors\.ts|\.github/workflows/ci\.yml)'; then jvm=true; else jvm=false; fi
@@ -300,7 +299,7 @@ jobs:
         run: pnpm test
       # The rule engine on the rules suite (test-suite/rules/formats.md, Appendix A), through the built package (pnpm test builds it).
       - name: Rules suite
-        run: node test-suite/rules/check.ts -- node fuzz/src/rule-runner-ts.ts
+        run: node test-suite/rules/check.ts -- node fuzz/src/typescript/rule-runner.ts
       - name: Effect lint (@effect/tsgo)
         working-directory: typescript/packages/effect
         run: pnpm lint
@@ -1156,8 +1155,6 @@ jobs:
     name: Fuzzing / ${{ matrix.mode }}
     needs: fuzz-build
     runs-on: ubuntu-24.04
-    # A mode that only reports shows red without failing the run.
-    continue-on-error: ${{ matrix.only-reports == true }}
     # A pull request's fuzzing takes a minute or two per mode: a stall fails after
     # 15 minutes instead of an hour (the nightly counts take longer). The timing
     # suite, the scaling matrix and the broken runners run the same inputs every time, longer than a pull request's modes: 30.
@@ -1168,99 +1165,69 @@ jobs:
       matrix:
         # Each mode runs on its own runner against the same binaries; `pr` and
         # `nightly` are the case counts, about a minute per mode on pull requests
-        # (std/time cases are cheap, so many more; 0: no count, the fuzzers' types and unit tests).
+        # (std/time cases are cheap, so many more; 0: no count, the fuzzer's types and unit tests).
         include:
-          - { mode: own-tests, run: "typescript/packages/haus/node_modules/.bin/tsc -p fuzz && node --test fuzz/src/ && pnpm --dir typescript --filter haus-fuzz-next --fail-if-no-match typecheck && pnpm --dir typescript --filter haus-fuzz-next lint && pnpm --dir typescript --filter haus-fuzz-next test", pr: 0, nightly: 0 }
+          - { mode: own-tests, run: "pnpm --dir typescript --filter haus-fuzz --fail-if-no-match typecheck && pnpm --dir typescript --filter haus-fuzz lint && pnpm --dir typescript --filter haus-fuzz test", pr: 0, nightly: 0 }
           # Does the fuzzer work? Every mode with a runner broken on purpose, in some twenty ways: each must be caught
-          # (fuzz/src/broken-table.ts). No count: the same faults every run.
-          - { mode: broken-1, run: "node fuzz/src/broken-table.ts --modes json,time,next-time,next-format", pr: 0, nightly: 0 }
-          - { mode: broken-2, run: "node fuzz/src/broken-table.ts --modes format,strings,next-parser", pr: 0, nightly: 0 }
-          - { mode: broken-3, run: "node fuzz/src/broken-table.ts --modes parser,canonical,schema,next-streams", pr: 0, nightly: 0 }
-          - { mode: broken-4, run: "node fuzz/src/broken-table.ts --modes rule-list,rule-diff,rules,limits,imports,build", pr: 0, nightly: 0 }
-          - { mode: broken-5, run: "node fuzz/src/broken-table.ts --modes schema-check,all-errors,next-canonical,next-streams-lean", pr: 0, nightly: 0 }
-          - { mode: broken-6, run: "node fuzz/src/broken-table.ts --modes next-schema,next-json,next-all-errors", pr: 0, nightly: 0 }
-          - { mode: broken-7, run: "node fuzz/src/broken-table.ts --modes next-schema-lean,next-json-lean,next-all-errors-lean", pr: 0, nightly: 0 }
-          - { mode: broken-8, run: "node fuzz/src/broken-table.ts --modes next-schema-files,next-schema-lists,next-schema-files-lean,next-rules,next-rule-files,next-rule-files-lean", pr: 0, nightly: 0 }
-          - { mode: broken-9, run: "node fuzz/src/broken-table.ts --modes next-rule-lists,next-hostile,next-limits,next-limits-lean", pr: 0, nightly: 0 }
-          - { mode: broken-10, run: "node fuzz/src/broken-table.ts --modes next-build,next-imports,next-strings", pr: 0, nightly: 0 }
-          - { mode: broken-11, run: "node fuzz/src/broken-table.ts --modes next-build-lean,next-imports-lean,next-strings-lean", pr: 0, nightly: 0 }
-          - { mode: broken-12, run: "node fuzz/src/broken-table.ts --modes next-build-list", pr: 0, nightly: 0 }
-          - { mode: broken-13, run: "node fuzz/src/broken-table.ts --modes next-imports-list", pr: 0, nightly: 0 }
+          # (fuzz/src/broken/table.ts). No count: the same faults every run.
+          - { mode: broken-1, run: "node fuzz/src/broken/table.ts --modes time,format,format-lean,parser", pr: 0, nightly: 0 }
+          - { mode: broken-2, run: "node fuzz/src/broken/table.ts --modes parser-lean,canonical,canonical-lean", pr: 0, nightly: 0 }
+          - { mode: broken-3, run: "node fuzz/src/broken/table.ts --modes streams,streams-lean", pr: 0, nightly: 0 }
+          - { mode: broken-4, run: "node fuzz/src/broken/table.ts --modes schema,json,all-errors", pr: 0, nightly: 0 }
+          - { mode: broken-5, run: "node fuzz/src/broken/table.ts --modes schema-lean,json-lean,all-errors-lean", pr: 0, nightly: 0 }
+          - { mode: broken-6, run: "node fuzz/src/broken/table.ts --modes schema-files,schema-files-lean,schema-lists,schema-lists-lean", pr: 0, nightly: 0 }
+          - { mode: broken-7, run: "node fuzz/src/broken/table.ts --modes rules,rules-lean,rule-files,rule-files-lean", pr: 0, nightly: 0 }
+          - { mode: broken-8, run: "node fuzz/src/broken/table.ts --modes rule-lists,hostile", pr: 0, nightly: 0 }
+          - { mode: broken-9, run: "node fuzz/src/broken/table.ts --modes limits,limits-lean", pr: 0, nightly: 0 }
+          - { mode: broken-10, run: "node fuzz/src/broken/table.ts --modes build,imports,strings", pr: 0, nightly: 0 }
+          - { mode: broken-11, run: "node fuzz/src/broken/table.ts --modes build-lean,imports-lean,strings-lean", pr: 0, nightly: 0 }
+          - { mode: broken-12, run: "node fuzz/src/broken/table.ts --modes build-list", pr: 0, nightly: 0 }
+          - { mode: broken-13, run: "node fuzz/src/broken/table.ts --modes imports-list", pr: 0, nightly: 0 }
+          - { mode: broken-15, run: "node fuzz/src/broken/table.ts --modes rule-lists-lean", pr: 0, nightly: 0 }
+          - { mode: broken-16, run: "node fuzz/src/broken/table.ts --modes hostile-lean", pr: 0, nightly: 0 }
           # One at a time: they measure.
-          - { mode: broken-14, run: "node fuzz/src/broken-table.ts --modes next-timing,next-scaling,next-flat,next-worst --jobs 1", pr: 0, nightly: 0 }
-          - { mode: parser, run: "node fuzz/src/main.ts", pr: 100000, nightly: 1000000 }
-          - { mode: canonical, run: "node fuzz/src/main.ts --canonical", pr: 100000, nightly: 1000000 }
-          - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
-          # The new fuzzer (fuzz/next) on the same cases. It only reports: the old one above decides until the two have
-          # agreed for a while.
-          - { mode: next-time, run: "node fuzz/next/src/main.ts time", pr: 1000000, nightly: 20000000, only-reports: true }
-          - { mode: next-parser, run: "node fuzz/next/src/main.ts parser", pr: 100000, nightly: 1000000, only-reports: true }
-          - { mode: next-streams, run: "node fuzz/next/src/main.ts streams", pr: 100000, nightly: 1000000, only-reports: true }
-          - { mode: next-canonical, run: "node fuzz/next/src/main.ts canonical", pr: 100000, nightly: 1000000, only-reports: true }
-          - { mode: next-format, run: "node fuzz/next/src/main.ts format", pr: 5000, nightly: 50000, only-reports: true }
+          - { mode: broken-14, run: "node fuzz/src/broken/table.ts --modes timing,scaling,flat,worst --jobs 1", pr: 0, nightly: 0 }
+          # The cases of a count come after the complete lists of the mode, which every run has.
+          - { mode: time, run: "node fuzz/src/main.ts time", pr: 1000000, nightly: 20000000 }
+          - { mode: parser, run: "node fuzz/src/main.ts parser", pr: 100000, nightly: 1000000 }
+          - { mode: streams, run: "node fuzz/src/main.ts streams", pr: 100000, nightly: 1000000 }
+          - { mode: canonical, run: "node fuzz/src/main.ts canonical", pr: 100000, nightly: 1000000 }
+          - { mode: format, run: "node fuzz/src/main.ts format", pr: 5000, nightly: 50000 }
           # Values with a schema, JSON, and every error. A pull request leaves the longest list of JSON texts out in part
           # (--quick), and the run says so; at night it is complete.
-          - { mode: next-schema, run: "node fuzz/next/src/main.ts schema", pr: 20000, nightly: 500000, only-reports: true }
-          - { mode: next-json, run: "node fuzz/next/src/main.ts json ${{ !(github.event_name == 'schedule' || inputs.nightly) && '--quick' || '' }}", pr: 4000, nightly: 50000, only-reports: true }
-          - { mode: next-all-errors, run: "node fuzz/next/src/main.ts all-errors", pr: 2000, nightly: 50000, only-reports: true }
-          - { mode: next-schema-files, run: "node fuzz/next/src/main.ts schema-files", pr: 20000, nightly: 500000, only-reports: true }
+          - { mode: schema, run: "node fuzz/src/main.ts schema", pr: 20000, nightly: 500000 }
+          - { mode: json, run: "node fuzz/src/main.ts json ${{ !(github.event_name == 'schedule' || inputs.nightly) && '--quick' || '' }}", pr: 4000, nightly: 50000 }
+          - { mode: all-errors, run: "node fuzz/src/main.ts all-errors", pr: 2000, nightly: 50000 }
+          - { mode: schema-files, run: "node fuzz/src/main.ts schema-files", pr: 20000, nightly: 500000 }
           # Complete lists from spec/grammar.ebnf, which must reach their part of the coverage table; the count is how many
           # entries of the longer lists come after them, others for each seed.
-          - { mode: next-schema-lists, run: "node fuzz/next/src/main.ts schema-lists", pr: 20000, nightly: 500000, only-reports: true }
-          - { mode: next-rule-lists, run: "node fuzz/next/src/main.ts rule-lists", pr: 2000, nightly: 200000, only-reports: true }
+          - { mode: schema-lists, run: "node fuzz/src/main.ts schema-lists", pr: 20000, nightly: 500000 }
+          - { mode: rule-lists, run: "node fuzz/src/main.ts rule-lists", pr: 2000, nightly: 200000 }
           # The count is for all five schemas together.
-          - { mode: next-rules, run: "node fuzz/next/src/main.ts rules", pr: 150000, nightly: 3500000, only-reports: true }
-          - { mode: next-rule-files, run: "node fuzz/next/src/main.ts rule-files", pr: 2000, nightly: 30000, only-reports: true }
+          - { mode: rules, run: "node fuzz/src/main.ts rules", pr: 150000, nightly: 3500000 }
+          - { mode: rule-files, run: "node fuzz/src/main.ts rule-files", pr: 2000, nightly: 30000 }
           # Four files of each of 25 categories in a hundred.
-          - { mode: next-hostile, run: "node fuzz/next/src/main.ts hostile", pr: 200, nightly: 5000, only-reports: true }
-          - { mode: next-limits, run: "node fuzz/next/src/main.ts limits", pr: 20000, nightly: 800000, only-reports: true }
-          - { mode: next-big-limits, run: "node fuzz/next/src/main.ts big-limits", pr: 14, nightly: 14, only-reports: true }
+          - { mode: hostile, run: "node fuzz/src/main.ts hostile", pr: 200, nightly: 5000 }
+          - { mode: limits, run: "node fuzz/src/main.ts limits", pr: 20000, nightly: 800000 }
+          - { mode: big-limits, run: "node fuzz/src/main.ts big-limits", pr: 14, nightly: 14 }
           # What takes no text: values built in code, trees of files on disk, and host strings, each after a complete list.
-          - { mode: next-build, run: "node fuzz/next/src/main.ts build", pr: 20000, nightly: 500000, only-reports: true }
-          - { mode: next-imports, run: "node fuzz/next/src/main.ts imports", pr: 1500, nightly: 20000, only-reports: true }
-          - { mode: next-strings, run: "node fuzz/next/src/main.ts strings", pr: 50000, nightly: 2000000, only-reports: true }
-          # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
-          # (TypeScript's always), compared with Lean's model line by line; the count is per schema.
-          - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 30000, nightly: 700000 }
-          # Generated rules files (2% worst-case ones, fuzz/src/rule-hostile.ts) through every rule-language engine CI
-          # builds (TypeScript's always), compared line by line, each run under rule-diff.ts's time limit (a cost bug
-          # every engine shares).
-          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 2000, nightly: 30000 }
-          - { mode: schema, run: "node fuzz/src/main.ts --schema", pr: 20000, nightly: 500000 }
-          - { mode: json, run: "node fuzz/src/main.ts --json", pr: 4000, nightly: 50000 }
-          - { mode: format, run: "node fuzz/src/main.ts --format", pr: 5000, nightly: 100000 }
-          # Schema files through every binding's schema-file checker (Roc has none of its own).
-          - { mode: schema-check, run: "node fuzz/src/main.ts --schema-check", pr: 20000, nightly: 500000 }
-          # Check / all-errors mode (spec §14): documents and streams through TypeScript, Rust, Go, Zig, OCaml and Blood.
-          - { mode: all-errors, run: "node fuzz/src/main.ts --all-errors", pr: 2000, nightly: 50000 }
-          # Values built with each binding's constructors, then written (spec §11 "Values built in code").
-          - { mode: build, run: "node fuzz/src/main.ts --build --runners lean,typescript,rust,go,python,jvm,zig,zig-value,swift,roc,blood", pr: 50000, nightly: 1000000 }
-          # Relative imports on file trees with links, through every binding's schema loader (Unix).
-          - { mode: imports, run: "node fuzz/src/main.ts --imports", pr: 1500, nightly: 20000 }
-          # Text with lone surrogates through the string APIs of TypeScript, Effect, Python and the JVM.
-          - { mode: strings, run: "node fuzz/src/main.ts --strings", pr: 100000, nightly: 2000000 }
-          - { mode: limits, run: "node fuzz/src/limits.ts --runners lean,rust,typescript,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 20000, nightly: 200000 }
-          - { mode: limits-big, run: "node fuzz/src/limits.ts --big --runners rust,typescript,python,go,zig,swift,jvm,ocaml,roc,blood", pr: 0, nightly: 0 }
+          - { mode: build, run: "node fuzz/src/main.ts build", pr: 20000, nightly: 500000 }
+          - { mode: imports, run: "node fuzz/src/main.ts imports", pr: 1500, nightly: 20000 }
+          - { mode: strings, run: "node fuzz/src/main.ts strings", pr: 50000, nightly: 2000000 }
           # Hostile inputs that grow step by step through every runner (spec §7 "Work": time O(n log n) in the input);
           # fails a family whose time grows clearly faster than its input (fuzz/README.md, "Timing"). No count:
-          # the same families every run, about 4 minutes on a laptop, longer here (its own time limit below).
-          - { mode: timing, run: "node fuzz/src/timing.ts --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc,blood,lean", pr: 0, nightly: 0 }
+          # the same families every run.
+          - { mode: timing, run: "node fuzz/src/main.ts timing --quick", pr: 0, nightly: 0 }
           # Hostile schemas and rules, generated as construct × shape × operation (fuzz/README.md, "The scaling matrix");
-          # fails a cell whose time or memory grows faster than its input, unless fuzz/src/known.ts lists it. Pull
+          # fails a cell whose time or memory grows faster than its input, unless fuzz/src/plain/known.ts lists it. Pull
           # requests run small sizes; the nightly run larger ones, where a listed cell that passes fails too (--strict).
           # Four jobs, of five to eleven minutes each on a laptop for a pull request; Lean's reference runs at night only.
-          - { mode: scaling-1, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners rust,go,zig,roc", pr: 0, nightly: 0 }
-          - { mode: scaling-2, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners typescript,blood", pr: 0, nightly: 0 }
-          - { mode: scaling-3, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners jvm,swift${{ (github.event_name == 'schedule' || inputs.nightly) && ',lean' || '' }}", pr: 0, nightly: 0 }
-          - { mode: scaling-4, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners python,ocaml", pr: 0, nightly: 0 }
-          # The new fuzzer's modes for cost, on the same inputs with the same judge (fuzz/next/src/cost). They only report.
-          - { mode: next-timing, run: "node fuzz/next/src/main.ts timing --quick", pr: 0, nightly: 0, only-reports: true }
-          - { mode: next-scaling-1, run: "node fuzz/next/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners rust,go,zig,roc", pr: 0, nightly: 0, only-reports: true }
-          - { mode: next-scaling-2, run: "node fuzz/next/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners typescript,blood", pr: 0, nightly: 0, only-reports: true }
-          - { mode: next-scaling-3, run: "node fuzz/next/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners jvm,swift${{ (github.event_name == 'schedule' || inputs.nightly) && ',lean' || '' }}", pr: 0, nightly: 0, only-reports: true }
-          - { mode: next-scaling-4, run: "node fuzz/next/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners python,ocaml", pr: 0, nightly: 0, only-reports: true }
-          - { mode: next-flat, run: "node fuzz/next/src/main.ts flat --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc,blood", pr: 0, nightly: 0, only-reports: true }
-          - { mode: next-worst, run: "node fuzz/next/src/main.ts worst --quick", pr: 0, nightly: 0, only-reports: true }
+          - { mode: scaling-1, run: "node fuzz/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners rust,go,zig,roc", pr: 0, nightly: 0 }
+          - { mode: scaling-2, run: "node fuzz/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners typescript,blood", pr: 0, nightly: 0 }
+          - { mode: scaling-3, run: "node fuzz/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners jvm,swift${{ (github.event_name == 'schedule' || inputs.nightly) && ',lean' || '' }}", pr: 0, nightly: 0 }
+          - { mode: scaling-4, run: "node fuzz/src/main.ts scaling ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners python,ocaml", pr: 0, nightly: 0 }
+          - { mode: flat, run: "node fuzz/src/main.ts flat --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc,blood", pr: 0, nightly: 0 }
+          - { mode: worst, run: "node fuzz/src/main.ts worst --quick", pr: 0, nightly: 0 }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -1297,17 +1264,12 @@ jobs:
           if [ "$count" = 0 ]; then set -x; ${{ matrix.run }}; exit; fi
           set -x
           ${{ matrix.run }} --count "$count" --seed "$seed"
-      - name: Streaming flat RSS (nightly)
-        if: matrix.mode == 'timing' && (github.event_name == 'schedule' || inputs.nightly)
-        run: node fuzz/src/timing.ts --flat --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc,blood
       - name: Keep the failures
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-failures-${{ matrix.mode }}
-          path: |
-            fuzz/.out/**/failures*
-            fuzz/.out/rule-diff/fail-*
+          path: fuzz/.out/**/failures*
 
   # Python's native core (python/native/, Rust) on what the `fuzz` job's Python, which is the pure code, gets:
   # the parser, the canonical form, the formatter and writers, and decoding with a schema, each against Lean
@@ -1357,13 +1319,13 @@ jobs:
           seed=${{ (github.event_name == 'schedule' || inputs.nightly) && '$(( GITHUB_RUN_ID % 1000000 ))' || '1' }}
           fuzz() {
             count=$1; if [ "$nightly" = true ]; then count=$2; fi; shift 2
-            (set -x; node fuzz/src/main.ts "$@" --runners lean,typescript,python --count "$count" --seed "$seed")
+            (set -x; node fuzz/src/main.ts "$@" --runners typescript,python --count "$count" --seed "$seed")
           }
           # Pull requests, nightly.
-          fuzz 50000 500000
-          fuzz 50000 500000 --canonical
-          fuzz 3000 50000 --format
-          fuzz 10000 250000 --schema
+          fuzz 50000 500000 parser
+          fuzz 50000 500000 canonical
+          fuzz 3000 50000 format
+          fuzz 10000 250000 schema
       - name: Keep the failures
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

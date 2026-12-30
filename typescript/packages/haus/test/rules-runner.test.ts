@@ -1,5 +1,5 @@
 /**
- * The batch runner of the differential rule fuzz (fuzz/src/rule-runner-ts.ts, test-suite/rules/formats.md, Appendix A) on one file,
+ * The batch runner of the differential rule fuzz (fuzz/src/typescript/rule-runner.ts, test-suite/rules/formats.md, Appendix A) on one file,
  * `@TYPE` and `=TYPE` lines included. Runs the built package (dist/), which the runner imports.
  */
 import { spawnSync } from "node:child_process"
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
-const RUNNER = join(import.meta.dirname, "../../../../fuzz/src/rule-runner-ts.ts")
+const RUNNER = join(import.meta.dirname, "../../../../fuzz/src/typescript/rule-runner.ts")
 const COMPILE = join(import.meta.dirname, "../dist/rules/batch.js")
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
 

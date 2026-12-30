@@ -1,6 +1,6 @@
 package main
 
-// The JSON fuzzer (`main.ts --json`), `--json MODE FILE`, one case a line:
+// The JSON fuzzer (fuzz/README.md, "JSON"), `--json MODE FILE`, one case a line:
 //
 //   - write: `SUITE TYPE HEX` (haus text): decode with the type, Type.ToJSON,
 //     schema-based JSON (spec §16.3);

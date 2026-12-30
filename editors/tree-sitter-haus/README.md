@@ -181,7 +181,7 @@ the TypeScript reference parser, and compares:
   `import std/time (Moment)` or `type A a a = …`).
 
 `--fuzz N [--seed S] [--mutate]` adds N documents from the differential
-fuzzer's generator ([`fuzz/src/generate.ts`](../../fuzz/src/generate.ts)),
+fuzzer's generator ([`fuzz/src/plain/generate.ts`](../../fuzz/src/plain/generate.ts)),
 compared the same way; `--mutate` mutates half of them first, as the fuzzer
 does. `--verbose` lists the files accepted only because their errors are
 beyond the syntax. `TREE_SITTER` sets the CLI command (default

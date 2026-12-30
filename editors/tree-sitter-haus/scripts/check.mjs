@@ -11,7 +11,7 @@
 // - every schema file (`.schema.haus`, `schema.haus`) must parse without
 //   errors, except test-suite/schema/invalid, where the files with a syntax
 //   error code must give an error and the others must not;
-// - with `--fuzz N`, N documents from fuzz/src/generate.ts go through the
+// - with `--fuzz N`, N documents from fuzz/src/plain/generate.ts go through the
 //   same comparison as data files (`--mutate`: half of them mutated, as the
 //   differential fuzzer does).
 //
@@ -405,7 +405,7 @@ const tasks = [
 ];
 
 if (fuzzCount > 0) {
-  const gen = await import(pathToFileURL(join(repo, 'fuzz/src/generate.ts')).href);
+  const gen = await import(pathToFileURL(join(repo, 'fuzz/src/plain/generate.ts')).href);
   const rng = new gen.Rng(seed);
   const dir = mkdtempSync(join(tmpdir(), 'tree-sitter-haus-'));
   const seeds = readdirSync(join(repo, 'test-suite/valid'))

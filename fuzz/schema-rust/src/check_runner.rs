@@ -43,7 +43,7 @@ fn schemas(
 }
 
 /// The schema files the lines name by a path from test-suite/schema (a SUITE
-/// with a slash), as the timing suite's matrix does (fuzz/src/matrix.ts).
+/// with a slash), as the timing suite's matrix does (fuzz/README.md, "The scaling matrix").
 fn add_paths(schemas: &mut HashMap<String, Result<Schema, String>>, text: &str) -> std::io::Result<()> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-suite/schema");
     for suite in text.lines().filter_map(|l| l.split(' ').next()).filter(|s| s.contains('/')) {

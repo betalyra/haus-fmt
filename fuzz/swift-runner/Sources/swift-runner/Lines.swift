@@ -10,7 +10,7 @@
 //                                     package or std/uuid, its rule checked, encode what was decoded:
 //                                     `ok <canonical form>`
 //   swift-runner --json MODE FILE     the JSON mappings: write, read, haus-json-write,
-//                                     haus-json-read, import (fuzz/src/json-runners.ts)
+//                                     haus-json-read, import (fuzz/README.md, "JSON")
 //   swift-runner --limits FILE        each case with limits of its own (Limits.swift)
 //   swift-runner --build FILE         values built in code (Api.swift)
 //   swift-runner --imports FILE       relative imports on file trees (Api.swift)
@@ -138,7 +138,7 @@ func schemas(_ dirs: [String]) -> [String: Result<HausSchema, HausError>] {
 }
 
 /// The schema file a line names, or nil. A SUITE with a slash is a path from
-/// test-suite/schema (the timing suite's matrix, fuzz/src/matrix.ts).
+/// test-suite/schema (the timing suite's matrix, fuzz/README.md, "The scaling matrix").
 func suite(_ name: String, _ suites: [String: Result<HausSchema, HausError>]) -> Result<HausSchema, HausError>? {
     guard suites[name] == nil, name.contains("/") else { return suites[name] }
     let path = root.appendingPathComponent("test-suite/schema").path + "/" + name + ".schema.haus"
@@ -205,7 +205,7 @@ func ruleTypes() -> [String: SchemaType] {
     return out
 }
 
-/// The result of a line `TYPE HEX` of the rules fuzzer (fuzz/src/rules.ts):
+/// The result of a line `TYPE HEX` of the rules fuzzer (fuzz/README.md, "Rules"):
 /// the value decoded with the package's type, and what was decoded encoded.
 func ruleLine(_ types: [String: SchemaType]) -> (String) -> String {
     { line in

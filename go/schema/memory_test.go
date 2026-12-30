@@ -12,7 +12,7 @@ import (
 
 // The memory that values and schemas hold (spec §7, "Memory"): the bytes on
 // the heap that a collection leaves. The shapes are those of
-// fuzz/src/worst.ts. The limits are at most twice what was measured. To
+// fuzz/src/plain/worst-cells.ts. The limits are at most twice what was measured. To
 // measure again:
 //
 //	go test ./schema -run Hold -v

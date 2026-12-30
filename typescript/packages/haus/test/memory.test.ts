@@ -1,6 +1,6 @@
 /**
  * The memory that values and schemas hold (spec §7, "Memory"): what is in use after a garbage collection, on V8's heap
- * and in array buffers. The shapes are those of fuzz/src/worst.ts. The limits are at most twice what was measured. To
+ * and in array buffers. The shapes are those of fuzz/src/plain/worst-cells.ts. The limits are at most twice what was measured. To
  * measure again, with the numbers printed:
  *
  *   HAUS_MEMORY=1 pnpm vitest run --reporter=default test/memory.test.ts

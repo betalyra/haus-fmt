@@ -1,4 +1,4 @@
-//! The limits mode of the Zig fuzz runner (fuzz/src/limits.ts), `--limits
+//! The limits mode of the Zig fuzz runner (fuzz/README.md, "Limits"), `--limits
 //! FILE`: a case a line, `DEPTH NUMBERLENGTH EXPONENT TEXTLENGTH KIND HEX`,
 //! each with limits of its own (spec §7). KIND says what is done with the
 //! bytes: `parse` (one value), `stream` (in pieces), `json-read` and

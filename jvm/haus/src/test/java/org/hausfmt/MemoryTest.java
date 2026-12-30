@@ -14,7 +14,7 @@ import org.junit.jupiter.api.TestFactory;
 /**
  * The memory that values and schemas hold: the heap in use after a collection, less what was in use
  * before. The input text isn't counted, a copy of it that the result keeps is. The shapes are those
- * of fuzz/src/worst.ts.
+ * of fuzz/src/plain/worst-cells.ts.
  *
  * <p>The limits are at most twice what was measured. To measure again, run {@code ./gradlew
  * :haus:test --tests '*MemoryTest' -i}: each cell prints what it holds.

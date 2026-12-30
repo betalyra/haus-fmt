@@ -1,6 +1,6 @@
 //! The batch runner of the rule language (test-suite/rules/formats.md, Appendix A), on
 //! haus-fmt-schema's rules: the conformance suite (test-suite/rules) and the
-//! differential rule fuzzer (fuzz/src/rule-diff.ts) run it.
+//! differential rule fuzzer (fuzz/README.md, "Rules") run it.
 //!
 //!   cargo build --release -p haus-fmt-schema --example rule_runner
 //!   target/release/examples/rule_runner DIR N
@@ -13,7 +13,7 @@
 //!
 //!   target/release/examples/rule_runner --time RULES FILE
 //!
-//! The std/time fuzzer's mode (fuzz/src/time.ts): `ok` or `no` for each line
+//! The std/time fuzzer's mode (fuzz/README.md, "std/time"): `ok` or `no` for each line
 //! `TYPE HEX` of FILE, by the rules of RULES
 //! (test-suite/rules/schemas/std-time.schema.haus).
 
@@ -48,7 +48,7 @@ fn emit(text: &str) {
     }
 }
 
-/// The std/time fuzzer's mode (fuzz/src/time.ts): for each line `TYPE HEX`
+/// The std/time fuzzer's mode (fuzz/README.md, "std/time"): for each line `TYPE HEX`
 /// of FILE (a text as hex of its UTF-8 bytes), `ok` or `no` by the rule of
 /// TYPE in the rules file RULES, as `haus-ref --time-batch` answers.
 fn time(rules: &Path, file: &Path) -> Result<(), String> {

@@ -8,7 +8,7 @@
 ## each value dropped once counted (`ok COUNT`, the timing suite's flat-memory
 ## check); with `--canonical`, `ok` is followed by the canonical form of each value
 ## (spec §12) as a JSON array of strings. With `--write compact` or
-## `--write minimised` (the formatter fuzzer, `main.ts --format`), each value
+## `--write minimised` (the formatter fuzzer, fuzz/README.md, "Formatters"), each value
 ## goes through the value writer, `Encode.to_str` or `Encode.minimised`, and
 ## all of them through the stream writer, `Encode.stream` or
 ## `Encode.stream_minimised`: `ok {"values": [<line>, …], "stream": …}`, as
@@ -16,15 +16,15 @@
 ## STYLE --stream` (the file is a stream, spec §11) prints the same: the
 ## stream writers put a comma after every value, a single one too.
 ##
-## `runner --build FILE` (the fuzzer of values built in code, `main.ts
-## --build`) reads build instructions, a case a line (see `build`), builds
+## `runner --build FILE` (the fuzzer of values built in code, `build` in
+## fuzz/README.md) reads build instructions, a case a line (see `build`), builds
 ## each value with the constructors `Value.num`, `text`, `bytes`, `arr`, `rec`
 ## and `tag`, and prints `err <code>` if one refuses it, else `ok C H W`: the
 ## canonical form (`Encode.canonical`, as hex), the hash (`Encode.hash`) and
 ## the compact writer's text (`Encode.to_str`, as hex); `na` for text that isn't UTF-8 (a lone surrogate), which a `Str`
 ## can't hold.
 ##
-## `runner --limits FILE` (the limits fuzzer, fuzz/src/limits.ts) reads a case a
+## `runner --limits FILE` (the limits fuzzer, fuzz/README.md, "Limits") reads a case a
 ## line, each with limits of its own: see `limits_line`.
 app [main!] {
 	haus: "../package/main.roc",

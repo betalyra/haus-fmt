@@ -1,0 +1,203 @@
+/**
+ * The JSON converters of the TypeScript packages (spec §16), in five modes:
+ *
+ * | Mode | Line | Does | Prints |
+ * |---|---|---|---|
+ * | `write` | `SUITE TYPE HEX` (haus text) | decode with the type, write plain JSON (§16.3) | `ok <JSON>` |
+ * | `read` | `SUITE TYPE HEX` (JSON text) | read plain JSON with the type, encode | `ok <canonical form>` |
+ * | `haus-json-write` | `HEX` (haus text) | the self-describing JSON of the value, in its envelope (§16.2) | `ok <JSON>` |
+ * | `haus-json-read` | `HEX` (JSON text) | read self-describing JSON | `ok <canonical form>` |
+ * | `import` | `HEX` (JSON text) | import JSON, without a schema (§16.1) | `ok <canonical form>` |
+ *
+ * Otherwise `err <place> <code> <reason>`: the place in the value
+ * (`$.items[2].price`, `$` for an error in the text) and the error code (spec
+ * §17; `-` for none, such as haus text that isn't one value). ../values/typescript.ts
+ * runs them as a program of its own.
+ */
+import { createRequire } from "node:module"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import {
+  canonical, compileSchemaFile, fromHausJson, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausSyntaxError, importJson, parseAll, toHausJson,
+} from "../../../typescript/packages/haus/dist/index.js"
+import * as h from "../../../typescript/packages/haus/dist/schema.js"
+import type { JsonCase, Mode } from "../plain/json-cases.ts"
+import type { Outcome } from "./schemas.ts"
+
+export interface JsonRunner {
+  readonly name: string
+  run(mode: Mode, file: string, cases: readonly JsonCase[]): Outcome[]
+}
+
+const root = new URL("../../..", import.meta.url).pathname
+
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+
+/** Secrets are written in full, as every runner writes them (spec §15: only with revealSecrets). */
+const reveal = { revealSecrets: true } as const
+
+/** The case's text as the in-process converters get it: UTF-8 decoded, a byte order mark kept. */
+function text(c: JsonCase): string | undefined {
+  if (!c.bytes) return c.text
+  try {
+    return utf8.decode(c.bytes)
+  } catch {
+    return undefined
+  }
+}
+
+function single(t: string): { value: any } | { error: string } {
+  try {
+    const vs = parseAll(t)
+    return vs.length === 1 ? { value: vs[0] } : { error: "not a single value" }
+  } catch (e) {
+    return { error: `not a single value: ${(e as Error).message}` }
+  }
+}
+
+const crash = (e: unknown): Outcome => ({ kind: "crash", reason: `CRASH: ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}`.slice(0, 300) })
+
+/**
+ * An error the API documents (`err`, with its code and its place: `$` for an
+ * error in the text), or undefined for anything else (a crash).
+ */
+function hausError(e: unknown): Outcome | undefined {
+  const reason = e instanceof Error ? e.message.slice(0, 300) : ""
+  if (e instanceof HausSyntaxError) return { kind: "err", reason, code: e.code, place: "$" }
+  if (
+    e instanceof HausDecodeError || e instanceof HausEncodeError || e instanceof HausRuleRejectedError ||
+    e instanceof h.HausDecodeError || e instanceof h.HausEncodeError || e instanceof h.HausRuleRejectedError
+  ) {
+    return { kind: "err", reason, code: e.code, place: h.formatPath(e.path) }
+  }
+  return undefined
+}
+
+function inProcess(name: string, one: (mode: Mode, c: JsonCase, t: string) => Outcome): JsonRunner {
+  return {
+    name,
+    run: (mode, _file, cases) =>
+      cases.map((c) => {
+        const t = text(c)
+        if (t === undefined) return { kind: "err", reason: "invalid UTF-8", code: "invalid-utf8", place: "$" }
+        try {
+          return one(mode, c, t)
+        } catch (e) {
+          return hausError(e) ?? crash(e)
+        }
+      }),
+  }
+}
+
+/**
+ * Each schema file compiled, or why the binding rejects it: then every case
+ * of the file is `err` (it agrees with lean where lean rejects the case).
+ */
+function compileEach<S>(texts: ReadonlyMap<string, string>, compile: (text: string) => S): { schemas: Map<string, S>; rejected: Map<string, string> } {
+  const schemas = new Map<string, S>()
+  const rejected = new Map<string, string>()
+  for (const [s, t] of texts) {
+    try {
+      schemas.set(s, compile(t))
+    } catch (e) {
+      rejected.set(s, e instanceof Error ? e.message : String(e))
+    }
+  }
+  return { schemas, rejected }
+}
+
+/** @haus-fmt/haus: `h.decode` + `h.toJson`, `h.fromJson` + `h.encode`, `toLosslessJson`, `fromLosslessJson`, `fromJson`. */
+export function typescriptRunner(texts: ReadonlyMap<string, string>): JsonRunner {
+  const compiled = compileEach(texts, (t) => compileSchemaFile(t).schemas as Record<string, h.Schema<unknown>>)
+  return inProcess("typescript", (mode, c, t) => {
+    switch (mode) {
+      case "write":
+      case "read": {
+        const rejected = compiled.rejected.get(c.suite)
+        if (rejected !== undefined) return { kind: "err", reason: `the schema file is rejected: ${rejected}` }
+        const schema = compiled.schemas.get(c.suite)?.[c.type]
+        if (!schema) return { kind: "crash", reason: `CRASH: no type ${c.suite}.${c.type}` }
+        if (mode === "write") {
+          const v = single(t)
+          if ("error" in v) return { kind: "err", reason: v.error }
+          return { kind: "ok", text: h.toJson(schema, h.decode(schema, v.value), reveal) }
+        }
+        const x = h.fromJson(schema, t)
+        try {
+          return { kind: "ok", text: canonical(h.encode(schema, x, reveal)) }
+        } catch (e) {
+          return { kind: "crash", reason: `CRASH: encoding what was read failed: ${(e as Error).message}`.slice(0, 300) }
+        }
+      }
+      case "haus-json-write": {
+        const v = single(t)
+        if ("error" in v) return { kind: "err", reason: v.error }
+        return { kind: "ok", text: toHausJson(v.value) }
+      }
+      case "haus-json-read": return { kind: "ok", text: canonical(fromHausJson(t)) }
+      case "import": return { kind: "ok", text: canonical(importJson(t)) }
+    }
+  })
+}
+
+/** @haus-fmt/effect: `decodeValue` + `Haus.toJson`, `Haus.fromJson` + `encodeValue`; `Haus.toHausJson`, `Haus.fromHausJson`; `Haus.importJson`. */
+export async function effectRunner(texts: ReadonlyMap<string, string>): Promise<JsonRunner> {
+  const dir = join(root, "typescript/packages/effect")
+  const Haus = await import(pathToFileURL(join(dir, "dist/index.js")).href)
+  // Its schema builder: the module behind `Haus.compile`.
+  const SchemaFile = await import(pathToFileURL(join(dir, "dist/schema-file.js")).href)
+  const effectEntry = createRequire(join(dir, "package.json")).resolve("effect")
+  const { Effect, Exit, Cause, Option } = await import(pathToFileURL(effectEntry).href)
+  const compiled = compileEach(texts, (t) => SchemaFile.compileSchemaFile(t).schemas as Record<string, unknown>)
+  /** The value of an effect, or the outcome of its failure, with its error code (spec §17) and place (`$` for an error in the text). */
+  const runE = (e: unknown): { value: any } | { outcome: Outcome } => {
+    const exit = Effect.runSyncExit(e)
+    if (Exit.isSuccess(exit)) return { value: exit.value }
+    if (Cause.hasDies(exit.cause)) return { outcome: { kind: "crash", reason: `CRASH: ${String(exit.cause).slice(0, 300)}` } }
+    const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+    return { outcome: { kind: "err", reason: String(exit.cause).slice(0, 300), ...(error?.code ? { code: error.code, place: error.place ?? "$" } : {}) } }
+  }
+  const chain = (...steps: ((x: any) => unknown)[]): Outcome => {
+    let x: any = undefined
+    for (const step of steps) {
+      const r = runE(step(x))
+      if ("outcome" in r) return r.outcome
+      x = r.value
+    }
+    return { kind: "ok", text: x }
+  }
+  return inProcess("effect", (mode, c, t) => {
+    switch (mode) {
+      case "write":
+      case "read": {
+        const rejected = compiled.rejected.get(c.suite)
+        if (rejected !== undefined) return { kind: "err", reason: `the schema file is rejected: ${rejected}` }
+        const schema = compiled.schemas.get(c.suite)?.[c.type]
+        if (!schema) return { kind: "crash", reason: `CRASH: no type ${c.suite}.${c.type}` }
+        if (mode === "write") {
+          const v = single(t)
+          if ("error" in v) return { kind: "err", reason: v.error }
+          return chain(() => Haus.decodeValue(schema)(v.value), (d) => Haus.toJson(schema)(d, reveal))
+        }
+        const read = runE(Haus.fromJson(schema)(t))
+        if ("outcome" in read) return read.outcome
+        const enc = runE(Haus.encodeValue(schema)(read.value, reveal))
+        if ("outcome" in enc) return { kind: "crash", reason: `CRASH: encoding what was read failed: ${"reason" in enc.outcome ? enc.outcome.reason : ""}` }
+        return { kind: "ok", text: canonical(enc.value) }
+      }
+      case "haus-json-write": {
+        const v = single(t)
+        if ("error" in v) return { kind: "err", reason: v.error }
+        return chain(() => Haus.toHausJson(v.value))
+      }
+      case "haus-json-read": {
+        const r = runE(Haus.fromHausJson(t))
+        return "outcome" in r ? r.outcome : { kind: "ok", text: canonical(r.value) }
+      }
+      case "import": {
+        const r = runE(Haus.importJson(t))
+        return "outcome" in r ? r.outcome : { kind: "ok", text: canonical(r.value) }
+      }
+    }
+  })
+}

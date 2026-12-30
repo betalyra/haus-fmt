@@ -1,6 +1,6 @@
 (* The memory that values and schemas hold: the words alive after a full
    collection, less those alive before. The input text isn't counted, a copy
-   of it that the result keeps is. The shapes are those of fuzz/src/worst.ts.
+   of it that the result keeps is. The shapes are those of fuzz/src/plain/worst-cells.ts.
 
    The limits are at most twice what was measured. To measure again, run this
    program: it prints what each cell holds. *)

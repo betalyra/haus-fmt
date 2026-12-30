@@ -1,6 +1,6 @@
 // Command haus-rule-runner is the Go binding's runner of the rule
 // language's batch format (test-suite/rules/formats.md, Appendix A), for the conformance
-// suite (test-suite/rules) and the differential fuzzer (fuzz/src/rule-diff.ts):
+// suite (test-suite/rules) and the differential fuzzer (fuzz/README.md, "Rules"):
 //
 //	haus-rule-runner DIR N
 //

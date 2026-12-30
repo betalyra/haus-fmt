@@ -1,7 +1,7 @@
 package main
 
-// The parser fuzzer's modes (`main.ts`, `main.ts --canonical`) and the
-// formatter fuzzer's (`main.ts --format`): DIR/00000.haus … DIR/{N-1}.haus,
+// The parser fuzzer's modes (`parser`, `streams`, `canonical`) and the
+// formatter fuzzer's (`format`): DIR/00000.haus … DIR/{N-1}.haus,
 // one line each.
 //
 //   - parse (no flag): `ok <values>` in the test-suite JSON encoding, or

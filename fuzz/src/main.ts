@@ -1,190 +1,129 @@
 /**
- * Differential testing: the same generated inputs through every haus parser,
- * reporting where they disagree. See ../README.md.
+ * The fuzzer, one subcommand for each mode:
  *
- *   node fuzz/src/main.ts [--count N] [--seed S] [--out DIR] [--canonical] [--runners lean,go,zig]
- *   node fuzz/src/main.ts --schema [--count N] [--seed S] [--runners …]   schema decoding (schema.ts)
- *   node fuzz/src/main.ts --all-errors [--count N] [--seed S] [--runners …]   data checking / every error (all-errors.ts)
- *   node fuzz/src/main.ts --json [--count N] [--seed S] [--modes …] [--runners …]   the JSON mappings (json.ts)
- *   node fuzz/src/main.ts --format [--count N] [--seed S]   the formatters and value writers (format.ts)
- *   node fuzz/src/main.ts --schema-check [--count N] [--seed S] [--runners …]   the schema-file checkers (schema-check.ts)
- *   node fuzz/src/main.ts --build [--count N] [--seed S] [--runners …]   values built in code (build.ts)
- *   node fuzz/src/main.ts --imports [--count N] [--seed S] [--runners …]   relative imports on real file trees (imports.ts)
- *   node fuzz/src/main.ts --strings [--count N] [--seed S] [--runners …]   the string APIs, lone surrogates (strings.ts)
+ *   node fuzz/src/main.ts time|parser|streams|canonical|format|schema-files|schema-lists|rules|rule-files|rule-lists|hostile|build|imports|strings|limits|big-limits
+ *     [--count N] [--seed S] [--runners rust,go] [--root DIR] [--out DIR] [--jobs N]
+ *   node fuzz/src/main.ts timing|scaling|flat|worst   (./cost/subcommands.ts)
+ *
+ * Exits 0 only when every runner was compared with Lean on every case, and nothing was found.
  */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { parseArgs } from "node:util"
-import { input, Rng } from "./generate.ts"
-import { activeRunners, runAll, selectRunners, useCanonical, type Result } from "./runners.ts"
-import { claimFolder } from "./folder.ts"
-import { run as runFormat } from "./format.ts"
-import { run as runJson } from "./json.ts"
-import { run as runSchema } from "./schema.ts"
-import { run as runAllErrors } from "./all-errors.ts"
-import { run as runSchemaCheck } from "./schema-check.ts"
-import { run as runBuild } from "./build.ts"
-import { run as runImports } from "./imports.ts"
-import { run as runStrings } from "./strings.ts"
-import { mayShrink } from "./shrink-time.ts"
-import { shortTexts } from "./short-texts.ts"
+// The two modules by themselves: the whole package takes a second longer to load.
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { Clock, Config, Console, Duration, Effect, Layer, Option, String } from "effect"
+import { Command, Flag } from "effect/cli"
+import { builtCampaign } from "./api/built-runners.ts"
+import { importCampaign } from "./api/import-runners.ts"
+import { stringRunners } from "./api/string-runners.ts"
+import { stringMode } from "./api/strings.ts"
+import { spoilt } from "./broken/spoiling.ts"
+import { costCommands } from "./cost/subcommands.ts"
+import { everywhere } from "./flags.ts"
+import { formatRunners } from "./modes/format-runners.ts"
+import { format } from "./modes/format.ts"
+import { bigLimitRunners, limitRunners } from "./modes/limits-runners.ts"
+import { bigLimits, limits } from "./modes/limits.ts"
+import { hostile, ruleFiles } from "./modes/rule-files.ts"
+import { ruleLists } from "./modes/rule-lists.ts"
+import { fileRunners, hostileRunners, valueRunners } from "./modes/rule-runners.ts"
+import { rules } from "./modes/rules.ts"
+import { schemaFiles } from "./modes/schema-files.ts"
+import { schemaLists } from "./modes/schema-lists.ts"
+import { schemaRunners } from "./modes/schema-runners.ts"
+import { canonicalRunners, parserRunners, streamRunners } from "./modes/text-runners.ts"
+import { canonicalMode, parserMode, streamMode } from "./modes/text.ts"
+import { timeRunners } from "./modes/time-runners.ts"
+import { time } from "./modes/time.ts"
+import { type Campaign, choose } from "./programs.ts"
+import { NotGreen } from "./run/errors.ts"
+import { Findings } from "./run/findings.ts"
+import { fuzz, type Mode, type Runners } from "./run/fuzz.ts"
+import { Processes } from "./run/processes.ts"
+import { allErrorsCampaign } from "./values/all-errors-runners.ts"
+import { jsonCampaign } from "./values/json-runners.ts"
+import { schemaCampaign } from "./values/schema-runners.ts"
 
-const { values: args } = parseArgs({
-  options: {
-    count: { type: "string", default: "2000" },
-    seed: { type: "string", default: String(Date.now() % 1_000_000) },
-    out: { type: "string", default: "fuzz/.out" },
-    // Compare the canonical forms (spec §12) instead of the parsed values.
-    canonical: { type: "boolean", default: false },
-    // Only random cases, without the list of short-texts.ts.
-    "no-list": { type: "boolean", default: false },
-    // Decode generated values with the schema suite's types instead (schema.ts).
-    schema: { type: "boolean", default: false },
-    // Check generated data for every error and hint instead (all-errors.ts).
-    "all-errors": { type: "boolean", default: false },
-    // The JSON mappings instead (json.ts).
-    json: { type: "boolean", default: false },
-    // The formatters (spec §11) and value writers instead (format.ts).
-    format: { type: "boolean", default: false },
-    // The schema-file checkers instead (schema-check.ts).
-    "schema-check": { type: "boolean", default: false },
-    // Values built in code (build.ts), relative imports (imports.ts), the string APIs (strings.ts) instead.
-    build: { type: "boolean", default: false },
-    imports: { type: "boolean", default: false },
-    strings: { type: "boolean", default: false },
-    modes: { type: "string" },
-    runners: { type: "string" },
-    batch: { type: "string" },
-    // --build's time for shrinking (build.ts).
-    "shrink-seconds": { type: "string" },
-  },
+const atLeastOne = (name: string) => Flag.Int(name).pipe(Flag.filter((n) => n >= 1, (n) => `1 or more, not ${n}`))
+
+/** Every mode's flags; the size of a batch, how many runners run at once and the folder are the mode's own by default. */
+const flags = (name: string, batch: number, jobs: number) => ({
+  count: atLeastOne("count").pipe(Flag.withDescription("How many random cases"), Flag.withDefault(20_000)),
+  seed: Flag.Int("seed").pipe(Flag.withDescription("Repeats a run; default: a new one"), Flag.optional),
+  batch: atLeastOne("batch").pipe(Flag.withDescription("Cases for each run of a runner; no influence on which cases, but for modes whose batches are all of one kind: format, rules, hostile"), Flag.withDefault(batch)),
+  ...everywhere(name),
+  jobs: atLeastOne("jobs").pipe(Flag.withDescription("How many runners at once"), Flag.withDefault(jobs)),
+  shrinkSeconds: Flag.Int("shrink-seconds").pipe(
+    Flag.withDescription("Time for making findings smaller"),
+    Flag.withFallbackConfig(Config.Int("HAUS_FUZZ_SHRINK_SECONDS")),
+    Flag.withDefault(300),
+  ),
+  quick: Flag.Boolean("quick").pipe(Flag.withDescription("Only a fixed part of a very long complete list, which the report names: for pull requests"), Flag.withDefault(false)),
+  noList: Flag.Boolean("no-list").pipe(Flag.withDescription("Only random cases, without the mode's complete list"), Flag.withDefault(false)),
 })
-if (args.canonical) useCanonical()
-const otherMode = args.schema || args["all-errors"] || args.json || args.format || args["schema-check"] || args.build || args.imports || args.strings
-if (args.runners && !otherMode) selectRunners(args.runners.split(","))
-const runners = activeRunners()
-const count = Number(args.count)
-const seed = Number(args.seed)
-const out = args.out!
-const BATCH = 5000
 
-/**
- * What must agree: the values, or the error's code and its place (spec §8:
- * the same line and column everywhere; that of invalid UTF-8 is informative).
- */
-const outcome = (r: Result) => (r.ok ? `ok ${r.json}` : r.code === "invalid-utf8" ? r.code : `${r.code} ${r.line}:${r.column}`)
-const same = (rs: readonly Result[]) => new Set(rs.map(outcome)).size < 2
-const [streams, texts] = [true, false].map((stream) => runners.flatMap((r, i) => (r.name.endsWith("-stream") === stream ? [i] : [])))
-/**
- * A crash or a hang is a finding also when all runners have it. The stream
- * readers find what the parsers of whole texts find; only when a byte isn't
- * UTF-8 may they stop at an error of an earlier item (spec §6, "In order").
- */
-function disagrees(rs: readonly Result[]): boolean {
-  if (rs.some((r) => !r.ok && r.line < 0)) return true
-  const [whole, streamed] = [texts!.map((i) => rs[i]!), streams!.map((i) => rs[i]!)]
-  const [a, b] = [whole[0], streamed[0]]
-  if (!same(whole) || !same(streamed)) return true
-  return a !== undefined && b !== undefined && (outcome(a) === "invalid-utf8" ? b.ok : outcome(a) !== outcome(b))
-}
+/** A subcommand: the mode's cases (`list`: with its complete list), and its runners under a root. */
+const subcommand = <Case, E, R, E2, R2>(
+  name: string,
+  batch: number,
+  description: string,
+  mode: (list: boolean) => Effect.Effect<Mode<Case>, E, R>,
+  runners: (root: string) => Effect.Effect<Runners<Case>, E2, R2>,
+  jobs?: number,
+) => campaign(name, batch, description, (root, list): Effect.Effect<Campaign<Case>, E | E2, R | R2> => Effect.all({ runners: runners(root), mode: mode(list) }, { concurrency: 1 }), jobs)
 
-/**
- * The smallest input that still disagrees, found by removing ever smaller
- * slices (delta debugging). Each round runs every parser once on a batch of
- * candidates.
- */
-function shrink(bytes: Uint8Array): Uint8Array {
-  let best = bytes
-  let size = Math.max(1, best.length >> 1)
-  for (let round = 0; round < 400 && best.length > 1 && mayShrink(); round++) {
-    const candidates: Uint8Array[] = []
-    for (let at = 0; at < best.length; at += size) {
-      candidates.push(Uint8Array.from([...best.subarray(0, at), ...best.subarray(at + size)]))
-    }
-    const results = runAll(join(out, "shrink"), candidates)
-    const i = results.findIndex(disagrees)
-    if (i >= 0) best = candidates[i]!
-    else if (size > 1) size >>= 1
-    else break
-  }
-  return best
-}
+/** A subcommand whose cases and runners are made of the same files. */
+const campaign = <Case, E, R, E2 = never, R2 = never>(
+  name: string,
+  batch: number,
+  description: string,
+  make: (root: string, list: boolean, quick: boolean) => Effect.Effect<Campaign<Case, E2, R2>, E, R>,
+  jobs = 3,
+) =>
+  Command.make(name, flags(name, batch, jobs), Effect.fn(name)(function* (f) {
+    const { mode, runners, made } = yield* make(f.root, !f.noList, f.quick)
+    const chosen = yield* choose(runners, Option.match(f.runners, { onNone: () => [], onSome: String.split(",") }))
+    const tested = yield* spoilt(chosen)
+    const now = yield* Clock.currentTimeMillis
+    const seed = Option.getOrElse(f.seed, () => now % 1_000_000)
+    yield* fuzz(mode, tested, { seed, count: f.count, batch: f.batch, jobs: f.jobs, shrinking: Duration.seconds(f.shrinkSeconds) }, made?.(seed, f.count))
+  }, Effect.scoped)).pipe(
+    Command.withDescription(description),
+    Command.provide((f) => Findings.layer(f.out)),
+  )
 
-const show = (bytes: Uint8Array) => JSON.stringify(Buffer.from(bytes).toString("utf8"))
+const command = Command.make("fuzz").pipe(
+  Command.withDescription("The same cases through every binding, compared with Lean"),
+  Command.withSubcommands([
+    subcommand("time", 100_000, "std/time: does a text fit a type?", () => Effect.succeed(time), timeRunners),
+    subcommand("parser", 5000, "The parsers: values, or the error's code and place", parserMode, parserRunners),
+    subcommand("streams", 5000, "The stream readers, on the parser's cases in pieces", streamMode, streamRunners),
+    subcommand("canonical", 5000, "The canonical form of every value", () => canonicalMode, canonicalRunners),
+    subcommand("format", 1000, "The formatters and value writers, in every layout", () => format, formatRunners),
+    campaign("json", 100_000, "The JSON forms, written and read, with a schema and without; as many random cases of each of six kinds", jsonCampaign),
+    campaign("schema", 20_000, "Values decoded with a schema and encoded again", schemaCampaign),
+    campaign("all-errors", 20_000, "Every error and hint of a value or a stream, and the first alone", allErrorsCampaign),
+    subcommand("schema-files", 5000, "Random schema files: do they load, and with which code are they refused?", () => Effect.succeed(schemaFiles), schemaRunners),
+    subcommand("schema-lists", 5000, "Every small schema file", schemaLists, schemaRunners),
+    subcommand("rules", 5000, "Values of the official schemas, by every rule engine", () => rules, valueRunners),
+    subcommand("rule-files", 500, "Random files of rules and their values, by every rule engine", () => Effect.succeed(ruleFiles), fileRunners),
+    subcommand("rule-lists", 500, "Every small file of rules, and every operator with every edge number", ruleLists, fileRunners),
+    subcommand("hostile", 4, "Files of rules that are made to cost much", () => Effect.succeed(hostile), hostileRunners),
+    campaign("build", 5000, "Values built in code with every binding's constructors, and written", builtCampaign),
+    campaign("imports", 1000, "Schema files that import each other, and packages, on disk", importCampaign),
+    subcommand("strings", 20_000, "Text as the language's own string, also with half a character", (list) => Effect.succeed(stringMode(list)), stringRunners),
+    subcommand("limits", 10_000, "The limits, each case with its own", (list) => Effect.succeed(limits(list)), limitRunners),
+    // One runner at a time: each may take 4 GB.
+    subcommand("big-limits", 1, "Texts around the limit of 16 Mi characters; --count 14 is all of them", () => Effect.succeed(bigLimits), bigLimitRunners, 1),
+    ...costCommands,
+  ]),
+)
 
-function describe(bytes: Uint8Array): string {
-  const rs = runAll(join(out, "shrink"), [bytes])[0]!
-  return [
-    `input: ${show(bytes)}`,
-    ...rs.map((r, i) => `  ${runners[i]!.name.padEnd(10)} ${r.ok ? `ok ${r.json}` : `err ${r.line}:${r.column} ${r.code === undefined ? "" : `[${r.code}] `}${r.reason}`}`),
-  ].join("\n")
-}
+/** About the call or the machine, not about a case: one line says it. */
+const stop = (e: { readonly _tag: string; readonly message: string }): Effect.Effect<never, NotGreen> =>
+  Effect.andThen(Console.error(`${e._tag}: ${e.message}`), NotGreen.make({ complaints: [e.message] }))
 
-// ── run ──────────────────────────────────────────────────────
-
-if (args.schema) process.exitCode = await runSchema(process.argv.slice(2))
-else if (args["all-errors"]) process.exitCode = await runAllErrors(process.argv.slice(2))
-else if (args.json) process.exitCode = await runJson(process.argv.slice(2))
-else if (args.format) process.exitCode = await runFormat(process.argv.slice(2))
-else if (args["schema-check"]) process.exitCode = await runSchemaCheck(process.argv.slice(2))
-else if (args.build) process.exitCode = await runBuild(process.argv.slice(2))
-else if (args.imports) process.exitCode = await runImports(process.argv.slice(2))
-else if (args.strings) process.exitCode = await runStrings(process.argv.slice(2))
-else {
-  claimFolder(out)
-  runParsers()
-}
-
-function runParsers() {
-  const suite = join(new URL("../..", import.meta.url).pathname, "test-suite")
-  const seeds = ["valid", "invalid"].flatMap((d) =>
-    readdirSync(join(suite, d)).filter((f) => f.endsWith(".haus")).map((f) => new Uint8Array(readFileSync(join(suite, d, f)))))
-
-  const rng = new Rng(seed)
-  const failures: Uint8Array[] = []
-  const seen = new Set<string>()
-  let accepted = 0
-  let shrunk = 0
-  let unshrunk = 0
-  const MAX_SHRUNK = 10
-
-  console.log(`seed ${seed}: ${count} cases through ${runners.map((r) => r.name).join(", ")}`)
-  // First the complete list, then the random cases.
-  const listed = args.canonical || args["no-list"] ? [] : shortTexts()
-  const all = listed.length + count
-  if (listed.length > 0) console.log(`first the complete list of ${listed.length} short texts`)
-  for (let done = 0; done < all;) {
-    const cases = done < listed.length ? listed.slice(done, done + BATCH) : Array.from({ length: Math.min(BATCH, all - done) }, () => input(rng, seeds))
-    const results = runAll(join(out, "cases"), cases)
-    results.forEach((rs, i) => {
-      if (rs[0]!.ok) accepted++
-      if (disagrees(rs)) {
-        // Shrinking runs every parser many times: a few examples are enough,
-        // the rest are counted (a binding wrong on a common input would
-        // otherwise keep the run busy for hours).
-        if (shrunk >= MAX_SHRUNK) return void unshrunk++
-        shrunk++
-        console.error(`disagreement on case ${done + i}; shrinking`)
-        const small = shrink(cases[i]!)
-        const key = show(small)
-        if (!seen.has(key)) {
-          seen.add(key)
-          failures.push(small)
-        }
-      }
-    })
-    done += cases.length
-  }
-
-  console.log(`${accepted} accepted, ${all - accepted} rejected (by ${runners[0]!.name})`)
-  mkdirSync(join(out, "failures"), { recursive: true })
-  if (failures.length === 0) console.log("no disagreements")
-  if (unshrunk > 0) console.log(`${unshrunk} more disagreements, not shrunk (only the first ${MAX_SHRUNK} are)`)
-  failures.forEach((f, i) => {
-    const report = describe(f)
-    writeFileSync(join(out, "failures", `${i}.haus`), f)
-    writeFileSync(join(out, "failures", `${i}.txt`), report + "\n")
-    console.log(`\nDISAGREEMENT ${i} (shrunk, saved to ${join(out, "failures", `${i}.haus`)}):\n${report}`)
-  })
-  process.exitCode = failures.length ? 1 : 0
-}
+Command.run(command, { version: "0.0.0" }).pipe(
+  Effect.catchTags({ UnknownRunner: stop, NothingBroken: stop, MissingFiles: stop, CannotStart: stop, FolderInUse: stop, PlatformError: stop, ConfigError: stop, BadSchema: stop, UnreadableGrammar: stop }),
+  Effect.provide(Layer.merge(NodeServices.layer, Processes.layerNode)),
+  NodeRuntime.runMain,
+)

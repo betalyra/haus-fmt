@@ -8,7 +8,7 @@
 //! --stream-stdin` reads one stream from standard input and prints `ok COUNT`
 //! (the timing suite's flat-memory check).
 //!
-//! `--limits FILE` is the limits fuzzer's mode (fuzz/src/limits.ts), a case a
+//! `--limits FILE` is the limits fuzzer's mode (fuzz/README.md, "Limits"), a case a
 //! line with limits of its own: see `limit_line`.
 //!
 //! The formatter fuzzer (`main.ts --format`) uses two more modes:
