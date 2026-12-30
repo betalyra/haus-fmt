@@ -1,0 +1,2 @@
+// A bar with no case beside it.
+type A = < | >

@@ -1,5 +1,5 @@
 #!/bin/sh
-# The batch runner of the rule language (spec/rules.md, Appendix A) on the
+# The batch runner of the rule language (test-suite/rules/formats.md, Appendix A) on the
 # Roc rule engine, as one command:
 #
 #   node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh

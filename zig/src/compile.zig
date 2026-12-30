@@ -44,7 +44,7 @@ pub const Head = struct {
     /// such argument is a record case (spec §15).
     record: bool = false,
     /// In the batch runner, a type that is an error of core §14: read as
-    /// `Any` (spec/rules.md, Appendix A).
+    /// `Any` (test-suite/rules/formats.md, Appendix A).
     broken: bool = false,
 };
 
@@ -401,7 +401,7 @@ const File = struct {
         try f.s.reader.warnings.add(f.b.gpa, code, at);
     }
 
-    /// The batch runner loads a file whose types don't resolve (spec/rules.md,
+    /// The batch runner loads a file whose types don't resolve (test-suite/rules/formats.md,
     /// Appendix A): the error's code is kept for decoding.
     fn deferCode(f: *File, code: errors.Code) void {
         if (f.s.deferred == null) f.s.deferred = code;

@@ -394,13 +394,6 @@ class _Scanner:
 # ── the printer ──────────────────────────────────────────────
 
 
-def _spelling(text: str) -> str:
-    """A scalar as written in the source, with raw U+2028 and U+2029 escaped: no layout writes them raw."""
-    if "\u2028" in text or "\u2029" in text:
-        return text.replace("\u2028", "\\u{2028}").replace("\u2029", "\\u{2029}")
-    return text
-
-
 _Todo: TypeAlias = str | tuple[_Node, int, int, int]
 """What is left to write in the pretty layout: text, or a value, as the arguments of `_Printer.open`."""
 
@@ -570,7 +563,7 @@ class _Printer:
         if kind == _STRING:
             if "\n" in n.string:
                 return -1
-            return len(quote(n.string) if n.text is None else _spelling(n.text))
+            return len(quote(n.string) if n.text is None else n.text)
         if kind in (_RECORD, _ARRAY):
             return -1
         if kind == _VARIANT:
@@ -595,7 +588,7 @@ class _Printer:
         if kind == _STRING:
             if "\n" in n.string:
                 return -1
-            return len(quote(n.string) if n.text is None else _spelling(n.text))
+            return len(quote(n.string) if n.text is None else n.text)
         if kind == _RECORD:
             return 2 if not n.items and not n.dangling else -1
         if kind == _ARRAY:
@@ -633,7 +626,7 @@ class _Printer:
 
     def scalar(self, n: _Node) -> str:
         """A number, byte string or single-line string."""
-        return quote(n.string) if n.text is None else _spelling(n.text)
+        return quote(n.string) if n.text is None else n.text
 
     def compact(self, n: _Node) -> None:
         """A value on one line, with the spacing of the compact layout or of the minimised one."""

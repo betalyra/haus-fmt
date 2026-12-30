@@ -4,7 +4,7 @@ import Haus.Lexical
 # Package names, versions and quoted text (spec §13.3, §9.2)
 
 - `isPackageName`: `@organisation/name` in lowercase: each part starts with a
-  letter or digit and has only `a`–`z`, `0`–`9`, `-`, `.` and `_`, and the
+  letter or digit, has only `a`–`z`, `0`–`9`, `-`, `.` and `_` and doesn't end in `.`, and the
   whole name has at most 214 characters. ASCII only, so no `\d` or `$`
   subtleties.
 - `isSemver`: a semantic version (SemVer 2.0.0): `MAJOR.MINOR.PATCH`, numbers
@@ -21,10 +21,10 @@ def isLowerAlnum (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && 
 /-- A character of a package name's part after the first: `[a-z0-9._-]`. -/
 def isSegmentChar (c : Char) : Bool := isLowerAlnum c || c == '.' || c == '_' || c == '-'
 
-/-- A part of a package name: `[a-z0-9][a-z0-9._-]*`. -/
+/-- A part of a package name: `[a-z0-9][a-z0-9._-]*`, not ending in `.` (Windows drops a dot at the end of a file's name). -/
 def isSegment (s : List Char) : Bool :=
   match s with
-  | c :: cs => isLowerAlnum c && cs.all isSegmentChar
+  | c :: cs => isLowerAlnum c && cs.all isSegmentChar && cs.getLast? != some '.'
   | [] => false
 
 /-- A package name (§13.3): `@`, a part, `/`, a part; at most 214 characters. -/
@@ -82,15 +82,16 @@ def quote (s : String) : String := "\"" ++ String.ofList (quoteBody s) ++ "\""
 def isPathChar (c : Char) : Bool :=
   ('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9') || c == '_' || c == '.' || c == '/' || c == '-'
 
-/-- A name of a path (grammar `path_name`): not empty, and not starting with `.` (so not `.` or `..`). -/
+/-- A name of a path (grammar `path_name`): not empty, and neither starting with `.` (so not `.` or `..`) nor ending in one. -/
 def isPathName (s : String) : Bool :=
   match s.toList with
-  | c :: r => c != '.' && c != '/' && isPathChar c && r.all fun c => c != '/' && isPathChar c
+  | c :: r => c != '.' && c != '/' && isPathChar c && r.all (fun c => c != '/' && isPathChar c) && r.getLast? != some '.'
   | [] => false
 
 /--
 A file path (grammar `path`, §13.3): `./` or one or more `../`, then names.
-`..` only at the start; no `.` name, no empty name, no `/` at the end.
+`..` only at the start; no `.` name, no empty name, no name that ends in `.`,
+no `/` at the end.
 -/
 def isRelPath (m : String) : Bool :=
   match m.splitOn "/" with
@@ -108,6 +109,7 @@ def isRelPath (m : String) : Bool :=
 #guard !isPackageName "@acme/common\n"
 #guard !isPackageName "acme/common"
 #guard !isPackageName "@acme/a/b"
+#guard !isPackageName "@acme./money" && !isPackageName "@acme/money." && isPackageName "@ac.me/com..mon"
 #guard isSemver "1.0.0"
 #guard isSemver "0.3.0-rc.1+build.7"
 #guard isSemver "1.0.0+build.5"
@@ -132,6 +134,7 @@ def isRelPath (m : String) : Bool :=
 #guard isRelPath "./common" && isRelPath "../../shared/money" && isRelPath "./a.b/c-d_e" && isRelPath "./-x"
 #guard !isRelPath "./a/../b" && !isRelPath "./a/" && !isRelPath "./a//b" && !isRelPath "./" && !isRelPath "../"
 #guard !isRelPath "./../a" && !isRelPath "./.x" && !isRelPath "../.." && !isRelPath "./a/./b" && !isRelPath ".//etc/y"
+#guard !isRelPath "./a." && !isRelPath "./sub./x" && !isRelPath "../a.b." && isRelPath "./a.b/c..d"
 #guard !isRelPath "./a@1" && !isRelPath "./a~b" && !isRelPath ".../a" && !isRelPath "a/b"
 
 end Haus.Packages

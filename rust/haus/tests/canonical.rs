@@ -51,8 +51,8 @@ fn keeps_what_equality_tells_apart() {
 fn escapes_only_what_it_must() {
     assert_eq!(c(r#""tab\tquote\" \u{41} \u{1b} \u{202e} café 😀""#), r#""tab\tquote\" A \u{1B} \u{202E} café 😀""#);
     assert_eq!(c("\"\"\"\n  two\n  lines\n  \"\"\""), r#""two\nlines""#);
-    // Line and paragraph separators: accepted raw, always written as escapes.
-    assert_eq!(c("\"a\u{2028}b\u{2029}c\""), r#""a\u{2028}b\u{2029}c""#);
+    // Line and paragraph separators: read and written as escapes only.
+    assert_eq!(c(r#""a\u{2028}b\u{02029}c""#), r#""a\u{2028}b\u{2029}c""#);
     assert_eq!(c(r#"{ "\u{2028}": "\u{2029}" }"#), r#"{"\u{2028}":"\u{2029}"}"#);
 }
 

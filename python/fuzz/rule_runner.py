@@ -1,6 +1,6 @@
 """The rule runners.
 
-`rule_runner.py DIR N`: the batch format of the rule language (spec/rules.md, Appendix A), for the
+`rule_runner.py DIR N`: the batch format of the rule language (test-suite/rules/formats.md, Appendix A), for the
 rules conformance suite (`node test-suite/rules/check.ts -- python3 python/fuzz/rule_runner.py`)
 and the differential fuzzer. For each `k` below `N`, `DIR/k.rules` is read as a schema file with
 rules, and each line of `DIR/k.cases` (`TYPE HEX`, `@TYPE HEX`, `=TYPE HEX`) checked with it.
@@ -26,7 +26,7 @@ import haus
 from haus._rule_batch import section
 from haus.schema import HausDecodeError, HausEncodeError, SchemaType, format_path
 
-# ── the batch format (spec/rules.md, Appendix A) ──────────────
+# ── the batch format (test-suite/rules/formats.md, Appendix A) ──────────────
 
 
 def run_batch(directory: Path, count: int, out: TextIO) -> None:

@@ -785,6 +785,17 @@ def test_each_file_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert sorted(opened) == ["a.schema.haus", "b.schema.haus", "common.schema.haus", "package.haus", "schema.haus"]
 
 
+def test_a_file_with_the_entry_s_id_is_the_entry(tmp_path: Path) -> None:
+    """Spec §13.3, "Identity": `order.schema.haus` beside an entry file `order` is a cycle, and is not read."""
+    write(tmp_path / "order", "import ./order (Other)\ntype Root = Other")
+    (tmp_path / "order.schema.haus").write_bytes(b"\xff")
+    in_text = Sources.make("import ./schema (A)\ntype B = A", {"schema.schema.haus": "type A = Int"})
+    for sources in (read_sources(tmp_path / "order"), in_text):
+        with pytest.raises(HausSchemaFileError) as e:
+            haus.compile(sources)
+        assert e.value.code == "import-cycle"
+
+
 @symlinks
 def test_a_file_in_two_roles_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec §13.3: by its real path, whatever it is read as; each role's checks still apply."""

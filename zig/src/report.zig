@@ -1,4 +1,4 @@
-//! The compile report of a loaded schema (spec §14, rules.md Appendix B):
+//! The compile report of a loaded schema (spec §14, test-suite/rules/formats.md, Appendix B):
 //! what it costs, in a form that every implementation prints alike. A
 //! testing interface, not a feature of the language.
 

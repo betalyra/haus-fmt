@@ -54,7 +54,7 @@ pub fn is_ident(s: str) -> bool {
 /// Characters written as \u{...} in every canonical string: controls, bidi,
 /// and U+2028 / U+2029 (spec §11, §12).
 pub fn needs_u_escape(cp: u32) -> bool {
-    is_control(cp) || is_bidi(cp) || cp == 0x2028 || cp == 0x2029
+    is_control(cp) || is_bidi(cp) || is_separator(cp)
 }
 
 pub fn is_string_stop(b: u8) -> bool {

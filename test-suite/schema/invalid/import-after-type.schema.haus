@@ -1,0 +1,3 @@
+// The imports come first.
+type A = Date
+import std/time (Date)

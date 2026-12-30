@@ -4,7 +4,7 @@ import Testing
 @_spi(RuleRunner) @testable import Haus
 
 /// The rules conformance suite (test-suite/rules/README.md), run in
-/// process through the batch runner's own code (spec/rules.md Appendix A).
+/// process through the batch runner's own code (test-suite/rules/formats.md, Appendix A).
 struct RuleSuiteTests {
     /// A section of a `.batch` file: a rules file, its cases, and the
     /// runner's expected output.
@@ -80,6 +80,19 @@ struct RuleSuiteTests {
         let (lines, read) = RuleBatchFile.output(key: key, rules: s.rules, cases: { s.cases })
         #expect(read)
         #expect(lines == s.expected)
+    }
+
+    /// -2^63 is an element of a set also for an integer worked out while loading.
+    @Test func theLeastIntegerInASet() {
+        let rules = """
+            type T = closed < T String >
+              by "test"
+              where T(s): -9223372036854775807 - 1 in {-9223372036854775808}, len(s) > 0
+              ok T("a")
+              bad T("")
+            """
+        let (lines, _) = RuleBatchFile.output(key: "k", rules: Array(rules.utf8), cases: { Array("T 61".utf8) })
+        #expect(lines == ["k load ok", "k 0 ok"])
     }
 
     @Test func everyFile() {

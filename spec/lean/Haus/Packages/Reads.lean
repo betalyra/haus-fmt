@@ -320,7 +320,10 @@ theorem resolveImport_spec {loadFn : Target → M Loaded} {importer : Importer} 
       split
       · tdone
       rename_i hkind
-      refine Triple.bind (hload _ j ⟨by simpa using hkind, Or.inl (by simpa using ‹¬(!Option.any _ (List.getLast? real)) = true›)⟩) fun r => ?_
+      apply Triple.bind_ask
+      split
+      · tdone
+      refine Triple.bind (hload (.file real) j ⟨by simpa using hkind, Or.inl (by simpa using ‹¬(!Option.any _ (List.getLast? real)) = true›)⟩) fun r => ?_
       exact Triple.bind checkNames_spec fun _ => by tdone
   · rename_i name major
     refine Triple.bind candidates_spec fun cands => ?_
@@ -520,7 +523,7 @@ theorem main_spec : Triple env (K env root 0) (main root w) (fun _ => K env root
       refine Triple.bind baseOf_spec fun base => ?_
       refine Triple.bind entryTarget_spec fun entry => Triple.pre_and fun he => ?_
       apply Triple.bind_cfg
-      have hT : GoodTarget { env with given := entry.2, base } root entry.1 := by
+      have hT : GoodTarget { env with given := entry.2, base, entry := real } root entry.1 := by
         rcases he with he | ⟨d, he⟩ <;> rw [he]
         · exact ⟨by simpa using hkind, Or.inr hreal⟩
         · trivial

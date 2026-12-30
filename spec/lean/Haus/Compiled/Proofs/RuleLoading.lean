@@ -214,7 +214,13 @@ theorem loadRule_runs (T : Types) (k : Nat) (td : TypeDef) (r : Rule) {s : LoadS
       rw [sum_append]; simpa using h'
     · rintro ⟨rule, widths⟩ t6 ⟨g1, g2⟩
       rw [List.nil_append] at g1
-      exact Exec.pure ⟨n5.trans (g2.settled perEntry_le 0), g2.fit, Nat.le_trans p1.fns (Nat.le_trans p2.fns (by rw [← n1]; exact g2.fns)), Nat.le_trans g1.1 (by omega), g1.2⟩
+      -- 6. The steps of each clause by itself.
+      dsimp only
+      have g3 := n5.trans (g2.settled perEntry_le 0)
+      have g4 := Nat.le_trans p1.fns (Nat.le_trans p2.fns (show t2.data.fns.size ≤ t6.data.fns.size by rw [← n1]; exact g2.fns))
+      refine Exec.bind ((ownSteps_costs (n := s.data.fns.size) rule env.unit r.clauses t6 g2.fit g4).mono ?_ fun _ _ g => g3.then (g.lost perEntry_le))
+      rintro _ t7 ⟨_, g5⟩
+      exact Exec.pure ⟨g3.trans (g5.settled perEntry_le 0), g5.fit, Nat.le_trans g4 g5.fns, Nat.le_trans g1.1 (by omega), g1.2⟩
 
 end
 

@@ -304,7 +304,8 @@ final class JsonReader {
       }
       if (strict && c >= Scan.DEL) {
         ErrorCode code = Scan.rawCharCode(s, i, end);
-        if (code != null) {
+        // JSON text may hold U+2028 and U+2029 raw (§16), which haus text may not.
+        if (code != null && !(c == Scan.BIDI_LEAD && code == ErrorCode.CONTROL_CHARACTER)) {
           String what = code == ErrorCode.BIDI_CONTROL ? "bidirectional control" : "control character";
           throw new SyntaxError(i, code,
               String.format("raw %s U+%04X in a string (write it as an escape)", what, Scan.codePointAt(s, i)));

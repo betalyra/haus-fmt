@@ -10,7 +10,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * The compile report (spec/rules.md Appendix B), and the tables of the spec that it gives. As a
+ * The compile report (test-suite/rules/formats.md, Appendix B), and the tables of the spec that it gives. As a
  * program, {@code CompileReportTest FILE…} prints the report of each file's text after a line {@code
  * == FILE}, for comparing implementations.
  */

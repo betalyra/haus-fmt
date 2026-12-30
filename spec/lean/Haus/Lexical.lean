@@ -60,19 +60,20 @@ def isBidi (c : Char) : Bool :=
   (0x202A ≤ c.toNat && c.toNat ≤ 0x202E) || (0x2066 ≤ c.toNat && c.toNat ≤ 0x2069)
 
 /--
-A raw control character: C0 (U+0000–U+001F, including tab and line breaks),
-DEL (U+007F) or C1 (U+0080–U+009F). They can rewrite what a terminal displays
-or truncate text, so they appear in raw text only as tab and line breaks, and
-only where the grammar allows (§4).
--/
-def isRawControl (c : Char) : Bool := c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F)
-
-/--
-The line and paragraph separators U+2028 and U+2029. They are allowed raw
-in strings, but every writer escapes them (§11, §12, §16), as some software
-splits lines at them.
+The line and paragraph separators U+2028 and U+2029. Some software starts a
+new line at them, so they are no part of haus text (§4, `isRawControl`), and
+every writer escapes them (§11, §12, §16).
 -/
 def isLineSep (c : Char) : Bool := 0x2028 ≤ c.toNat && c.toNat ≤ 0x2029
+
+/--
+A raw control character: C0 (U+0000–U+001F, including tab and line breaks),
+DEL (U+007F) or C1 (U+0080–U+009F), which can rewrite what a terminal
+displays or truncate text, or a separator U+2028 or U+2029 (`isLineSep`), at
+which some editors start a new line. They appear in raw text only as tab and
+line breaks, and only where the grammar allows (§4).
+-/
+def isRawControl (c : Char) : Bool := c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F) || isLineSep c
 
 /-- A space or a tab. -/
 def isBlank (c : Char) : Bool := c == ' ' || c == '\t'
@@ -189,7 +190,7 @@ def noTripleQuote : Text → Bool
 /-- A character as a message shows it (§9.2): control, bidi and line-separator
 characters as `\u{…}`, in uppercase hex as the canonical form writes them (§12). -/
 def shownChar (c : Char) : List Char :=
-  if isRawControl c || isBidi c || isLineSep c then
+  if isRawControl c || isBidi c then
     s!"\\u\{{String.ofList ((Nat.toDigits 16 c.toNat).map Char.toUpper)}}".toList
   else [c]
 

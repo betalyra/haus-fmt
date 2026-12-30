@@ -734,11 +734,15 @@ fn counts_expand_to_nested_options() {
 }
 
 #[test]
-fn no_blank_is_needed_before_a_keyword() {
-    loads(&clause("len(s) in 0..5otherwise \"m\""));
-    loads(&clause("s is {x: digit*2in 10..99}otherwise \"m\""));
-    loads("type T = closed < T String > by \"t\" where T(s): len(s) == 1ok T(\"a\") bad T(\"b\")");
-    loads("type T = closed < T String > by \"t\" where T(s): len(s) >= 0bad T(\"a\") ok T(\"b\")");
+fn only_a_number_needs_a_blank_before_a_keyword() {
+    loads(&clause("(len(s) == 1)otherwise \"m\""));
+    loads(&clause("s is {x: (digit*2)in 10..99}otherwise \"m\""));
+    loads("type T = closed < T String > by \"t\"where T(s): s is \"a\"ok T(\"a\")bad T(\"b\")");
+    for condition in ["len(s) in 0..5otherwise \"m\"", "s is {x: digit*2in 10..99}", "s is \"a\"*2..3otherwise \"m\""] {
+        fails(&clause(condition), Code::Syntax, "a letter after a number");
+    }
+    let file = "type T = closed < T String > by \"t\" where T(s): len(s) == 1ok T(\"a\") bad T(\"b\")";
+    fails(file, Code::Syntax, "a letter after a number");
 }
 
 #[test]

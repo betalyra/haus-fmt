@@ -121,7 +121,6 @@ let quoted o s =
   char o '"'
 
 let key o k = if Escape.is_ident k then text o k else quoted o k
-let spelling o source = in_parts o Escape.add_spelling source
 
 let bytes o (s : string) =
   Buffer.add_string o.b "x\"";

@@ -137,9 +137,11 @@ def isLow (n : Nat) : Bool := 0xDC00 ≤ n && n ≤ 0xDFFF
 /--
 A character the self-describing reader rejects raw (§16, "JSON that is
 read"): a control character (below U+0020, DEL, U+0080–U+009F) or a bidi
-control (§4). Only haus tools write that form, and they escape them.
+control (§4). Only haus tools write that form, and they escape them. The
+separators U+2028 and U+2029, which haus text refuses, are read raw: JSON
+allows them (RFC 8259).
 -/
-def strictRejects (c : Char) : Bool := isRawControl c || isBidi c
+def strictRejects (c : Char) : Bool := (isRawControl c && !isLineSep c) || isBidi c
 
 /--
 A character every JSON writer escapes (§16, "JSON that is written"): one

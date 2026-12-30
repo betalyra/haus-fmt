@@ -390,8 +390,11 @@ def pseq : Nat → Nat → C Nat
 def parts : Nat → Nat → Array Nat → C (Array Nat)
   | 0, _, _ => fail .outOfFuel "out of fuel"
   | n + 1, d, acc => do
+    let before ← get
     ws
-    if ← test startsPart (← get).rest then
+    let s ← get
+    if ← test startsPart s.rest then
+      if s.off == before.off then expected "a blank or a comment between two parts of a pattern"
       let p ← prep n d
       parts n d (acc.push p)
     else return acc
@@ -512,7 +515,7 @@ def attributes (fuel : Nat) : Nat → Bool → Option Nat → C (Bool × Option 
       | [.str t] =>
         tick 512
         if !adviceOk t then
-          failAt .attributeArguments "the text of @deprecated has at most 512 characters, no control or bidirectional character, U+2028 or U+2029" start
+          failAt .attributeArguments "the text of @deprecated has at least one character other than a space, at most 512, and no control or bidirectional character, U+2028 or U+2029" start
       | _ => failAt .attributeArguments "@deprecated takes no argument or one string: @deprecated or @deprecated(\"use email\")" start
       attributes fuel n true (first <|> some start)
     else
@@ -636,7 +639,9 @@ def members : Nat → Nat → Array Mem → C (Array Mem)
 def variant : Nat → Nat → Bool → Nat → C Nat
   | 0, _, _, _ => fail .outOfFuel "out of fuel"
   | n + 1, d, closed, start => do
-    if ← isNext '|' then adv 1
+    if ← isNext '|' then
+      adv 1
+      if ← isNext '>' then expected "a tag or ...Name after '|'"
     let as ← cases n d #[]
     pushT (.variant closed as start)
 
@@ -897,6 +902,7 @@ def items (n : Nat) : Nat → File → C File
     else if first.isSome then
       expected "a type definition after the attribute (attributes go before a type, a field or a tag)"
     else if hasWord "import" s.rest then
+      if !f.defs.isEmpty then fail .schemaSyntax "an import after a definition: the imports of a file come first"
       adv 6
       let i ← importDef n off
       items n k { f with imports := f.imports.push i }

@@ -100,6 +100,7 @@ func ReadSources(file string, opts ...ReadOption) (Sources, error) {
 	}
 	files := newFileCache(root)
 	files.recording = &replayed{rel: map[relKey]relResult{}}
+	files.entry = relativeID(root, resolved)
 	text, err := files.entryText(resolved)
 	if err != nil {
 		return Sources{}, inFile(err, files.show(resolved))

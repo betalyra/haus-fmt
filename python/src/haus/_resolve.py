@@ -118,7 +118,7 @@ OFFICIAL_NAMES = frozenset(("@haus-fmt/money", "@haus-fmt/geo", "@haus-fmt/net")
 """The official packages this library has built in (`_packages.OFFICIAL_DIRECTORIES`): the only names in the
 reserved scope."""
 
-_SEGMENT = r"[a-z0-9][a-z0-9._-]*"
+_SEGMENT = r"[a-z0-9][a-z0-9._-]*+(?<!\.)"
 _NAME = re.compile(rf"@{_SEGMENT}/{_SEGMENT}")
 """A package name: `@org/name` in lowercase (spec §13.3)."""
 _MAX_NAME_LENGTH = 214
@@ -744,6 +744,7 @@ class FileResolver:
     __slots__ = (
         "_by_name",
         "_dirs",
+        "_entry",
         "_files",
         "_folders",
         "_invalid",
@@ -799,6 +800,8 @@ class FileResolver:
         """Subdirectories of folders whose manifests are invalid, as `folder/name`."""
         self._modules: dict[str, ResolvedModule] = {}
         """Every module resolved, by real path for files and by name for packages."""
+        self._entry: ResolvedModule | None = None
+        """The file the build starts from (`for_root`)."""
         self._resolved: dict[tuple[Path, str], ResolvedModule] = {}
         """The files relative imports reached, by the importing file's directory and the import as written."""
         self._opened = 0
@@ -1097,7 +1100,7 @@ class FileResolver:
         if not _BY_HANDLE:  # Windows: names checked with lstat, the file opened by its path (see `_read_file`)
             path = self._walk(start, names)
             self._in_package(path)
-            if (known := self._modules.get(str(path))) is not None:
+            if (known := self._known(path)) is not None:
                 return known
             self._opening()
             module_ = _read_module(path, self.root, files)
@@ -1107,7 +1110,7 @@ class FileResolver:
         try:
             # An application's file doesn't reach into a package: it imports the package by name.
             self._in_package(path)
-            if (known := self._modules.get(str(path))) is not None:
+            if (known := self._known(path)) is not None:
                 return known
             self._opening()
             module_ = _read_module(path, self.root, files, dir_fd)
@@ -1115,6 +1118,13 @@ class FileResolver:
             os.close(dir_fd)
         self._modules[module_.key] = module_
         return module_
+
+    def _known(self, path: Path) -> ResolvedModule | None:
+        """The module of a file already read. One with the entry file's id is the entry file itself (spec §13.3,
+        "Identity"), whatever its name: `order.schema.haus` beside an entry file `order`, which is not read."""
+        if self._entry is not None and _file_id(_stem(_relative(path, self.root))) == self._entry.id and path.is_file():
+            return self._entry
+        return self._modules.get(str(path))
 
     def _opening(self) -> None:
         """One more schema file is about to be opened: within the limit, or it is not."""
@@ -1151,7 +1161,7 @@ class FileResolver:
         _entry_names(entry, real_root)
         resolver = cls(base, packages, folders=folders, root=real_root)
         module = _read_module(entry, real_root, resolver._files)
-        resolver._modules[module.key] = module
+        resolver._modules[module.key] = resolver._entry = module
         resolver._opened = 1
         # An entry file read as a package's schema (`schema.haus` next to a manifest) is that package: it imports
         # no files, and it is given to the build as the package's directory is (one package per name).

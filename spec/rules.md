@@ -165,8 +165,8 @@ directly by a word: `2in` is the number 2 and the word `in`.
   <!-- rule: rules.syntax.words-not-parameters -->
 - In a schema file, the words and the built-in character set names can't be
   type parameters (core §14): `type T in = …` is `schema-syntax`. (`closed`
-  is a schema-type keyword that type parameters exclude, core §14, and is not
-  a word of the rule language.)
+  and `open` can't be type parameters either, grammar.ebnf `param`; they are
+  no words of the rule language.)
 
 ### 3.2 Blanks, numbers and strings
 
@@ -174,9 +174,12 @@ directly by a word: `2in` is the number 2 and the word `in`.
 <!-- rule: rules.syntax.single-tokens -->
 Blanks are `ws` of the core grammar: spaces, tabs, line breaks and comments.
 They may stand between any two tokens, except before a pattern's suffix `?`
-or `*`, and may be empty where nothing else separates the tokens:
-`len(s) in 0..5otherwise "m"` is valid. They separate parts and never count:
-a space in a text is written `" "`. These are single tokens, with no blank
+or `*`, and may be empty, except in two places. Between the parts of a
+pattern that follow each other at least one blank stands: `a (b)`,
+`digit "-"`; `a(b)`, `a"x"` and `"a""b"` are `schema-syntax`, at the second
+part, before any mistake inside that part. And a word doesn't directly follow
+a number (below). Both keep room for later syntax. Blanks separate parts and never count: a space in a text is
+written `" "`. These are single tokens, with no blank
 inside: a count `*n`, `*n..m`, `*n..`; a range of
 characters `"a".."f"`, in patterns and character sets; a negative literal
 `-5` in a set or after `??`; and the operators `==`, `!=`, `<=`, `>=` and `??`. In
@@ -190,9 +193,10 @@ and have no sign and no exponent: the haus `int` rule (core grammar), `0` or
 a digit 1–9 followed by digits, with single `_` between digits, and in a
 literal optionally a fraction, a `.` directly followed by a digit and more
 digits (`273.15`, `0.250`). A count takes no fraction. A number may not be
-followed by a digit, a `_`, or a `.` that doesn't start `..`: `p*01`, `1_`,
-`1.`, `1.5.2`, `p*1.5` and `0x1` are `schema-syntax`, while `0..0.25` is a
-range from 0 to 0.25. A number has at most
+directly followed by a letter, a digit, a `_`, or a `.` that doesn't start
+`..`: `p*01`, `1_`, `1.`, `1.5.2`, `p*1.5`, `0x1`, `p*0x1`, `2in` and
+`0..5otherwise` are `schema-syntax`, while `0..0.25` is a range from 0 to
+0.25. A number has at most
 1000 characters, its `_` and `.` counted, as a number literal of the core (core §7):
 a longer one is `number-too-long`, found while the file is read, in source
 order with the syntax errors (§8.1), wherever it stands (a literal, a count, a
@@ -202,8 +206,8 @@ range end, a set's element).
 **Strings** are basic strings of the core grammar (`"…"`, with the escapes
 of core §4), never block strings. Their value is the code points after the
 escapes. A string ends at its first unescaped quote, so `"""a"` in a pattern
-is `""` followed by `"a"` (blanks may be empty), never a block string
-(examples are haus values, §4.4, where the core reads them).
+is `""` directly followed by another string, an error (above), never a block
+string (examples are haus values, §4.4, where the core reads them).
 
 ### 3.3 Grammar
 
@@ -214,7 +218,7 @@ The rule language adds these productions to the schema file grammar of
 and `import` are the core's.
 
 ```
-schema_file ::= ws ( ( import | typedef | fndef | patdef | charsdef ) ws )*
+schema_file ::= ws ( import ws )* ( ( typedef | fndef | patdef | charsdef ) ws )*
 typedef     ::= ( attribute ws )* "type" ws type_name ( ws param )* ws "=" ws type [ ws rule ]
 
 rule        ::= "by" ws basic_string ( ws clause )* ( ws example )+
@@ -232,7 +236,8 @@ charsdef    ::= "chars" ws name ws "=" ws citem ( ws "|" ws citem )*
 citem       ::= basic_string [ ".." basic_string ] | pname
 
 pattern     ::= pseq ( ws "|" ws pseq )*
-pseq        ::= prep ( ws prep )*
+pseq        ::= prep ( ws1 prep )*
+ws1         ::= ( [ \t] | newline | comment )+
 prep        ::= pprim [ "?" | "*" [ nat [ ".." [ nat ] ] ] ]
 pprim       ::= basic_string [ ".." basic_string ]
               | pname
@@ -272,8 +277,8 @@ Where the grammar allows several readings, these decide:
   <!-- rule: rules.syntax.conditions-end -->
 - After a comma, a clause's conditions end where `where`, `ok` or `bad`
   follows (a comma after the last condition); a named pattern's conditions
-  end where `type`, `fn`, `pattern`, `chars`, `import`, `@` or the end of the
-  file follows.
+  end where `type`, `fn`, `pattern`, `chars`, `import` (then an error, as the
+  imports come first), `@` or the end of the file follows.
   <!-- rule: rules.syntax.is-condition -->
 - In a `cond`, a name followed by the word `is` starts `name is pattern`;
   anything else is an expression.
@@ -304,11 +309,12 @@ limits of core §7, have codes of their own, in an example too (§8.1).
 <!-- rule: rules.by.without-clause -->
 A rule starts with `by` and a string: the published definition it rests on
 (core §13.1, requirement 1), such as `"RFC 9562, section 4"`. It is required
-in packages and standard modules alike. Tools show it; it changes nothing. A
+in every rule. Tools show it; it changes nothing. A
 `by` without any clause is `rule-invalid`.
 
 <!-- rule: rules.texts.characters -->
 <!-- rule: rules.texts.length -->
+<!-- rule: rules.texts.not-empty -->
 The string of a `by` and of every `otherwise` (§4.2, §4.3, §5.3) is a
 **text**, which tools and error messages show as it is (§9.3). After its
 escapes, a text holds no control character (U+0000–U+001F, U+007F–U+009F,
@@ -317,7 +323,8 @@ U+2066–U+2069), and neither U+2028 nor U+2029, the characters core §4 forbids
 raw and messages escape (core §9, item 2): `otherwise "a\u{1B}[2J"` and
 `by "line\nbreak"` are `rule-invalid`. A text has at most 512 characters (code
 points, after escapes), else `rule-too-large`
-(§7.1).
+(§7.1). And it holds at least one character other than a space: `by ""`,
+`by " "` and `otherwise ""` are `rule-invalid`.
 
 ### 4.2 Clauses and binders
 
@@ -344,7 +351,7 @@ one `sub` per argument of the case (a record case has one argument). Each
   `Tag2` (`BBox(LatLng(south, _), LatLng(north, _))`), written without
   parentheses around the variant (`type In = (closed < In String >)` is not
   direct, as in §2.2). Its cases are
-  counted after spreads are resolved (core §9), so a case copied by a spread
+  counted after spreads are resolved (core §14), so a case copied by a spread
   counts. `std/time` types have no variant definition of their own and are not
   targets of a nested binder; `std/uuid`'s `Uuid` is defined directly as
   `closed < Uuid String >` and can be bound as `Uuid(s)`. The inner type's own
@@ -374,11 +381,14 @@ pattern's conditions. Indentation is only this convention: it means nothing.
 
 <!-- rule: rules.tags.payload-rejected -->
 <!-- rule: rules.tags.only-tags -->
+<!-- rule: rules.tags.unreachable-clause -->
 A tag clause, `where tag is pattern [otherwise "message"]`, gives the tags a
 type's values may have: `type Currency = < >` with `where tag is upper*3`
 accepts `EUR` and rejects `Eur`, and `EUR(1)`, a value with a payload, is
 rejected too, all with `rule-rejected`. A record case's value (`T {}`,
-`T { a: 1 }`) has a payload, even an empty one. The pattern MUST accept only tags:
+`T { a: 1 }`) has a payload, even an empty one. So beside a tag clause, a clause
+for a case with a payload could never be reached: it is `rule-invalid`. One for a
+case without payload may stand there. The pattern MUST accept only tags:
 every text it accepts matches `[A-Z][A-Za-z0-9_]*`, and it doesn't accept
 the empty text; otherwise it is `rule-invalid`. This is judged on the
 pattern alone (its expansion, §5.5), not on its named patterns' conditions or
@@ -740,10 +750,13 @@ is `rule-invalid`. So no binding can overflow, wrap or round. The intervals:
 
 <!-- rule: rules.integers.no-tighter -->
 <!-- rule: rules.integers.len-larger-limit -->
-No tighter analysis is made, since that would change which rules load. The
-literals of a set `in {…}` are not checked: a set may hold any integer, and
-one beyond 64 bits matches no value of kind integer. Nor are the literals that
-are compared with a compared-only number (§6.6): they take part in no
+No tighter analysis is made, since that would change which rules load. Each
+literal of a set that an integer is looked up in must be an integer of 64
+bits, from −2⁶³ to 2⁶³ − 1: `len(s) in {1, 99999999999999999999}` is
+`rule-invalid`. A set's literal is one token with its minus, so −2⁶³ itself may
+stand there, though not beside `==` or after `??`, where the number must fit
+before its minus (above). The literals that are compared with a compared-only
+number (§6.6), alone or in a set, are not checked: they take part in no
 arithmetic. A capture's
 interval is its declared range: that is sound because the range is checked
 before any condition reads the capture (§9.2). With `len(s) * 549755813887 > 0`
@@ -1011,8 +1024,8 @@ The operations of a program, each counted once (§7.2):
 | a capture of `p`, those in the named patterns it uses included: finding its text | 1 |
 | a capture's range: reading its digits, at most 18, and comparing | 1 |
 | a use of a named pattern that has conditions: whether it took part | 1 |
-| a condition that names a `Float32` or `Float64` argument: the test for `NaN` | 1 for each such argument |
-| a nested binder: reaching its value | 1, once for the clause |
+| a condition that names a `Float32` or `Float64` argument: the test for `NaN` | 1 for each such argument, in each condition that names it |
+| a nested binder: reaching its value | 1 for each nested binder written in the clause, however many conditions use it, also one that only skips (`LatLng(_, _)`) |
 | a literal, a name, parentheses, a call by itself | 0 |
 
 <!-- rule: rules.cost.set-lookup -->
@@ -1083,7 +1096,9 @@ read the same string. So the steps of an argument are the sum over every
 clause that reads it, from its own type's outwards. They are at most 64,
 else `rule-too-large`, at the type whose clause brings the sum above. The
 sum is found from the binders alone: that of a name in a nested binder is
-that of its clause, plus the sum of the inner type for the same argument.
+that of its clause, plus the sum of the inner type for the same argument. It
+follows every type on the way, also one without a rule or one whose binder
+skips the argument with `_`, and those of standard modules (`Uuid(s)`).
 
 <!-- rule: rules.cost.width -->
 **Width.** While a text is read, a pattern can have several positions *live*
@@ -1268,12 +1283,13 @@ For a **type with a rule**:
    §7.3).
 4. Intervals (`rule-invalid`, §6.5): capture ranges are evaluated and not
    empty, and every expression fits 64 bits.
-5. Patterns (`rule-invalid`): ambiguity (§5.5); a tag clause's pattern
-   accepts only tags (§4.3). Then the steps that each clause takes by itself
-   for each character of an argument or the tag (`rule-too-large`, §7.5),
-   whose widths come from the ambiguity check. The sums with the clauses of
-   the types inside come after all definitions (§8.1, item 4).
-6. Examples (`rule-invalid`): each is a value of the type's shape (§4.4).
+5. Patterns (`rule-invalid`), of every clause: ambiguity (§5.5); a tag
+   clause's pattern accepts only tags (§4.3).
+6. Steps (`rule-too-large`, §7.5), of every clause: those it takes by itself
+   for each character of an argument or the tag, whose widths come from step
+   5. The sums with the clauses of the types inside come after all
+   definitions (§8.1, item 4).
+7. Examples (`rule-invalid`): each is a value of the type's shape (§4.4).
    They are not run (§10).
 
 ### 8.3 Error codes
@@ -1365,7 +1381,7 @@ the clause's later conditions.
 The longest text of a pattern is computed the same way, without the `len`
 bounds below; it is exact (`p*0` accepts only the empty text). A
 **`len` bound** is a condition written exactly `len(c) <= n`, with `n` a
-number literal, as a whole condition of the clause (not inside `and`, not
+number without a sign, as a whole condition of the clause (not inside `and`, not
 `n >= len(c)`, not in parentheses, with or without `otherwise`), where `c`
 is a capture that spans the whole text: the pattern of the `is` is exactly
 `{c: …}`, or a named pattern's body is exactly `{c: …}` and the condition is
@@ -1401,18 +1417,20 @@ Messages are fixed text: they hold no part of the value.
 <!-- rule: rules.evaluation.exact -->
 <!-- rule: rules.evaluation.total -->
 Integers are exact; the 64-bit check makes 64-bit arithmetic exact for
-them. No operation is partial: there is no division by a variable or by
-zero, no indexing, no conversion that can fail. So a condition's value
+them, except where a raised text limit lets `len(x)` pass 16,777,216 (§6.5).
+No operation is partial: there is no division by a variable or by zero, no indexing, no conversion that can fail. So a condition's value
 doesn't depend on evaluation order, and `and` and `or` need no rule for it:
-a binding MAY evaluate both sides, or stop at the deciding one. A call is
+a binding MAY evaluate both sides, or stop at the deciding one, once it has
+tested every float the condition names for `NaN` (§6.6): `a == 0 or f > 0` is
+false for `a` 0 and `f` NaN. A call is
 evaluated as its body with its parameters bound to its arguments' values.
 An integer capture's value is the number its digits spell; a text capture's
 the text it read; `len` counts code points of a text and bytes of a
 `Bytes`.
 
 > **Note.** A binding whose numbers are binary64 (JavaScript) evaluates in
-> them where the intervals of §6.5 show every value within ±2⁵³, and
-> otherwise in big integers.
+> them where the intervals of §6.5 show every value within ±2⁵³ and no `len(x)`
+> passes 16,777,216, and otherwise in big integers.
 
 ### 9.5 Errors
 
@@ -1645,221 +1663,3 @@ semantics or stricter limits beyond core §10's narrow security carve-out)
 belong to per-file schema and rule editions (`#haus 2` at the start of a
 `.schema.haus` file, core §10, §14), leaving Edition 1 schemas and haus 1.x
 data unchanged.
-
-## Appendix A. Batch format for differential runners
-
-*A testing interface, not a feature of the language.* Every implementation
-of the rule language offers a runner with this format, so that generated
-rules can be compared across implementations.
-
-**Scope.** Rules on a closed variant type `T` whose case `T String` (the
-tag is the type's name) carries a clause; the type may have other cases
-without a rule (`closed < T String | Other (Maybe String) >`), which are
-read and checked for their shape and not tested. A `TYPE` line on a case
-that doesn't take one `String` is outside this scope: a runner answers it
-somehow (it doesn't crash), and the answer is not compared. Tag clauses, through
-`@TYPE` lines (below). Covered: `String`
-arguments, patterns, conditions, functions, named patterns, character sets.
-Every other rule (other argument types, nested binders, parts with rules of
-their own) through `=TYPE` lines (below), which decode a whole value.
-
-**Invocation.** `RUNNER DIR N`. For each `k` in `0 … N−1`, written with five
-digits (`00000`) in file names and in the output:
-
-- `DIR/k.rules`: a UTF-8 rules file, read as a package's `schema.haus`
-  (§2.1): optional `chars`, `pattern` and `fn` definitions and `type`
-  definitions, each type with `by` and at least one `ok` and one `bad`
-  example, checked as §8 says (not run).
-- `DIR/k.cases`: one line per test, `TYPE HEX`: a type of the file, a space,
-  and the string argument as lowercase hex of its UTF-8 bytes (empty for the
-  empty string; a trailing space is allowed). A line is split at each space,
-so two spaces in a row leave an empty field between them;
-  the first field is `TYPE`, the second `HEX` (empty when missing), and
-  further fields are ignored. Lines of only whitespace are skipped, and not
-  counted.
-
-**Output**, on standard output, in order, for each `k`:
-
-- one line `k load ok`, or `k load err CODE` with the code of the first
-  error (§8.1), and then nothing more for this `k`; a rules file that isn't
-  valid UTF-8 is `k load err invalid-utf8`;
-- after `load ok`, one line per counted line of `k.cases`, in order, `i`
-  counting from 0: `k i ok` when the value is accepted, `k i no HEX` when it
-  is rejected, with the message (§9.3) as lowercase hex of its UTF-8 bytes.
-
-A line tests the value `TYPE(s)`: the type's tag clause, if it has one
-(which rejects the value, as it has a payload), and the clause of the case
-whose tag is `TYPE`, if any. A line whose first field is `@TYPE` instead
-tests the value without payload whose tag is `s` (§4.3): the type's tag
-clause only, as §9 checks it (the pattern, then its capture ranges and named
-patterns' conditions, without length first); a type without a tag clause
-accepts it. So types like `type C = < > where tag is …` are covered too. On these two kinds of line the runner checks the rule only, not the
-value's shape: a type without a rule, or without a clause for that case,
-accepts every line. A `TYPE` (or the type of an `@TYPE` line) that isn't a type of the file gives
-`k i no` with the hex of `not a type of these rules`, after the hex and its UTF-8 are checked; bad hex (an odd number of
-digits, or a character other than `0`–`9` and `a`–`f`) gives `k i err bad-hex`,
-and bytes that aren't UTF-8 `k i err invalid-utf8`.
-
-**Whole values.** A line whose first field is `=TYPE` tests a whole value of
-any type of the file, of any shape: `HEX` is haus text, a document of one
-value (core §4), as lowercase hex of its UTF-8 bytes
-(`=LatLng 4c61744c6e672839312c203029` is `LatLng(91, 0)`). The runner decodes
-it with `TYPE` as a schema binding does (core §15), with the default limits
-and no codecs: the shape, the parts' rules inside out, then the type's own
-rule (§9.1). The output is the first error such a decoder reports when it
-stops at its first error, or none:
-
-- `k i ok`: the value decodes, every rule included;
-- `k i no HEX`: `TYPE`'s own rule rejects it (at `$`), with its message;
-- `k i at PATH HEX`: the rule of a part rejects it, at `PATH` (core §15,
-  `$[1]`, `$.from`), with that rule's message: `BBox(LatLng(0, 0), LatLng(91,
-  1))` gives `at $[1]` and the message of `LatLng`'s rule. The rule of
-  another type that rejects at `$` gives `at $` (`type Alias = Pos` and
-  `=Alias` with a value `Pos`'s rule rejects); a part's rule inside a
-  `Secret` gives `err invalid-secret` (§9.5);
-- `k i err CODE`: any other error, with its code: the text is not one haus
-  value (`unterminated-string`, …) or doesn't fit the shape
-  (`type-mismatch`, `missing-field`, …). Only the code is compared; core
-  §17 leaves these messages open.
-
-An unknown `TYPE`, bad hex and bytes that aren't UTF-8 are answered as on the
-other lines. Decoding needs the file's types resolved: a file that loads but
-breaks core §14 (`unknown-type`, `duplicate-type`, …) gives `k i err CODE`
-with that error's code on every `=` line. These lines are defined for types
-whose shapes name no imported type, as the runner resolves no import, and for
-values with at most one error: which of two errors a decoder reports first is
-open (core §17; fields in text or schema order, missing fields first or
-last). The suite has no other. They also run
-examples as tests: an `ok` example is an `=` line that must give `ok`, a
-`bad` example one that must give `no` (§10).
-
-The generator gives every condition and every `is` its own `otherwise`
-message, so that messages identify the failing condition, apart from the
-fixed message of length first. A runner exits with status 0 unless it can't
-read its input; then it prints what it read so far and exits 1. A crash is
-reported by the harness, not by the format.
-
-**What a runner leaves out.** A runner applies this chapter, not the rest of
-core §14: it reads `import` lines for their syntax only and resolves nothing,
-and reports no error of core §14 when loading (`closed < >` without a rule
-loads, and so does a file whose types don't resolve, such as `type R = R`:
-its `=` lines give that error's code). A file with another error of core §14
-(a wrong number of type arguments, a field or tag written twice, a misplaced
-`Stream`) is outside this format: a runner answers it somehow, and the
-answer is not compared. It still resolves the file's types as the core does (spreads, aliases,
-record cases) where a step needs them, such as examples against the shape and
-`=` lines. A type with a rule whose shape reaches a type the file doesn't
-define (a typo, an imported type, or a parameter the type doesn't have, such
-as `closed < T tring >`), directly or through the types it names
-(`type X = Strig` and a case `U X`), is `rule-invalid`, in its first step
-(place); a type without a rule may, and the file loads (its `=` lines give
-the core error's code, as above: `err unknown-type`, `err unknown-parameter`).
-A type whose definition has another of these errors (`type R = R`) is left out
-too, and a type with a rule that names it sees it as `Any`. A type defined twice is `rule-invalid` there, in the first step of
-the second definition (in a schema binding, `duplicate-type`), and
-`closed < >` with a rule is `rule-invalid` (the clause names no case; in a
-schema binding also `closed-empty-variant`). A runner reports the errors of
-comments, whitespace and strings, also inside examples, and an example beyond
-the depth or the exponent limit, as `schema-syntax`.
-
-## Appendix B. Compile report
-
-*A testing interface, not a feature of the language.* It lets tests compare
-what a schema costs in two implementations (core §14, "The compile report").
-A schema that doesn't load gives one line, `error CODE`. One that loads gives
-these lines, sorted by their bytes, the fields separated by one space:
-
-- `cost TOTAL ENTRIES PAIRS`: the load cost, the entries, and the sum of
-  `P × (P + R)` over the uses of patterns (`TOTAL` is 32 × `ENTRIES` +
-  `PAIRS`).
-- `type ID ENTRIES OPERATIONS`, for each type definition of the schema's
-  files, unused ones too: its type nodes and members, without its instances
-  and its rule, and the operations of its rule (§7.4): the most that one of its
-  clauses has, 0 without a rule.
-- `argument ID CASE PATH STEPS`, for each argument on which a case clause of
-  the type itself takes a step (§7.5): `CASE` is the
-  clause's tag, `PATH` the place of the argument from the value, and `STEPS`
-  the sum over every clause that reads it, those of the types inside included.
-  A type with a tag clause has one more line, with `-` for `CASE` and `PATH`
-  and the steps for a character of the tag.
-- `use ID K N P R WIDTH`, for each use of a pattern (§7.3): `K` is the place
-  of the `is` or the tag clause among those of the type, from 0. `N`, `P` and
-  `R` are what the use counts, `WIDTH` is that of its automaton (§7.5). For a named
-  pattern `ID` is `FILE#name`, with the file's part of its types' ids, and
-  `K` is 0.
-
-`ID` is a type's id (core §13.3). `PATH` is a path of core §15 from the value
-of the type (`$[0]`; `$[1][0]` for the first argument inside the nested binder
-at place 1), its keys whole and a space in one written `\u{20}`, so that a
-line always splits at its spaces. The standard modules have no lines: they
-don't count (core §14). For `std/uuid`'s text given as a schema without a file
-name, the report is:
-
-```
-argument ./schema#Uuid Uuid $[0] 2
-cost 5408 52 3744
-type ./schema#Uuid 3 1
-use ./schema#Uuid 0 46 36 68 1
-```
-
-## Appendix C. Rules on records (draft)
-
-*Not yet part of the language.* This appendix is a proposal, built after the
-rest of the chapter. Until then its syntax is `schema-syntax`, and a record
-can only be skipped with `_`. The cost model of §7 already covers it, so
-adding it changes no limit.
-
-**Where.** A rule may also stand on a record written directly as the type's
-definition (`type Range = { start: Int32, end: Int32 }`), and a clause may
-look into the payload of a record case:
-
-```haus-schema
-type Booking = { from: Date, seats: Int32, note?: String, tags: Array String }
-  by "the booking form, version 3"
-  where { seats, note, tags: labels }:
-    seats in 1..9                 otherwise "between 1 and 9 seats",
-    len(note ?? "") <= 500        otherwise "the note is too long",
-    len(labels) <= 10             otherwise "at most 10 tags"
-  ok  { from: Date("2026-05-01"), seats: 2, tags: [] }
-  bad { from: Date("2026-05-01"), seats: 0, tags: [] }
-
-type Shape = < Rect { left: Float64, right: Float64 } | Dot >
-  by "the drawing model"
-  where Rect { left, right }: left <= right
-  ok  Rect { left: 0, right: 1 }
-  bad Rect { left: 1, right: 0 }
-```
-
-**Syntax.**
-
-```
-clause   ::= "where" ws rbinder ws ":" ws cond ( ws "," ws cond )* [ ws "," ]
-binder   ::= … | tag ws rbinder
-sub      ::= … | rbinder
-rbinder  ::= "{" ws rfield ( ws "," ws rfield )* ws [ "," ws ] "}"
-rfield   ::= name | key ws ":" ws sub
-```
-
-**Meaning.**
-
-- `{ start, end }` binds each field to its own name; `{ start: a }` binds it
-  to `a`, which is how a field is named whose key is no name (`"x-y": xy`,
-  `in: i`). A field may hold a nested binder. The binder names the fields the
-  rule uses, not all of them.
-- A field is one the type has, after its spreads, with a type a name can be
-  bound to (§4.2). A field that isn't there, or is named twice, is
-  `rule-invalid`. A rule never sees a field that an open record ignores.
-- An optional field (`note?`) may be absent, and is used like a capture that
-  may be (§6.3): only in `has(note)` and `note ?? default`, with a default of
-  the field's kind. There is no default for a `Bytes` or a collection.
-- A type has one clause for its record. The rule is checked after the
-  record's shape and its parts, and rejects it at the record (§9.5).
-- A spread of the record drops its rule, as elsewhere (core §14).
-
-**Cost.** A field that a condition reads is one operation (its place is known
-when the decoder has read the record), one that nothing reads none, and a
-nested binder is one. The characters of a
-field's string count like those of an argument, summed through nested
-binders, and a default such as `note ?? "…"` is a literal of the schema
-(§7.2). `PATH` in the compile report has the field's key: `$.note`,
-`$[0].left`.

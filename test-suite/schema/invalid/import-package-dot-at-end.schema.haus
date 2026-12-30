@@ -1,0 +1,2 @@
+import @acme/money. (Money)
+type A = Money

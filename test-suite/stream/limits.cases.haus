@@ -105,3 +105,22 @@
 { text: "[12345}", maxValueLength: 5, result: Err("text-too-long"), before: [], line: 1, column: 1 },
 { text: x"22e282ace282ace282ac22ff", maxValueLength: 5, result: Err("invalid-utf8"), before: [] }, // `"€€€"<FF>`: 5 characters, 11 bytes
 { text: x"22e282ace282ace282ace282ac22ff", maxValueLength: 5, result: Err("text-too-long"), before: [], line: 1, column: 1 }, // `"€€€€"<FF>`
+
+// ── a stream of a later version (§6, §10): the item ends at the `s` of `#haus` ──
+{ text: "#haus 2\naaaaaaaaaaaaaaaaaaaa", maxValueLength: 10, result: Err("version-directive"), before: [], line: 1, column: 1 },
+{ text: "#haus", maxValueLength: 4, result: Err("version-directive"), before: [], line: 1, column: 1 },
+{ text: "#haus", maxValueLength: 3, result: Err("text-too-long"), before: [], line: 1, column: 1 },
+{ text: "\u{FEFF}#haus 2 }", maxValueLength: 64, result: Err("version-directive"), before: [], line: 1, column: 2 },
+{ text: "#haus 2 }", maxValueLength: 64, result: Err("version-directive"), before: [], line: 1, column: 1 },
+{ text: x"2368617573ff", maxValueLength: 64, result: Err("version-directive"), before: [], line: 1, column: 1 }, // `#haus<FF>`
+{ text: x"23686175ff", maxValueLength: 64, result: Err("invalid-utf8"), before: [] }, // `#hau<FF>`
+{ text: "#hau, 1", maxValueLength: 64, result: Err("expected-value"), before: [], line: 1, column: 1 },
+{ text: " #haus 2 aaaaaaaaaaaa", maxValueLength: 10, result: Err("text-too-long"), before: [], line: 1, column: 1 },
+{ text: "1, #haus 2 aaaaaaaaaaaa", maxValueLength: 10, result: Err("text-too-long"), before: [1], line: 1, column: 3 },
+
+// ── strict mode parses the text after the last comma first, and doesn't give its value (§6) ──
+{ text: "1, \"abc", maxValueLength: 64, strict: True, result: Err("unterminated-string"), before: [1], line: 1, column: 4 },
+{ text: "1, [1 2", maxValueLength: 64, strict: True, result: Err("missing-comma"), before: [1], line: 1, column: 7 },
+{ text: "1, 2", maxValueLength: 64, strict: True, result: Err("stream-truncated"), before: [1], line: 1, column: 5 },
+// a line comment runs to the line feed: a lone carriage return doesn't end it for the scan
+{ text: "// a\r, aaaaaaaaaaaaaaaaaaaa", maxValueLength: 10, result: Err("text-too-long"), before: [], line: 1, column: 1 },

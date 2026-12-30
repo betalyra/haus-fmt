@@ -89,7 +89,7 @@ priv fn push_u_escape_upper(mut out: std.bytes.Bytes, cp: u32) {
 }
 
 priv fn shown_piece_width(cp: u32) -> u64 {
-    if is_control(cp) || is_bidi(cp) || cp == 0x2028 || cp == 0x2029 {
+    if is_control(cp) || is_bidi(cp) || is_separator(cp) {
         if cp < 0x10 {
             5
         } else if cp < 0x100 {

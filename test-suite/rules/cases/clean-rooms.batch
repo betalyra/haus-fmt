@@ -157,13 +157,8 @@ type T = closed < T String >
   where T(s): s is """a"
   ok  T("a")
   bad T("b")
-=== cases
-T 61 "a"
-T 62 "b"
 === expected
-00013 load ok
-00013 0 ok
-00013 1 no 646f6573206e6f74206d61746368
+00013 load err schema-syntax
 
 === rules len of a string literal in a capture range end (Swift clean room)
 type T = closed < T String >

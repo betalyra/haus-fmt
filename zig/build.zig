@@ -194,7 +194,7 @@ pub fn build(b: *std.Build) void {
         quickstart_out);
     examples_step.dependOn(&checked_c.step);
 
-    // The batch runner of the rule language (spec/rules.md, Appendix A),
+    // The batch runner of the rule language (test-suite/rules/formats.md, Appendix A),
     // run by the rules conformance suite:
     // `node test-suite/rules/check.ts -- zig/zig-out/bin/haus-rule-runner`.
     const rule_runner = b.addExecutable(.{

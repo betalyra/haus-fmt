@@ -120,8 +120,8 @@ theorem isSegment_chars {s : List Char} (h : isSegment s = true) : ∀ c ∈ s, 
     simp only [isSegment, Bool.and_eq_true, List.all_eq_true] at h
     intro d hd
     rcases List.mem_cons.mp hd with rfl | hd
-    · simp [isSegmentChar, h.1]
-    · exact h.2 d hd
+    · simp [isSegmentChar, h.1.1]
+    · exact h.1.2 d hd
 
 /-- A package name has no `#`: its characters are `@`, `/` and those of its parts. -/
 theorem isPackageName_no_hash {s : String} (h : isPackageName s = true) : '#' ∉ s.toList := by

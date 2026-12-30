@@ -89,11 +89,11 @@ ErrorCode := [].{
 	unterminated_string : Str
 	unterminated_string = "unterminated-string"
 
-	## `string-line-break` (syntax): A raw line break inside a `"…"` string. Reported at: The line break.
+	## `string-line-break` (syntax): A raw line feed inside a `"…"` string. A raw carriage return there, also one directly before a line feed, is `control-character` (§4). Reported at: The line feed.
 	string_line_break : Str
 	string_line_break = "string-line-break"
 
-	## `control-character` (syntax): A raw control character (C0, DEL, C1) in a string, block string or comment, where it could change what a terminal shows. A raw tab is allowed in block strings and comments, not in `"…"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16). Reported at: The character.
+	## `control-character` (syntax): A raw control character (C0, DEL, C1), or a raw line or paragraph separator (U+2028, U+2029), in a string, block string or comment, where it could change what a terminal or an editor shows. A raw tab is allowed in block strings and comments, not in `"…"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16). Reported at: The character.
 	control_character : Str
 	control_character = "control-character"
 
@@ -173,7 +173,7 @@ ErrorCode := [].{
 	not_one_value : Str
 	not_one_value = "not-one-value"
 
-	## `stream-truncated` (streams): In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6). Reported at: The end of the stream. A source that fails is reported with its own error, not this one (§6).
+	## `stream-truncated` (streams): In strict mode, a stream ended without a comma after its last value, so the last value may be cut off (§6). Reported at: The end of the stream. A source that fails is reported with its own error, not this one (§6).
 	stream_truncated : Str
 	stream_truncated = "stream-truncated"
 
@@ -253,7 +253,7 @@ ErrorCode := [].{
 	schema_too_large : Str
 	schema_too_large = "schema-too-large"
 
-	## `attribute-arguments` (schema-files): An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute. Reported at (informative): The attribute's `@`.
+	## `attribute-arguments` (schema-files): An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters, not empty or only spaces, and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute. Reported at (informative): The attribute's `@`.
 	attribute_arguments : Str
 	attribute_arguments = "attribute-arguments"
 
@@ -285,7 +285,7 @@ ErrorCode := [].{
 	unknown_module : Str
 	unknown_module = "unknown-module"
 
-	## `unknown-import` (imports): An import names a type the module doesn't have, or no type at all. Reported at (informative): The type's name in the import.
+	## `unknown-import` (imports): An import names a type the module doesn't have, or no type at all. Reported at (informative): The type's name in the import, or the closing `)` when it names none.
 	unknown_import : Str
 	unknown_import = "unknown-import"
 
@@ -309,7 +309,7 @@ ErrorCode := [].{
 	import_version : Str
 	import_version = "import-version"
 
-	## `import-cycle` (imports): Schema files import each other in a cycle. Reported at (informative): The import that closes the cycle, at its `import`.
+	## `import-cycle` (imports): Schema files import each other in a cycle, or an import reaches a file with the entry file's id: `./order` from an entry file `order` (§13.3). Reported at (informative): The import that closes the cycle, at its `import`.
 	import_cycle : Str
 	import_cycle = "import-cycle"
 
@@ -317,7 +317,7 @@ ErrorCode := [].{
 	duplicate_package : Str
 	duplicate_package = "duplicate-package"
 
-	## `package-manifest` (imports): A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
+	## `package-manifest` (imports): A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or, in the package layer 0.x, a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
 	package_manifest : Str
 	package_manifest = "package-manifest"
 
@@ -333,11 +333,11 @@ ErrorCode := [].{
 	file_too_large : Str
 	file_too_large = "file-too-large"
 
-	## `too-many-files` (imports): A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together. Reported at (informative): The import that reaches one file or byte too many, or the folder.
+	## `too-many-files` (imports): A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries (packages.md §2), or directories to look names up in with more than 1,048,576 entries together. Reported at (informative): The import that reaches one file or byte too many, or the folder.
 	too_many_files : Str
 	too_many_files = "too-many-files"
 
-	## `type-mismatch` (decoding): A value of another kind than the type accepts: a string for an `Int`, an array for a record, a tag that isn't `True` or `False` for a `Bool`. Decoders never convert between kinds (§15). Reported at: The value (§15): `$.items[2]`. For a std/time type, any value that isn't its tag around one string, at the value (`Date(1)` at `$`).
+	## `type-mismatch` (decoding): A value of another kind than the type accepts: a string for an `Int`, an array for a record. (`Bool`, `Maybe` and `Result` are closed variants: another tag is `unknown-tag`, and another payload `wrong-payload`.) Decoders never convert between kinds (§15). Reported at: The value (§15): `$.items[2]`. For a std/time type, any value that isn't its tag around one string, at the value (`Date(1)` at `$`).
 	type_mismatch : Str
 	type_mismatch = "type-mismatch"
 
@@ -369,7 +369,7 @@ ErrorCode := [].{
 	invalid_time : Str
 	invalid_time = "invalid-time"
 
-	## `invalid-secret` (decoding): A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only. Reported at: The secret itself, never a place inside it.
+	## `invalid-secret` (decoding): A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place, and its message at most the secret's own type, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only. Reported at: The secret itself, never a place inside it.
 	invalid_secret : Str
 	invalid_secret = "invalid-secret"
 
@@ -401,7 +401,7 @@ ErrorCode := [].{
 	json_syntax : Str
 	json_syntax = "json-syntax"
 
-	## `unpaired-surrogate` (json): A JSON string with half of a UTF-16 surrogate pair, raw or as `\uD800`. I-JSON forbids them, and they are no Unicode characters (§16). Reported at: `$`, with the line and column of the escape's backslash, or of the raw character.
+	## `unpaired-surrogate` (json): A JSON string with a `\u` escape for half of a UTF-16 surrogate pair (`\uD800`). I-JSON forbids them, and they are no Unicode characters (§16). A raw one, in a host string, is `invalid-utf8` (§4). Reported at: `$`, with the line and column of the escape's backslash.
 	unpaired_surrogate : Str
 	unpaired_surrogate = "unpaired-surrogate"
 
@@ -437,7 +437,7 @@ ErrorCode := [].{
 	unexpected_member : Str
 	unexpected_member = "unexpected-member"
 
-	## `no-json-form` (json): A value or type that has no JSON form: a string with an unpaired surrogate, a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form. Reported at: The value's place when writing or reading; in a schema file, a warning at the case's tag (§14).
+	## `no-json-form` (json): A value or type that has no JSON form: a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form. Reported at: The value's place when writing or reading; in a schema file, a warning at the case's tag (§14).
 	no_json_form : Str
 	no_json_form = "no-json-form"
 
@@ -545,13 +545,13 @@ ErrorCode := [].{
 		"rule-too-large" => "Write the pattern so that fewer alternatives stay open at once (put what they share first, count from the start), or use fewer conditions; the message names the limit."
 		"rule-example" => "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects."
 		"unknown-module" => "Fix the module's name; a former standard module is now a package, which the message names."
-		"unknown-import" => "Import a type the module defines; the message lists them."
+		"unknown-import" => "Import a type the module defines; the message lists the first of them."
 		"duplicate-import" => "Import each name once."
 		"import-unavailable" => "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types."
-		"import-not-found" => "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2)."
+		"import-not-found" => "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (packages.md §2)."
 		"import-outside-root" => "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package."
 		"import-version" => "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range."
-		"import-cycle" => "Move the shared types to a file both import."
+		"import-cycle" => "Move the shared types to a file both import, or give the entry file a name that ends in `.schema.haus`."
 		"duplicate-package" => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in."
 		"package-manifest" => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version."
 		"package-path" => "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."

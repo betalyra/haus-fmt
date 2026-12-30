@@ -135,7 +135,7 @@ final class SchemaGraph {
     }
 
     /// The definitions of the first file that the batch format of
-    /// spec/rules.md Appendix A leaves out or takes for `Any`, by their places.
+    /// test-suite/rules/formats.md, Appendix A leaves out or takes for `Any`, by their places.
     struct Unresolved {
         var out = Set<Int>()
         var any = Set<Int>()

@@ -41,7 +41,9 @@ describe("rules: exact integers", () => {
       const c = `s is {x: digit in 0..9}?`
       const mod = ((d % 1000n) + 1000n) % 1000n
       expect(holds(`${c}, (x ?? ${d}) mod 1000 == ${mod}`, ""), String(d)).toBe(true)
-      expect(holds(`${c}, (x ?? ${d}) in {${d - 1n}, ${d + 1n}}`, ""), String(d)).toBe(false)
+      // A set's literals fit 64 bits (rules.md §6.5).
+      const beside = [d - 1n, d + 1n].filter((n) => n < 2n ** 63n)
+      expect(holds(`${c}, (x ?? ${d}) in {${beside.join(", ")}}`, ""), String(d)).toBe(false)
       expect(holds(`${c}, (x ?? ${d}) in ${d}..${d}`, ""), String(d)).toBe(true)
       expect(holds(`${c}, (x ?? ${d}) == 7`, "7"), String(d)).toBe(true)
     }
@@ -61,7 +63,8 @@ describe("rules: exact integers", () => {
       [`-${power(3)} < -${max}`, true],
       [`(if len(s) > 5 then ${power(2)} else 0) mod 1000 == ${max ** 2n % 1000n}`, true],
       [`${power(2)} - ${power(2)} + len(s) == ${n}`, true],
-      [`${power(2)} in {0, ${max}, ${max ** 2n}}`, true],
+      [`${power(2)} in {0, ${max}}`, false],
+      [`${power(1)} in {0, ${max}}`, true],
       [`${power(2)} in 0..${max}`, false],
       [`len(s) mod 2 == 1`, true],
       [`len(s) <= ${n}, len(s) > 16777216`, true],

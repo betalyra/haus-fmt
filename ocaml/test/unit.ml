@@ -400,6 +400,9 @@ type G a = { x: a }|}
   ok "stream strict truncated" (code (fun () -> feed r [ "]" ]) = "stream-truncated");
   ok "stream BOM then BOM is a mistake" (code (fun () -> feed (Stream.create ()) [ "\xef\xbb"; "\xbf\xef\xbb\xbf1" ]) = "expected-value");
   let single = Seq.map (String.make 1) (String.to_seq "1,#haus 2") in
+  ok "#haus ends the stream at once"
+    (List.for_all (fun pieces -> let r = Stream.create () in code (fun () -> List.iter (fun p -> Stream.push r p ignore) pieces) = "version-directive")
+       [ [ "#haus" ]; [ "#h"; "aus" ]; [ "\xef\xbb"; "\xbf#hau"; "s\xff" ] ]);
   ok "#haus after a comma" (code (fun () -> Seq.length (Stream.values single)) = "expected-value");
   (* values come before the error, the stream's or the source's *)
   let rec broken = function [] -> fun () -> raise Exit | x :: rest -> fun () -> Seq.Cons (x, broken rest) in
@@ -435,6 +438,12 @@ type G a = { x: a }|}
   ok "schema BOM #not-haus" (schema_err "\xef\xbb\xbf#not-haus\ntype A = Int" = ("schema-syntax", 1, 2));
   ok "schema space #haus" (schema_err " #haus 2\ntype A = Int" = ("schema-syntax", 1, 2));
   ok "schema comment #haus" (schema_err "// c\n#haus 2\ntype A = Int" = ("schema-syntax", 2, 1));
+  ok "a bar alone" (schema_err "type A = < | >" = ("schema-syntax", 1, 14) && schema_err "type A = closed < | >" = ("schema-syntax", 1, 21));
+  ok "open is no type parameter"
+    (List.for_all (fun s -> let c, _, _ = schema_err s in c = "schema-syntax") [ "type A open = Int"; "type A = open"; "type A = Array open" ]
+     && schema_err "type A = { open: Int }" = ("ok", 0, 0));
+  ok "import after a definition" (schema_err "type A = Int\nimport std/time (Date)" = ("schema-syntax", 2, 1));
+  ok "a raw separator in a schema" (schema_err "// \xe2\x80\xa8\ntype A = Int" = ("control-character", 1, 4));
   ok "schema attr #haus" (schema_err "@deprecated(#haus 2)\ntype A = Int" = ("expected-value", 1, 13));
 
   (* writers from values *)

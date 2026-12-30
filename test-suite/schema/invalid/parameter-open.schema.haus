@@ -1,0 +1,2 @@
+// Kept for `open { … }` in a later version.
+type Box open = { x: Int }

@@ -55,7 +55,8 @@ let del: UInt32 = 0x7F
 /// The C1 control characters, U+0080–U+009F: `C2 80`–`C2 9F` in UTF-8.
 let c1Controls: ClosedRange<UInt32> = 0x80...0x9F
 /// The line and paragraph separators, U+2028 and U+2029: `E2 80 A8` and
-/// `E2 80 A9`. The parser takes them raw; the writers escape them.
+/// `E2 80 A9`. Never raw in haus text (spec §4), but in JSON;
+/// the writers escape them.
 let lineSeparators: ClosedRange<UInt32> = 0x2028...0x2029
 /// The bidirectional embeddings and overrides, U+202A–U+202E: `E2 80 AA`–`E2 80 AE`.
 let bidiEmbeddings: ClosedRange<UInt32> = 0x202A...0x202E
@@ -65,6 +66,11 @@ let bidiIsolates: ClosedRange<UInt32> = 0x2066...0x2069
 /// A raw control character: C0, DEL or C1 (spec §4).
 func isControl(_ c: UInt32) -> Bool {
     c0Controls.contains(c) || c == del || c1Controls.contains(c)
+}
+
+/// What a raw character that is `control-character` is called in messages.
+func rawControlName(at i: Int, in b: Bytes) -> String {
+    special(at: i, in: b) == .lineSeparator ? "a raw line or paragraph separator" : "a raw control character"
 }
 
 /// A bidirectional control: never raw in the input (spec §4).
@@ -141,7 +147,7 @@ struct ByteClass: OptionSet {
     static let stringStop = ByteClass(rawValue: 1 << 1)
     /// The bytes that end a run of comment text: the C0 controls but tab (the
     /// line feed and carriage return included), DEL, and the lead bytes of C1
-    /// and bidi controls.
+    /// controls, line separators and bidi controls.
     static let textStop = ByteClass(rawValue: 1 << 2)
     /// ``textStop``, `*` and `/`: the end of a run in a block comment.
     static let commentStop = ByteClass(rawValue: 1 << 3)

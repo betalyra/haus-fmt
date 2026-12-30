@@ -381,13 +381,19 @@ def post2 : String := withRule "pattern q = {b: digit} where b != \"0\"" "s is q
 
 /-! ## The decisions after phase 1 (draft, "Lean clean room, phase 1") -/
 
--- `ws` may be empty: a word may follow a number directly.
-#guard isOk "" "len(s) in 0..5otherwise \"m5\"" == "ok"
-#guard isOk "" "15 * 2in 4..16" == "ok"
-#guard isOk "" "len(s) == 1and len(s) < 2" == "ok"
+-- A word doesn't directly follow a number (rules.md §3.2).
+#guard isOk "" "len(s) in 0..5otherwise \"m5\"" == "schema-syntax"
+#guard isOk "" "15 * 2in 4..16" == "schema-syntax"
+#guard isOk "" "15 * 2 in 4..36" == "ok"
+#guard isOk "" "len(s) == 1and len(s) < 2" == "schema-syntax"
 #guard isOk "" "s is {d: digit in 1..9}otherwise \"m\"" == "ok"
-#guard isOk "" "s is \"a\"*2otherwise \"m\"" == "ok"
-#guard verdict (withRule "" "len(s) in 0..5otherwise \"m5\"") "T" "abcdef" == "m5"
+#guard isOk "" "s is \"a\"*2otherwise \"m\"" == "schema-syntax"
+#guard isOk "pattern x1 = \"a\"" "s is \"b\"*0x1" == "schema-syntax"
+#guard verdict (withRule "" "len(s) in 0..5 otherwise \"m5\"") "T" "abcdef" == "m5"
+-- Between two parts of a pattern stands a blank or a comment (§3.2), and nowhere else must one.
+#guard ["\"a\"\"b\"", "\"a\"digit", "digit\"a\"", "\"a\"?\"b\"", "(\"a\")(\"b\")", "{c: \"a\"}\"b\"", "digit(\"b\")"].all
+  fun p => isOk "" ("s is " ++ p) == "schema-syntax"
+#guard isOk "" "s is \"a\"/**/\"b\"" == "ok" && isOk "" "s is (\"a\"|\"b\")otherwise \"m\"" == "ok"
 -- Still no leading zeros, no `_` at the end, no fraction.
 #guard isOk "" "len(s) == 01" == "schema-syntax"
 #guard isOk "" "len(s) == 1_" == "schema-syntax"
@@ -492,10 +498,10 @@ def argOf (k : Nat) : String :=
 
 /-! ## The Rules chapter (rules.md), after phase 3 -/
 
--- `pname` excludes `import` (§3.3): a named pattern ends where an import follows.
-#guard loads "pattern p = \"a\"\nimport std/time (Date)\n" == "ok"
-#guard loads "pattern p = \"a\" | \"b\" import std/time (Date)\n" == "ok"
-#guard loads "pattern p = \"a\" where len(x) > 0\nimport std/time (Date)\n" == "rule-invalid"
+-- `pname` excludes `import` (§3.3): a named pattern ends where an import follows, which is an error: imports come first.
+#guard loads "pattern p = \"a\"\nimport std/time (Date)\n" == "schema-syntax"
+#guard loads "pattern p = \"a\" | \"b\" import std/time (Date)\n" == "schema-syntax"
+#guard loads "import std/time (Date)\nimport ./a (B)\npattern p = \"a\"\n" == "ok"
 
 /-- A type named `name`, an open variant, with the tag clause `where tag is PAT otherwise "no code"`. -/
 def tagged (defs pat : String) (name : String := "EUR") : String :=
@@ -639,10 +645,23 @@ def charsChain (n : Nat) : String :=
 
 /-! ## Numbers and texts (rules.md §3.2, §4.1) -/
 
-#guard loads (withRule "" s!"len(s) in \{1, {String.ofList ('1' :: List.replicate 999 '0')}}") == "ok"
+#guard loads (withRule "" s!"len(s) in \{1, {String.ofList ('1' :: List.replicate 999 '0')}}") == "rule-invalid"
+-- A set's numbers fit 64 bits when an integer is looked up in it, a compared-only number is looked up in any (§6.5).
+#guard loads (withRule "" "len(s) in {1, -9223372036854775808, 9223372036854775807}") == "ok"
+#guard loads (withRule "" "len(s) in {1, 9223372036854775808}") == "rule-invalid"
+#guard loads (withRule "" "len(s) in {1, -9223372036854775809}") == "rule-invalid"
+#guard loads "type T = closed < T Int >\n  by \"test\"\n  where T(n): n in {1, 9223372036854775808}\n  ok T(1)\n  bad T(2)\n" == "ok"
+-- Every text holds a character other than a space, and a clause that a tag clause makes unreachable is an error (§4.1, §4.3).
+#guard loads (withRule "" "s is \"a\" otherwise \"\"") == "rule-invalid"
+#guard loads "type T = < T String | U >\n  by \"test\"\n  where T(s): s is \"a\"\n  where tag is \"U\"\n  ok U\n  bad V\n" == "rule-invalid"
+#guard loads "type T = < T String | U >\n  by \"test\"\n  where tag is \"U\"\n  where U: 1 < 2\n  ok U\n  bad V\n" == "ok"
 #guard loads (withRule "" s!"len(s) in \{1, {String.ofList ('1' :: List.replicate 1000 '0')}}") == "number-too-long"
 #guard loads (withRule "" "s is \"a\" otherwise \"a\\u{1B}[2J\"") == "rule-invalid"
 #guard loads (withRule "" "s is \"a\" otherwise \"a\\u{2028}b\"") == "rule-invalid"
+-- `by` holds a character other than a space.
+#guard loads ((withRule "" "s is \"a\"").replace "by \"test\"" "by \"\"") == "rule-invalid"
+#guard loads ((withRule "" "s is \"a\"").replace "by \"test\"" "by \"  \"") == "rule-invalid"
+#guard loads ((withRule "" "s is \"a\"").replace "by \"test\"" "by \" . \"") == "ok"
 #guard loads (withRule "" s!"s is \"a\" otherwise \"{String.ofList (List.replicate 512 'm')}\"") == "ok"
 #guard loads (withRule "" s!"s is \"a\" otherwise \"{String.ofList (List.replicate 513 'm')}\"") == "rule-too-large"
 

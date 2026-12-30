@@ -276,7 +276,9 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "unknown-module": ErrorInfo(
             "imports", "Fix the module's name; a former standard module is now a package, which the message names."
         ),
-        "unknown-import": ErrorInfo("imports", "Import a type the module defines; the message lists them."),
+        "unknown-import": ErrorInfo(
+            "imports", "Import a type the module defines; the message lists the first of them."
+        ),
         "duplicate-import": ErrorInfo("imports", "Import each name once."),
         "import-unavailable": ErrorInfo(
             "imports",
@@ -284,7 +286,7 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         ),
         "import-not-found": ErrorInfo(
             "imports",
-            "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).",
+            "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (packages.md §2).",
         ),
         "import-outside-root": ErrorInfo(
             "imports",
@@ -294,7 +296,10 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
             "imports",
             "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range.",
         ),
-        "import-cycle": ErrorInfo("imports", "Move the shared types to a file both import."),
+        "import-cycle": ErrorInfo(
+            "imports",
+            "Move the shared types to a file both import, or give the entry file a name that ends in `.schema.haus`.",
+        ),
         "duplicate-package": ErrorInfo(
             "imports",
             "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in.",

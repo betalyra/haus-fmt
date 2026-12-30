@@ -604,6 +604,10 @@ private theorem parse_pat_noEmptyAlt : ∀ n : Nat,
         | cons b rest' => cases h; rw [Pat.NoEmptyAlt]; exact hps
     · intro acc t ps t' hacc h
       rw [Parse.parts] at h
+      obtain ⟨_, t0, _, h⟩ := pbind_ok h
+      dsimp only at h
+      split at h -- a blank stands before the next part
+      · obtain ⟨_, _, h1, _⟩ := pbind_ok h; exact (pexpected_ok h1).elim
       obtain ⟨_, t1, _, h⟩ := pbind_ok h
       obtain ⟨t2, t3, _, h⟩ := pbind_ok h
       split at h
@@ -909,7 +913,9 @@ private theorem parse_defs_noEmptyAlt (n : Nat) :
                 exact parse_defs_noEmptyAlt n k (d :: acc) t5 ds t' (fun x hx => by
                   rcases List.mem_cons.mp hx with rfl | hx; exact hd'; exact hacc x hx) h
               · split at h
-                · obtain ⟨_, t4, _, h⟩ := pbind_ok h
+                · split at h -- no definition before it
+                  · obtain ⟨_, _, h1, _⟩ := pbind_ok h; exact (pfail_ok h1).elim
+                  obtain ⟨_, t4, _, h⟩ := pbind_ok h
                   obtain ⟨d, t5, hd, h⟩ := pbind_ok h
                   have hd' : d.NoEmptyAlt := by
                     unfold Parse.importDef at hd
@@ -1491,7 +1497,8 @@ theorem loadType_work {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KStat
       | case b conds =>
         obtain ⟨_, _, hf⟩ := bind_ok hf
         split at hf
-        · obtain ⟨bs, _, hf⟩ := bind_ok hf
+        · obtain ⟨_, _, hf⟩ := bind_ok hf -- no payload beside a tag clause
+          obtain ⟨bs, _, hf⟩ := bind_ok hf
           cases hf
           refine ⟨_, rfl, by simp [hI.1], ⟨fun ⟨p, m, hm⟩ => ?_, by simpa [isTagClause] using hI.2.2⟩⟩
           rcases List.mem_append.mp hm with hm | hm

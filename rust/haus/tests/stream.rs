@@ -408,3 +408,25 @@ fn an_empty_item_is_the_error_of_the_whole_file() {
         assert_eq!(read.expect_err(text).to_string(), haus::Error::from(whole).to_string(), "{text:?}");
     }
 }
+
+/// A stream of a later version is refused at the `s` of `#haus`, before
+/// anything after it arrives (spec §6); what only starts like it goes on as
+/// any text (`x""` after a letter is no byte string).
+#[test]
+fn a_version_directive_ends_the_stream_at_once() {
+    for start in ["#haus", "\u{FEFF}#haus"] {
+        let limits = haus::Limits { max_text_length: 4, ..haus::Limits::default() };
+        let mut reader = haus::stream::Reader::new(haus::stream::Options { limits, ..Default::default() });
+        let (last, before) = start.as_bytes().split_last().unwrap();
+        for byte in before {
+            assert_eq!(reader.push(&[*byte]).unwrap(), [], "{start:?}");
+        }
+        let e = reader.push(&[*last]).unwrap_err();
+        let column = start.chars().count() - 4;
+        assert_eq!((e.code, e.line, e.column), (haus::ErrorCode::VersionDirective, 1, column), "{start:?}");
+    }
+    for text in ["#h, 1", "#haux\"zz\", 1", "#x\"zz\", 1", "1, #haus"] {
+        let e = haus::stream::values(text.as_bytes()).find_map(Result::err).unwrap();
+        assert!(e.to_string().contains("expected a value, found '#'"), "{text:?}: {e}");
+    }
+}

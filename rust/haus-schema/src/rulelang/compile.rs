@@ -932,7 +932,7 @@ impl<'a> Loader<'a> {
         if let Some((at, reason)) = unfit {
             return invalid(at, reason);
         }
-        // 5. Patterns, then the steps for each character.
+        // 5. Patterns, of every clause; 6. the steps for each character, reported after them.
         let mut out = TypeRule::default();
         let operations = sized.iter().map(|c| c.operations).max().unwrap_or(0);
         let mut certificate = Certificate { def: d, operations, tag: None, arguments: vec![], uses: vec![] };
@@ -949,7 +949,7 @@ impl<'a> Loader<'a> {
             };
             return too_many_steps(clause.pos(), &format!("the {what} of {} takes", quote(name)), most, of);
         }
-        // 6. Examples: each a value of the type's shape (§4.4); not run.
+        // 7. Examples: each a value of the type's shape (§4.4); not run.
         self.step(rule.examples.len(), rule.pos)?;
         for x in &rule.examples {
             if let Err(why) = self.schema.decode_shape(InstanceId(d), &x.value) {
@@ -995,6 +995,7 @@ impl<'a> Loader<'a> {
                 cases.insert(tag, args);
             }
         }
+        let tagged = rule.clauses.iter().any(|c| matches!(c, Clause::Tag { .. }));
         let mut seen = HashSet::new();
         let mut out = vec![];
         for c in &rule.clauses {
@@ -1012,6 +1013,10 @@ impl<'a> Loader<'a> {
             let Some(args) = cases.get(tag) else {
                 return invalid(*pos, format!("{name} has no case {} written in its variant", quote(tag)));
             };
+            if tagged && !args.is_empty() {
+                let reason = "has a payload, which the tag clause rejects: the clause is never reached";
+                return invalid(*pos, format!("{name}: {} {reason}", quote(tag)));
+            }
             out.push(self.binds(*binder, args, *pos)?);
         }
         Ok(out)
@@ -1369,7 +1374,7 @@ fn clamp(n: i128) -> i64 {
     i64::try_from(n).unwrap_or(if n < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// The characters of a text (§4.1), after escapes.
+/// The characters of a text (§4.1), after escapes: none that can't be shown, and not only spaces.
 fn text_chars(text: Option<&str>, pos: usize) -> R<()> {
     match text.and_then(unshowable) {
         Some(why) => invalid(pos, format!("a text (by, otherwise) {why}")),

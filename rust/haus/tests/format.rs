@@ -176,7 +176,7 @@ fn pretty_output_survives_trimming_trailing_whitespace() {
         // From a value (written compact, so every string is a `"…"` string) ...
         check_trimmed(&format!("generated {i} {s:?}"), &haus::to_string(&value).unwrap(), &mut failures);
         // ... and from a block string whose source lines end in blanks.
-        if !s.contains(['\r', '\\', '"']) && s.contains('\n') {
+        if !s.contains(['\r', '\\', '"', '\u{2028}']) && s.contains('\n') {
             let block = format!(
                 "{{ s: \"\"\"\n{}\n  \"\"\" }}",
                 s.split('\n').map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n")
@@ -242,8 +242,8 @@ fn block_strings_never_end_a_line_in_a_blank() {
 
 #[test]
 fn line_and_paragraph_separators_are_escaped_in_every_layout() {
-    // Raw in a string, a block string and a key; escapes stay escapes.
-    let text = "{ \"k\u{2028}\": \"a\u{2028}b\u{2029}\", b: \"\"\"\n  x\u{2029}\n  y\n  \"\"\", e: \"\\u{2028}\" }";
+    // In a string, a block string and a key: raw ones don't parse (spec §4).
+    let text = "{ \"k\\u{2028}\": \"a\\u{2028}b\\u{2029}\", b: \"\"\"\n  x\\u{2029}\n  y\n  \"\"\", e: \"\\u{2028}\" }";
     for (style, _) in LAYOUTS {
         let out = format(text, style);
         assert!(!out.contains(['\u{2028}', '\u{2029}']), "{style:?}: {out}");

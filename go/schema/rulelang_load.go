@@ -180,7 +180,7 @@ func (cc *clauseCertificate) part(in, arg int32) (binderPart, bool) {
 }
 
 // unitRules is the loader as the ruleEnv of one of its files. leave is set
-// for the batch format of spec/rules.md Appendix A, which reads files whose
+// for the batch format of test-suite/rules/formats.md, Appendix A, which reads files whose
 // types don't resolve.
 type unitRules struct {
 	l     *loader
@@ -224,7 +224,7 @@ func (e unitRules) fitsShape(d int, v haus.Value) error {
 	return err
 }
 
-// makeLeaving makes the types of a file as the batch format of spec/rules.md
+// makeLeaving makes the types of a file as the batch format of test-suite/rules/formats.md,
 // Appendix A sees them: a type that reaches one the file doesn't define is
 // left out, one with another mistake is Any. It gives the first error; one
 // that no type is to blame for ends it.

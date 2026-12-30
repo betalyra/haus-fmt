@@ -194,6 +194,9 @@ final class RuleChecker {
         if let c = text.flatMap(unshowable) {
             throw invalid(pos, "a text (by, otherwise) holds \(codePointName(c.value)): \(notShown)")
         }
+        if let text, isBlankText(text) {
+            throw invalid(pos, "a text (by, otherwise) is empty: it holds at least one character other than a space")
+        }
     }
 
     /// Checks its length, in a later step.
@@ -415,10 +418,11 @@ final class RuleChecker {
         for c in clauses { try checkSize(c, of: def) }
         // 4. Intervals.
         if let laterFailure { throw laterFailure }
-        // 5. Patterns, then the steps for each character.
+        // 5. Patterns, of every clause.
         for c in clauses { try checkPatterns(c) }
+        // 6. The steps for each character, of every clause.
         for c in clauses { try checkSteps(c, of: def) }
-        // 6. Examples: they are not run.
+        // 7. Examples: they are not run.
         let type = SchemaType(loader.template(.init(unit: unit, def: d)), of: loader.types)
         for e in rule.examples {
             try step(1, at: e.pos)  // decoding it has a meter of its own
@@ -471,6 +475,18 @@ final class RuleChecker {
                     throw invalid(binder.pos, "a second clause for the case \(quoteForMessage(binder.tag))")
                 }
                 try fit(c, binder, of)
+            }
+        }
+        guard hasTagClause else { return }
+        // The tag clause rejects every value with a payload (§4.3).
+        for c in clauses {
+            guard case .cases(let b, _, _) = c.source else { continue }
+            let binder = file.rules.binders[Int(b)]
+            guard (binder.subs ?? []).isEmpty else {
+                throw invalid(
+                    binder.pos,
+                    "the clause for \(quoteForMessage(binder.tag)) is never reached: beside a tag clause, "
+                        + "every value with a payload is rejected")
             }
         }
     }
@@ -704,7 +720,7 @@ final class RuleChecker {
         }
     }
 
-    /// The rest of step 5: what a clause takes by itself for each character
+    /// Step 6 of a clause: what a clause takes by itself for each character
     /// of its arguments (§7.5).
     private func checkSteps(_ c: ClauseCheck, of def: TypeDef) throws(SchemaFailure) {
         var steps = [Int](repeating: 0, count: c.names.count)

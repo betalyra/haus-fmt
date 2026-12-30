@@ -485,11 +485,11 @@ theorem Checked.down (C : Checked κ may D call str nf ns body slots ks free slo
           have hlt : ∀ a ∈ body[j]!.kids, a < body.size := fun a ha => by have := (C.wf.tree.kids j hj a ha).1; omega
           cases hb : body[j]! with
           | num _ | str _ | slot _ | name _ | has _ | dflt _ _ _ => rw [hb] at hkid; simp [RNode.kids] at hkid
-          | len a | paren a | not a | set a _ _ =>
+          | len a | paren a | not a =>
             rw [hb] at hkid h3
             simp only [RNode.kids, List.mem_singleton] at hkid; subst hkid
             exact .inl h3
-          | neg a =>
+          | neg a | set a _ _ =>
             rw [hb] at hkid h3
             simp only [RNode.kids, List.mem_singleton] at hkid; subst hkid
             exact .inl h3.1
@@ -542,13 +542,14 @@ theorem Checked.down (C : Checked κ may D call str nf ns body slots ks free slo
   intro i hi
   exact key (body.size - i - 1) i (by omega)
 
-/-- What loading checks at one node of a body: a literal that isn't free, the interval of an operation, the body of a call. -/
+/-- What loading checks at one node of a body: a literal that isn't free, the interval of an operation, the literals of a set, the body of a call. -/
 def NodeFits (κ : String → Kind) (ι : String → Option Iv) (D : FileSt) (call : Nat → List Inl → Inl) (str : Nat → String)
     (X : Array Inl) (body : Array RNode) (free : Array Bool) (i : Nat) : Prop :=
   match body[i]! with
   | .num d => free[i]! = true ∨ d.Fits
   | .dflt _ d _ => d.Fits ∧ IvFits (X[i]!.iv ι)
   | .neg _ | .bin _ _ _ | .ite _ _ _ => IvFits (X[i]!.iv ι)
+  | .set a ls _ => SetFits (X[a]!.iv ι) ls.toList
   | .call f as => ∀ F, D.fns[f]? = some F → (∀ a ∈ as, (X[a]!).Fits κ ι) →
       (rootInl call str ((as.toList.map (X[·]!)).getD · default) F.body).Fits κ ι
   | _ => True
@@ -559,12 +560,12 @@ theorem Checked.nodes (C : Checked κ may D call str nf ns body slots ks free sl
     NodeFits κ ι D call str (bodyInl call str slot body) body free i := by
   unfold NodeFits
   cases hb : body[i]! with
-  | str _ | slot _ | name _ | has _ | len _ | paren _ | not _ | cmp _ _ _ | set _ _ _ | range _ _ _ | and _ _ | or _ _ => trivial
+  | str _ | slot _ | name _ | has _ | len _ | paren _ | not _ | cmp _ _ _ | range _ _ _ | and _ _ | or _ _ => trivial
   | num d =>
     rcases C.down h i hi (by rw [hb]; rfl) with h1 | h1
     · rw [bodyInl_node C.wf.tree hi, hb] at h1; exact .inr h1
     · exact .inl h1.2
-  | dflt j d s | neg a | bin op a b | ite x a b | call f as =>
+  | dflt j d s | neg a | bin op a b | ite x a b | set a ls s | call f as =>
     have h1 := (C.down h i hi (by rw [hb]; rfl)).resolve_right (fun h => by obtain ⟨⟨d, h⟩, _⟩ := h; rw [hb] at h; cases h)
     rw [bodyInl_node C.wf.tree hi, hb] at h1 ⊢
     first
@@ -615,10 +616,10 @@ theorem Checked.up (C : Checked κ may D call str nf ns body slots ks free slot)
     | slot j => rw [hb] at hw; exact .inl (hs j hw)
     | name _ => rw [hb] at hn; cases hn
     | dflt j d s => rw [hb] at h1 hw; exact .inl ⟨h1.1, h1.2⟩
-    | len a | paren a | not a | set a _ _ =>
+    | len a | paren a | not a =>
       rw [hb] at all
       exact .inl (all (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) a (by simp [RNode.kids]))
-    | neg a =>
+    | neg a | set a _ _ =>
       rw [hb] at all h1
       exact .inl ⟨all (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) a (by simp [RNode.kids]), h1⟩
     | bin op a b =>

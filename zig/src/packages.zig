@@ -448,6 +448,12 @@ pub const Build = struct {
         if (b.schema_files >= b.options.max_schema_files) return b.fail(.@"too-many-files", "the schema imports more than {d} schema files", .{b.options.max_schema_files});
     }
 
+    /// The id of a file outside a package: `./` and its path from the root
+    /// without `.schema.haus`.
+    fn fileId(b: *Build, real: []const u8) Error![]const u8 {
+        return std.fmt.allocPrint(b.arena(), "./{s}", .{fileModule(b.displayReal(real))});
+    }
+
     /// Reads a file's syntax. `reached`: by a relative import
     /// (`FileState.reached`).
     fn readFile(b: *Build, real: []const u8, package: ?*Pkg, text: []const u8, reached: bool) Error!*FileState {
@@ -464,7 +470,7 @@ pub const Build = struct {
         const module = if (package) |p|
             try std.fmt.allocPrint(b.arena(), "{s}@{s}", .{ p.name, p.version[0 .. std.mem.indexOfScalar(u8, p.version, '.') orelse p.version.len] })
         else
-            try std.fmt.allocPrint(b.arena(), "./{s}", .{fileModule(b.displayReal(real))});
+            try b.fileId(real);
         st.schema = b.shared.read(text, .{ .diagnostic = b.options.diagnostic, .module = module }) catch |e| {
             if (e == error.Haus) b.namePackage(package);
             return e;
@@ -584,6 +590,7 @@ pub const Build = struct {
             return b.fail(.@"import-not-found", "{s} imports {s}: the directory {s} can't be opened", .{ from, what, b.quotePath(b.displayReal(dir)) });
         defer handle.close(b.io);
         var file_name: []const u8 = "";
+        var is_file = false;
         var names = std.mem.splitScalar(u8, rest, '/');
         while (names.next()) |part| {
             const last = names.peek() == null;
@@ -601,6 +608,7 @@ pub const Build = struct {
             dir = path;
             if (last) {
                 file_name = name;
+                is_file = kind == .file;
                 break;
             }
             const next = files.openDirIn(b.io, handle, name) orelse
@@ -615,6 +623,11 @@ pub const Build = struct {
         if (b.files.get(real)) |st| {
             st.reached = true;
             return b.loaded(st);
+        }
+        // A file with the entry file's id is the entry file, whatever their
+        // names (spec §13.3, "Identity"): `order.schema.haus` beside `order`.
+        if (is_file and std.mem.eql(u8, try b.fileId(real), b.root.module)) {
+            return b.fail(.@"import-cycle", "import cycle: {s} imports {s}, which has the id of the schema file the build starts from", .{ from, what });
         }
         try b.checkRoom();
         // Its last name is opened in the last directory's handle, not

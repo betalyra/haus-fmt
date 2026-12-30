@@ -19,8 +19,8 @@ packages, the resolver, and for every package reached, no `rules` field in
 its manifest and the rules of its `schema.haus` loaded) and compares it with
 `expect`: the packages on `Ok`; on `Err`, the code, and the message must
 contain each of `mentions` and none of `hides`. It also checks two things the
-suite can't see: every file read is a `package.haus`, a `schema.haus` or a
-file whose real path ends in `.schema.haus` (R7's read set), and no file is
+suite can't see: every file read is a `package.haus`, a `schema.haus`, the
+entry file or a file whose real path ends in `.schema.haus` (R7's read set), and no file is
 read twice (§13.3).
 -/
 
@@ -150,7 +150,9 @@ def allowedRead (p : Path) : Bool :=
 /-- Runs a case: `none` if it passes, else why not. Also the outcome, for printing. -/
 def check (c : Case) : Option String × Outcome :=
   let o := compile c.tree { mode := c.mode, root := c.rootDir } c.root
-  let bad := o.reads.filter (!allowedRead ·)
+  -- The entry file may have any name (core §13.3, "Identity"), as in `SchemaFile` (R7).
+  let entry := (withOfficial c.tree).realPath c.root |>.toOption
+  let bad := o.reads.filter fun p => !allowedRead p && some p != entry
   let twice := o.reads.filter fun p => o.reads.count p > 1
   let verdict :=
     if !bad.isEmpty then some s!"read {bad.map showPath}"

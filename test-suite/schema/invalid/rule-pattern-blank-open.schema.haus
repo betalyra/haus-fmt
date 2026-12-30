@@ -1,0 +1,6 @@
+// With the blank, the string has its own error.
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" "b
+  ok  T("a")
+  bad T("b")

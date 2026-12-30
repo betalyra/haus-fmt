@@ -137,10 +137,10 @@ let check_attributes ~fail ~notice (attrs : A.attr list) =
            if seen then fail a.apos "attribute-twice" "@deprecated twice";
            (match a.args with
            | None -> ()
-           | Some [ Value.String s ] when Rule_ast.plain_text s && not (Rule_ast.long_text s) -> ()
+           | Some [ Value.String s ] when Rule_ast.(plain_text s && (not (blank_text s)) && not (long_text s)) -> ()
            | Some _ ->
                fail a.apos "attribute-arguments"
-                 "@deprecated takes nothing, or one string of at most 512 characters without control or bidirectional ones");
+                 "@deprecated takes nothing, or one string of at most 512 characters, not only spaces, without control or bidirectional ones");
            true
          end
          else begin
@@ -156,7 +156,7 @@ type reading = {
   r_names : Names.t;
   first_of : int array;  (** per file, the number of its first definition *)
   heads : (A.def * Types.def) array;
-  any : int -> bool;  (** definitions taken for Any (rules.md Appendix A) *)
+  any : int -> bool;  (** definitions taken for Any (test-suite/rules/formats.md, Appendix A) *)
   closed_empty : bool;  (** `closed < >` is no error (Appendix A too) *)
   notice : notice -> unit;
   cost : Load_cost.t;

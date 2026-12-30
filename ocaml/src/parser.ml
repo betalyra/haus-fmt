@@ -53,7 +53,7 @@ let describe st =
   if eof st then "the end of the input"
   else
     let c = cp st in
-    if Utf8.is_control c || Utf8.is_bidi c || c = 0x2028 || c = 0x2029 || c = 0xFEFF then
+    if Utf8.is_control c || Utf8.is_bidi c || Utf8.is_separator c || c = 0xFEFF then
       Printf.sprintf "U+%04X" c
     else "'" ^ Error.quote (String.sub st.s st.pos (Utf8.length_of_lead (Char.code (peek st)))) ^ "'"
 
@@ -72,12 +72,15 @@ let comment_text st p =
   end
   else raw
 
-(* A character inside a comment other than a line break: control and bidi
-   characters are refused. *)
+(* What a raw character that is `control-character` is called in a message. *)
+let control_name c = Printf.sprintf (if Utf8.is_separator c then "raw line or paragraph separator U+%04X" else "raw control character U+%04X") c
+
+(* A character inside a comment other than a line break: control, line
+   separator and bidi characters are refused. *)
 let comment_char st =
   let c = cp st in
   if c = 9 then adv1 st
-  else if Utf8.is_control c then fail st "control-character" (Printf.sprintf "raw control character U+%04X in a comment" c)
+  else if Utf8.is_control c || Utf8.is_separator c then fail st "control-character" (control_name c ^ " in a comment")
   else if Utf8.is_bidi c then fail st "bidi-control" (Printf.sprintf "raw bidirectional control U+%04X in a comment" c)
   else adv st
 
@@ -218,11 +221,11 @@ let plain_run st stop =
   from
 
 (* A character in a [what] that [Escape.stops] has, other than quotes,
-   backslashes and line feeds: refused if it is a control or bidi character. *)
+   backslashes and line feeds: refused if it is a control, line separator
+   or bidi character. *)
 let checked_char st b what =
   let x = cp st in
-  if Utf8.is_control x then
-    fail st "control-character" (Printf.sprintf "raw control character U+%04X in %s" x what)
+  if Utf8.is_control x || Utf8.is_separator x then fail st "control-character" (control_name x ^ " in " ^ what)
   else if Utf8.is_bidi x then
     fail st "bidi-control" (Printf.sprintf "raw bidirectional control U+%04X in %s" x what);
   Buffer.add_substring b st.s st.pos (Utf8.length_of_lead (Char.code (peek st)));

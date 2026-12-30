@@ -438,12 +438,11 @@ fn a_long_decoded_value_is_revealed() {
     let schema = load(
         "type Root = closed < A (Secret String) String >\ntype R = { k: Secret String, a: String }\ntype L = Array (Secret String)",
     );
-    let long = "\u{2028}".repeat(2_500_000);
-    for (ty, text) in [
-        ("Root", format!("A(\"k\", \"{long}\")")),
-        ("R", format!("{{ k: \"k\", a: \"{long}\" }}")),
-        ("L", format!("[\"{long}\"]")),
-    ] {
+    // A tab of a block string is two characters when it is written.
+    let long = format!("\"\"\"\n{}\n\"\"\"", "\t".repeat(9_000_000));
+    for (ty, text) in
+        [("Root", format!("A(\"k\", {long})")), ("R", format!("{{ k: \"k\", a: {long} }}")), ("L", format!("[{long}]"))]
+    {
         let value = haus::parse_one(&text).unwrap();
         let decoded = schema.decode(ty, &value).unwrap();
         assert!(decoded.has_secret());

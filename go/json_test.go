@@ -84,6 +84,23 @@ func TestToHausJSONEscapes(t *testing.T) {
 	}
 }
 
+// JSON takes the line and paragraph separators raw, which haus text doesn't
+// (spec §4, §16).
+func TestJSONRawLineSeparators(t *testing.T) {
+	held := "a\u2028b\u2029"
+	v, err := FromHausJSON([]byte(`{"_haus":1,"_value":"` + held + `"}`))
+	if err != nil || !Equals(v, str(held)) {
+		t.Errorf("self-describing: %v, %v", v, err)
+	}
+	v, err = ImportJSON([]byte(`"` + held + `"`))
+	if err != nil || !Equals(v, str(held)) {
+		t.Errorf("import: %v, %v", v, err)
+	}
+	if _, err := Parse([]byte(`"` + held + `"`)); errorCode(err) != CodeControlCharacter {
+		t.Errorf("haus text: %v", err)
+	}
+}
+
 func TestJSONLines(t *testing.T) {
 	text := "\uFEFF{\"_haus\":1,\"_value\":\"a\"}\r\n{\"_haus\":1,\"_value\":[]}\n{\"_haus\":1,\"_value\":{\"_tag\":\"B\"}}"
 	got, err := FromHausJSONLines([]byte(text))

@@ -1,6 +1,6 @@
 /**
  * The rule language on one schema file alone, as the batch format of the
- * differential runners reads it (spec/rules.md Appendix A): the file is read
+ * differential runners reads it (test-suite/rules/formats.md, Appendix A): the file is read
  * by the schema file's parser, nothing it names is resolved, and the rules
  * are loaded with the load checks of rules.md §8. What the runner leaves out
  * of core §14 follows the appendix: imports are read for their syntax only, a
@@ -87,7 +87,7 @@ const shapes = (types: readonly SyntaxType[]) => {
     if (known !== undefined) return known
     const t = local.get(name)
     if (t === undefined) throw new Error(`no type ${name}`)
-    // A name that only leads back to itself (`type R = R`) is any value to the types that name it (rules.md Appendix A).
+    // A name that only leads back to itself (`type R = R`) is any value to the types that name it (test-suite/rules/formats.md, Appendix A).
     const chain = new Set([t])
     for (let u = t; u.body.t === "name"; chain.add(u)) {
       const next = local.get(u.body.name)
@@ -122,7 +122,7 @@ const shapes = (types: readonly SyntaxType[]) => {
   /**
    * The first name the type's shape reaches, directly or through the types it names, that the file doesn't define:
    * a type that is neither the file's nor the prelude's (a typo, an imported type), or a parameter the type doesn't
-   * have (rules.md Appendix A). Each type of the file is looked into once.
+   * have (test-suite/rules/formats.md, Appendix A). Each type of the file is looked into once.
    */
   const unresolved = (t: SyntaxType): string | undefined => {
     const visited = new Set<string>()
@@ -175,7 +175,7 @@ const shapes = (types: readonly SyntaxType[]) => {
 
 /**
  * The codes a batch runner reports: the rule language's (`number-too-long` for a number of a rule, rules.md §3.2),
- * and `schema-syntax` for every other error of reading (rules.md Appendix A).
+ * and `schema-syntax` for every other error of reading (test-suite/rules/formats.md, Appendix A).
  */
 const RULE_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>(["schema-syntax", "number-too-long", "rule-invalid", "rule-too-large", "rule-example", "schema-too-large", "step-budget"])
 
@@ -215,7 +215,7 @@ export function checkRule(rules: Rules, type: string, value: string): string | u
 }
 
 /**
- * What an `=TYPE HEX` line of the batch format gives (rules.md Appendix A, "Whole values"): the value decodes, every
+ * What an `=TYPE HEX` line of the batch format gives (test-suite/rules/formats.md, Appendix A, "Whole values"): the value decodes, every
  * rule included; the type's own rule rejects it (at `$`); the rule of a part rejects it, at `path` (at `$` too, when
  * the rule is that of a type the type names: `type A = LatLng`); or another error, by its code.
  */
@@ -226,7 +226,7 @@ export type Whole =
   | { readonly k: "err"; readonly code: ErrorCode }
 
 /**
- * Whole values of one rules file's types, decoded as a schema binding decodes them (rules.md Appendix A, "Whole
+ * Whole values of one rules file's types, decoded as a schema binding decodes them (test-suite/rules/formats.md, Appendix A, "Whole
  * values"): the file compiled by the schema file's compiler (once, when first used), the text read as one document
  * and decoded with the type, default limits, no codecs, every rule checked inside out; the first error is the
  * answer. Nothing is imported: a file whose types name an import's fails to compile, and every value then gives

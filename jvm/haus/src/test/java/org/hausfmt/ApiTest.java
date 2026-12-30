@@ -41,7 +41,8 @@ class ApiTest {
       {"\uFEFF[1 2]", 1, 5}, // a byte order mark is a character (spec §8)
       {"[\"😀\" 2]", 1, 6}, // an emoji is one column
       {"[\r\n  1 2]", 2, 5}, // CR LF is one line break
-      {"[\"\u2028\" 2]", 1, 6}, // U+2028 doesn't start a line
+      {"[\"a\u2028\" 2]", 1, 4}, // raw U+2028 is an error at the character
+      {"[\u2028]", 1, 2}, // and outside a string no token
       {"{\n  a: 1,\n  b: x }", 3, 6},
       {"// c\n\"a\u0001b\"", 2, 3},
       {"\"\"\"\n  ok\n bad\n  \"\"\"", 3, 1},

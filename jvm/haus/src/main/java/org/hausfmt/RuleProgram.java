@@ -50,7 +50,7 @@ final class RuleProgram {
         key.add(of(l));
       }
       return sets.computeIfAbsent(key, k -> {
-        // An integer beyond 64 bits matches no value of kind integer.
+        // An integer beyond 64 bits, beside one of kind integer, is an error reported later (IN_SET).
         Literal[] literals = items.stream().filter(l -> domain != Domain.INTEGER || l.number().asElement() != null)
             .map(this::of).toArray(Literal[]::new);
         return new Elements(domain, literals, items.size());
@@ -298,6 +298,9 @@ final class RuleProgram {
       case IN_SET: {
         Val a = f.done[n.kids[0]];
         integer(a, pos);
+        if (domain(a.kind) == Domain.INTEGER && n.literals.stream().anyMatch(l -> l.number().asElement() == null)) {
+          fail(pos, "a literal of a set beyond 64 bits, which no integer equals");
+        }
         Elements set = literals.set(domain(a.kind), n.literals);
         return operation(Op.IN_SET, set, set.steps, set.steps, Kind.CONDITION, pos, a);
       }

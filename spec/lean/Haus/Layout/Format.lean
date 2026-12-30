@@ -521,17 +521,14 @@ def read (L : Limits) (input : Text) : Except Error File :=
 /-! ## Leaves
 
 Numbers and byte strings are written as spelled (§11, also in minimised). A
-`"…"` string keeps its spelling, with raw U+2028 and U+2029 escaped; a block
+`"…"` string keeps its spelling; a block
 string is written from its value: in pretty as a block string again (one
 level deeper than its entry) when it holds a line feed, otherwise as `"…"`,
 as is a `"…"` string with a line feed in pretty. -/
 
-/-- A text with its raw U+2028 and U+2029 escaped (`\u{2028}`, `\u{2029}`). -/
-def escapeSeps (t : Text) : Text := t.flatMap fun c => if isLineSep c then Pretty.unicode c else [c]
-
-/-- A string on one line: its spelling, separators escaped, or `"…"` from its value when it was a block string. -/
+/-- A string on one line: its spelling, or `"…"` from its value when it was a block string. -/
 def basic (spelling : Text) (s : String) : Text :=
-  if spelling.take 3 = ['"', '"', '"'] then Canonical.string s else escapeSeps spelling
+  if spelling.take 3 = ['"', '"', '"'] then Canonical.string s else spelling
 
 /-- A leaf on one line. -/
 def leafLine (spelling : Text) : Value → Text

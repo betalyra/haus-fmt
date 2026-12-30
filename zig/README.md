@@ -186,8 +186,8 @@ another, and operator chains of any length cost no stack. Patterns,
 expressions and binders nest at most 128 levels (§7.6), else `rule-too-large`
 where reading stops. A number of more than 1000 characters is
 `number-too-long` while the file is read (§3.2); a `by` or `otherwise` text
-with a control or bidirectional character, U+2028 or U+2029 is `rule-invalid`,
-one of more than 512 characters `rule-too-large` (§4.1).
+that is empty or only spaces, or has a control or bidirectional character,
+U+2028 or U+2029, is `rule-invalid`, one of more than 512 characters `rule-too-large` (§4.1).
 
 **Cost (core §14, rules.md §7).** What a schema compiles to is counted before
 it is made: its type nodes, members and instances, the programs of its
@@ -200,7 +200,7 @@ matched in one pass by its position automaton, kept as rows of bits (what may
 follow each position, and who reads each class of characters), with a table
 for ASCII; its captures are read off the places where the match went from one
 part of the pattern to the next. `report.write` prints the compile report of
-rules.md's Appendix B (`zig-out/bin/haus-rule-runner --report FILE…`).
+test-suite/rules/formats.md, Appendix B (`zig-out/bin/haus-rule-runner --report FILE…`).
 
 ## Packages
 
@@ -421,7 +421,7 @@ zig build test      # unit tests, the C ABI's tests (Zig and C), the built-in te
 zig build suite     # the conformance suite alone, with a count per file kind
 zig build examples  # the examples, their output checked
 zig build fuzz-runner -Doptimize=ReleaseSafe -Dcpu=baseline   # zig-out/bin/zig-runner, for ../fuzz
-zig build rule-runner -Doptimize=ReleaseSafe && node ../test-suite/rules/check.ts -- zig-out/bin/haus-rule-runner   # the rules suite (spec/rules.md, Appendix A)
+zig build rule-runner -Doptimize=ReleaseSafe && node ../test-suite/rules/check.ts -- zig-out/bin/haus-rule-runner   # the rules suite (test-suite/rules/formats.md, Appendix A)
 zig build           # zig-out/lib/libhaus.a, zig-out/include/haus.h, zig-out/lib/pkgconfig/haus.pc
 ```
 

@@ -465,8 +465,8 @@ class _Loader:
             self.invalid(f"a capture range's end is an integer, not {k}", e.pos)
 
     def text_kinds(self, text: str | None, pos: int) -> None:
-        """A text of a rule, a `by` or an `otherwise` (§4.1): no control, bidirectional control, U+2028 or U+2029
-        after its escapes (scope and kinds)."""
+        """A text of a rule, a `by` or an `otherwise` (§4.1): not only spaces, and no control, bidirectional control,
+        U+2028 or U+2029 after its escapes (scope and kinds)."""
         if text is not None and (problem := character_problem(text)) is not None:
             self.invalid(f"a text of a rule (by, otherwise) {problem}", pos)
 
@@ -690,12 +690,15 @@ class _Loader:
         ]
         # 4. Intervals.
         self.intervals()
-        # 5. Patterns, and the steps that each clause takes for each character.
+        # 5. Patterns.
         first = 0
         for clause in clauses:
             clause.patterns(t, first)
             first += len(clause.uses)
-        # 6. Examples.
+        # 6. The steps that each clause takes for each character.
+        for clause in clauses:
+            clause.check_steps(t)
+        # 7. Examples.
         self.cost.step(len(rule.examples))  # decoding one has a meter of its own
         for e in rule.examples:
             if (why := t.decode(e.value)) is not None:
@@ -734,6 +737,14 @@ class _Loader:
                     # Its shape wasn't built: a batch runner goes on after an error of core §14 (Appendix A).
                     self.invalid(f"the shape of {quote(t.name)} is not known (the schema has an error)", c.binder.pos)
                 binds[c] = self.binder(c.binder, shape)
+        if None in seen:
+            for c in binds:
+                if t.cases[c.binder.tag].args is not None:
+                    self.invalid(
+                        f"beside a tag clause, which refuses every case with a payload, the clause of"
+                        f" {quote(c.binder.tag)} is never reached",
+                        c.pos,
+                    )
         return binds
 
     def binder(self, b: Binder, case: CaseShape) -> _Binders:
@@ -844,11 +855,14 @@ class _TagRule:
         self.automaton, wide = loader.automaton(c.pattern)
         if (why := tag_problem(self.automaton)) is not None:
             loader.invalid(f"a tag clause's pattern accepts only tags: {why}", c.pos)
-        steps = 2 * wide + self.tally.steps.get(0, 0)
-        if steps > MAX_STEPS:
-            loader.too_large(_too_many_steps(f"the tag clause of {quote(t.name)} takes", steps, "the tag"), c.pos)
+        self.steps = 2 * wide + self.tally.steps.get(0, 0)
         loader.rules.uses.append(Use(t.id, False, first, use.measures, wide))
-        loader.rules.tag_steps[t.id] = self.steps = steps
+
+    def check_steps(self, t: TypeInfo) -> None:
+        if self.steps > MAX_STEPS:
+            takes = f"the tag clause of {quote(t.name)} takes"
+            self.loader.too_large(_too_many_steps(takes, self.steps, "the tag"), self.clause.pos)
+        self.loader.rules.tag_steps[t.id] = self.steps
 
     def compiled(self) -> CompiledTagClause:
         pattern, _ = self.loader.compiled(self.uses[0], self.automaton, (), None)
@@ -913,7 +927,10 @@ class _CaseRule:
             argument = self.number[cond.name]
             steps[argument] = steps.get(argument, 0) + 2 * wide
             loader.rules.uses.append(Use(t.id, False, k, use.measures, wide))
-        for argument, n in sorted(steps.items()):
+
+    def check_steps(self, t: TypeInfo) -> None:
+        loader, c = self.loader, self.clause
+        for argument, n in sorted(self.steps.items()):
             name = self.names[argument]
             if n > MAX_STEPS:
                 loader.too_large(_too_many_steps(f"the clause of {quote(c.binder.tag)} takes", n), c.pos)

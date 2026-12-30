@@ -139,7 +139,7 @@ type shape struct {
 }
 
 // unresolved is the definitions of the first file that the batch format of
-// spec/rules.md Appendix A leaves out or takes for Any, by their places.
+// test-suite/rules/formats.md, Appendix A leaves out or takes for Any, by their places.
 type unresolved struct{ out, any map[int]bool }
 
 // newGraph reads the types of the files, with every rule of spec §14 that

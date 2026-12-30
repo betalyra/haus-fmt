@@ -12,7 +12,7 @@ import (
 )
 
 // The batch format of the rule language's differential runners
-// (spec/rules.md, Appendix A), run by go/internal/cmd/haus-rule-runner and
+// (test-suite/rules/formats.md, Appendix A), run by go/internal/cmd/haus-rule-runner and
 // by the conformance tests.
 
 func init() { hooks.RuleBatch = ruleBatch }

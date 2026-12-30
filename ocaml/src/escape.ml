@@ -19,7 +19,7 @@ let is_ident s = String.length s > 0 && (match s.[0] with 'a' .. 'z' | '_' -> tr
 
 (* Characters written as \u{…} in every string: control characters, bidi
    controls and the line and paragraph separators. *)
-let needs_u cp = Utf8.is_control cp || Utf8.is_bidi cp || cp = 0x2028 || cp = 0x2029
+let needs_u cp = Utf8.is_control cp || Utf8.is_bidi cp || Utf8.is_separator cp
 
 let add_u b cp = Buffer.add_string b (Printf.sprintf "\\u{%X}" cp)
 
@@ -118,28 +118,4 @@ let add_hex b s from upto =
     let c = Char.code (String.unsafe_get s i) in
     Buffer.add_char b (hex_digit (c lsr 4));
     Buffer.add_char b (hex_digit (c land 15))
-  done
-
-let separator_stops = String.init 256 (fun i -> if i = 0xE2 then '\001' else '\000')
-
-let starts_separator s i =
-  s.[i] = '\xE2' && i + 2 < String.length s && s.[i + 1] = '\x80' && (s.[i + 2] = '\xA8' || s.[i + 2] = '\xA9')
-
-(* A part of the source of a scalar, with raw U+2028 and U+2029 written as
-   escapes (spec §11). *)
-let add_spelling b s from upto =
-  let i = ref from in
-  while !i < upto do
-    let next = run_end separator_stops s !i upto in
-    Buffer.add_substring b s !i (next - !i);
-    i := next;
-    if next < upto then
-      if starts_separator s next then begin
-        add_u b (if s.[next + 2] = '\xA8' then 0x2028 else 0x2029);
-        i := next + 3
-      end
-      else begin
-        Buffer.add_char b s.[next];
-        incr i
-      end
   done

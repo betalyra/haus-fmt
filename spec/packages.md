@@ -106,6 +106,15 @@ A package given as a tree is used instead of one with its name found in a folder
 
 **A package as the entry file.** A build whose entry file is a package's `schema.haus` builds that package, as when it is imported (core §13.3, "Identity"): its types have the package's ids, it imports no files, and a package given with its name is the same package or a second one (§3, "One package per name").
 
+<!-- rule: packages.entry.beside-others -->
+It counts as a package given by its directory: a copy of its name found in a folder of packages is replaced by it, not a second one. The packages given are compared with each other first, whichever schema is compiled (§3): two copies in folders that differ are `duplicate-package`, also when the entry file's package has their name.
+
+<!-- rule: packages.limits.folder-entries -->
+**Limits.** A folder of packages has at most 4096 entries by default, else `too-many-files`, checked before the entries are looked at; the user MAY raise it. The core's limits on files and their sizes (core §13.3, "Files and limits") hold for packages too.
+
+<!-- rule: packages.moved.names -->
+**Former names.** Implementations SHOULD tell users of the former module `std/money` to import `@haus-fmt/money` instead (`unknown-module`), and users of the former package `@haus-fmt/uuid` to import `std/uuid` instead, when no package of that name is given to the build (`import-not-found`).
+
 <!-- rule: packages.read.separate -->
 **Reading is separate from compiling.** Reading a package's directory, a folder or a file tree is the only step of the package layer that touches files: it applies the requirements on a package's files (core §13.3, "Files read", "Spelling" and "Files and limits") and gives package values (§3). A compile takes package values only, and reads no file. A binding MAY offer one call that reads and then compiles, as a composition of the two.
 
@@ -152,7 +161,7 @@ A bundle never carries an official package: a library whose schema imports one r
 ## 4. Manifests
 
 <!-- rule: packages.manifest.other-fields-ignored -->
-A manifest's fields other than `name` and `version` (core §13.3) are ignored, so later versions of this document can add some (for example, a minimum core `haus` version or a default schema `edition`). The one exception is the field `rules` of draft 0.2: a manifest that has it is `package-manifest`, since rules are written in the package's `schema.haus` ([`rules.md`](rules.md)) and a package that still lists them would otherwise load with its rules unchecked. It is reported when an import reaches the package: given or found in a folder and never imported, the package is no error for it (§2).
+A manifest's fields other than `name` and `version` (core §13.3) are ignored, so later versions of this document can add some (for example, a minimum core `haus` version or a default schema `edition`). The one exception is the field `rules` of draft 0.2: a manifest that has it is `package-manifest`, since rules are written in the package's `schema.haus` ([`rules.md`](rules.md)) and a package that still lists them would otherwise load with its rules unchecked. Unlike the other mistakes of a manifest (§2), it is reported only when an import reaches the package: it neither rejects a package given by its directory at the start nor makes a folder skip it, and a package that is never imported is no error for it.
 
 ## 5. Distribution
 

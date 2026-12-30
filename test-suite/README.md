@@ -407,7 +407,7 @@ runs both files with the same compile (`Haus.Packages.compile`).
 **Rules in schemas.** The rules of `std/time`, `std/uuid` and the official
 packages, and the rule language itself, are tested by the rules suite,
 [`rules/`](rules/README.md): copies of the schemas, cases in the batch
-format of [`../spec/rules.md`](../spec/rules.md) Appendix A, and the expected
+format of [`rules/formats.md`](rules/formats.md), Appendix A, and the expected
 verdicts. Every binding runs it through its batch runner.
 
 ## Error codes

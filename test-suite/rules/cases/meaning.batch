@@ -173,19 +173,14 @@ T
 00015 load ok
 00015 0 ok
 
-=== rules a set's literals are not checked
+=== rules a set's literal beyond 64 bits, for an integer
 type T = closed < T String >
   by "test"
   where T(s): len(s) in {99999999999999999999, 1} otherwise "m"
   ok  T("a")
   bad T("b")
-=== cases
-T 61 "a"
-T
 === expected
-00016 load ok
-00016 0 ok
-00016 1 no 6d
+00016 load err rule-invalid
 
 === rules has and ?? on a capture that is always present (Lean phase 1)
 type T = closed < T String >
@@ -1876,3 +1871,49 @@ type T = closed < T Decimal >
   bad T(0)
 === expected
 00162 load err rule-invalid
+
+=== rules an empty otherwise of a condition
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0 otherwise ""
+  ok  T("a")
+  bad T("")
+=== expected
+00163 load err rule-invalid
+
+=== rules an otherwise of blanks, of a tag clause
+type T = < >
+  by "test"
+  where tag is upper otherwise "  "
+  ok  A
+  bad Aa
+=== expected
+00164 load err rule-invalid
+
+=== rules an empty otherwise of a named pattern's condition
+pattern p = {x: "a"} where len(x) > 0 otherwise ""
+type T = closed < T String >
+  by "test"
+  where T(s): s is p
+  ok  T("a")
+  bad T("")
+=== expected
+00165 load err rule-invalid
+
+=== rules a set's literal beyond 64 bits, for an integer capture
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 0..9}, n in {1, -9223372036854775809}
+  ok  T("a")
+  bad T("")
+=== expected
+00166 load err rule-invalid
+
+=== rules a set's literal beyond 64 bits, for an Int32
+type T = closed < T Int32 >
+  by "test"
+  where T(n): n in {1, 9223372036854775808}
+  ok  T(1)
+  bad T(2)
+=== expected
+00167 load err rule-invalid

@@ -86,6 +86,11 @@ pub fn isBidi(cp: u21) bool {
     return (cp >= 0x202A and cp <= 0x202E) or (cp >= 0x2066 and cp <= 0x2069);
 }
 
+/// The line and paragraph separators: never raw in haus text (spec §4).
+pub fn isLineSeparator(cp: u21) bool {
+    return cp == 0x2028 or cp == 0x2029;
+}
+
 pub fn isTagStart(c: u8) bool {
     return c >= 'A' and c <= 'Z';
 }

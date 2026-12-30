@@ -574,6 +574,7 @@ theorem Cnt.change {g : St → St} {L L' : Target → Prop} {K : Counted → Pro
 def LoadCnt (env : Env) (B : Counted → Prop) (loadFn : Target → M Loaded) : Prop :=
   ∀ T L K, Triple env (Cnt env B L K) (loadFn T) (fun _ => Cnt env B L K) (CntE env B)
 
+set_option maxHeartbeats 1000000 in
 theorem resolveImport_cnt {loadFn : Target → M Loaded} {importer : Importer} {imp : Import} {L : Target → Prop} {K : Counted → Prop} (hload : LoadCnt env B loadFn)
     (hF : ∀ i, impFoot env.view importer imp i → ∃ T, L T ∧ foot env.view T i) :
     Triple env (Cnt env B L K) (resolveImport loadFn importer imp) (fun _ => Cnt env B L (fun i => K i ∨ impFoot env.view importer imp i)) (CntE env B) := by
@@ -593,12 +594,13 @@ theorem resolveImport_cnt {loadFn : Target → M Loaded} {importer : Importer} {
     apply Triple.bind_look
     refine Triple.bind (Triple.mono (Cnt.step Pure.listDirs (fun _ _ => Counts.listDirs) fun i hi => Or.inr (hF i hi)) (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h)) fun _ => ?_
     repeat (first
+      | with_reducible apply Triple.bind_look
+      | with_reducible apply Triple.bind_ask
       | exact Triple.fail fun _ h => h.ended
       | exact Triple.bind_fail fun _ h => h.ended
       | exact Triple.pure fun _ h => h
       | refine Triple.bind (hload _ _ _) fun _ => ?_
       | refine Triple.bind (Triple.mono (Cnt.quiet Pure.checkNames fun _ _ => Counts.checkNames) (fun _ h => h) (fun _ _ h => h.1) (fun _ h => h)) fun _ => ?_
-      | with_reducible apply Triple.bind_look
       | split
       | dsimp only)
   · rename_i name major heq
@@ -860,8 +862,8 @@ theorem Pre.empty : Pre env {} :=
   ⟨Tr.empty, ⟨⟨by simp⟩, ⟨List.nodup_nil, by simp, fun _ => Nat.zero_le _, by simp⟩, rfl⟩, by simp [St.items], by simp, fun _ h => h.elim, fun _ h => h.elim⟩
 
 /-- `load` starts from what was counted before it, with the packages and the root it is given. -/
-theorem Pre.load {given : List Given} {broken : List String} {base : Path} {s : St} (h : Pre env s) (hc : s.finished = []) :
-    Cnt { env with given, broken, base } (· ∈ s.items) (fun _ => False) (· ∈ s.items) s where
+theorem Pre.load {given : List Given} {broken : List String} {base entry : Path} {s : St} (h : Pre env s) (hc : s.finished = []) :
+    Cnt { env with given, broken, base, entry } (· ∈ s.items) (fun _ => False) (· ∈ s.items) s where
   tr := ⟨h.tr.manifests⟩
   going := ⟨h.going.cached, ⟨h.going.sums.nodup, h.going.sums.weight, h.going.sums.within, h.going.sums.over⟩, h.going.refused⟩
   only := fun _ hi => Or.inl hi
@@ -870,9 +872,9 @@ theorem Pre.load {given : List Given} {broken : List String} {base : Path} {s : 
   counted := fun _ h => h
 
 /-- The packages given and the root don't matter before `load`. -/
-theorem Pre.given_env {given : List Given} {broken : List String} {base : Path} {s : St} (h : Pre env s) (hc : s.finished = []) :
-    Pre { env with given, broken, base } s :=
-  have h := h.load (given := given) (broken := broken) (base := base) hc
+theorem Pre.given_env {given : List Given} {broken : List String} {base entry : Path} {s : St} (h : Pre env s) (hc : s.finished = []) :
+    Pre { env with given, broken, base, entry } s :=
+  have h := h.load (given := given) (broken := broken) (base := base) (entry := entry) hc
   ⟨h.tr, h.going, fun _ _ => Or.inl trivial, h.finished, h.started, fun _ h => h.elim⟩
 
 /-- The core of the state a run starts from. -/
@@ -900,7 +902,7 @@ theorem main_sums {root : Path} {w : Walk} : Triple env (fun s => Pre env s ∧ 
       · exact ⟨h.sums.nodup, h.sums.weight, h.sums.within, h.sums.over⟩
       · apply Triple.bind_cfg
         refine Triple.bind (R := fun _ => Sums env) (Triple.withReader ?_) fun _ => Triple.pure fun _ h => h
-        refine Triple.mono (load_cnt (env := { env with given := entry.2, broken := r.2, base }) (B := fun _ => True) _ entry.1 (fun _ => False) (fun _ => False))
+        refine Triple.mono (load_cnt (env := { env with given := entry.2, broken := r.2, base, entry := real }) (B := fun _ => True) _ entry.1 (fun _ => False) (fun _ => False))
           (fun s h => Pre.given_env (env := { env with given := r.1, broken := r.2 }) h.1 (hfin s h.2)) (fun _ _ h => ?_) (fun _ h => ?_)
         · exact ⟨h.going.sums.nodup, h.going.sums.weight, h.going.sums.within, h.going.sums.over⟩
         · exact ⟨h.sums.nodup, h.sums.weight, h.sums.within, h.sums.over⟩

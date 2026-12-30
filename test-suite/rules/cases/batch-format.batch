@@ -1,4 +1,4 @@
-The batch format itself (rules.md Appendix A): case lines, hex, unknown types,
+The batch format itself (test-suite/rules/formats.md, Appendix A): case lines, hex, unknown types,
 UTF-8, and what a runner leaves out.
 
 === rules the lines of a cases file (Appendix A)

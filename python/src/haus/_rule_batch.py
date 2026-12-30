@@ -1,4 +1,4 @@
-"""The batch format of the rule language (spec/rules.md, Appendix A): a testing interface, not a feature.
+"""The batch format of the rule language (test-suite/rules/formats.md, Appendix A): a testing interface, not a feature.
 
 `section` gives the output lines for one rules file and its cases; the runner
 (`python/fuzz/rule_runner.py DIR N`) reads the files and prints them.

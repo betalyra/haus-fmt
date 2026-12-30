@@ -240,6 +240,11 @@ final class OperationBuilder {
         var v = RuleValue(source: .operation, kind: .condition, op: op, a: a, b: b, c: c)
         if !v.operands.contains(where: { values[Int($0)].kind.isComparedOnly }) {
             for o in v.operands { checkFits(o, pos) }
+            if op == .inSet, values[Int(a)].kind == .integer,
+                checker.sets[Int(b)].elements.contains(where: { checker.literals[$0.literal].element == nil })
+            {
+                checker.overflows(pos)
+            }
         }
         func interval(_ i: Int32) -> RuleInterval { values[Int(i)].interval }
         let x = interval(a)
@@ -306,8 +311,7 @@ final class OperationBuilder {
             v.result =
                 checker.sets[Int(v.b)].elements.contains { e in
                     if case .literal = x.source { return e.literal == x.a }
-                    let l = checker.literals[e.literal]
-                    return l.fits && l.int == x.result
+                    return checker.literals[e.literal].element == x.result
                 } ? 1 : 0
         case .len:
             v.result = Int64(checker.literals[x.a].length)

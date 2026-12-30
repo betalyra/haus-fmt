@@ -257,7 +257,7 @@ func (p *parser) file() ([]Value, *fileNode, error) {
 	if p.fileStart && strings.HasPrefix(p.src, bom) {
 		p.pos = len(bom)
 	}
-	if p.fileStart && strings.HasPrefix(p.src[p.pos:], "#haus") {
+	if p.fileStart && strings.HasPrefix(p.src[p.pos:], directive) {
 		return nil, nil, p.fail(p.pos, CodeVersionDirective,
 			"the file starts with a version directive: it needs a newer version of haus")
 	}

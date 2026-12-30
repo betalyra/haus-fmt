@@ -687,7 +687,11 @@ theorem ivOf_fits (env : Env) :
       obtain ⟨_, _, h4⟩ := bind_ok h2
       obtain ⟨_, _, h6⟩ := bind_ok h4
       cases h6
-    | .set a _ | .not a =>
+    | .set a _ =>
+      obtain ⟨_, _, h2⟩ := bind_ok (show ivOf env n ctx _ >>= _ = _ from h)
+      obtain ⟨_, _, h4⟩ := bind_ok h2
+      cases h4
+    | .not a =>
       obtain ⟨_, _, h2⟩ := bind_ok (show ivOf env n ctx _ >>= _ = _ from h)
       cases h2
     | .ite c a b =>

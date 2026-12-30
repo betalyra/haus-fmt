@@ -533,12 +533,12 @@ def ruleCost (env : Env) (clauses : List Clause) : Nat :=
 
 /-! ## Texts (rules.md §4.1): `by` and `otherwise` -/
 
-/-- A text holds no control character (C0, DEL, C1), no bidirectional control, neither U+2028 nor U+2029. -/
+/--
+A text holds at least one character other than a space, no control character
+(C0, DEL, C1), neither U+2028 nor U+2029, and no bidirectional control.
+-/
 def textOk (s : String) : Bool :=
-  s.toList.all fun c =>
-    let n := c.toNat
-    !(n ≤ 0x1F || (0x7F ≤ n && n ≤ 0x9F) || (0x202A ≤ n && n ≤ 0x202E) || (0x2066 ≤ n && n ≤ 0x2069)
-      || n == 0x2028 || n == 0x2029)
+  s.toList.any (· != ' ') && s.toList.all fun c => !(isRawControl c || isBidi c)
 
 /-- The `otherwise` texts of conditions. -/
 def condTexts (cs : List Cond) : List String := cs.filterMap (·.msg)
@@ -551,7 +551,7 @@ def ruleTexts (r : Rule) : List String :=
 
 /-- Step 3's check of texts (`rule-invalid`) and step 4's (`rule-too-large`). -/
 def textsChars (ts : List String) : Load Unit :=
-  check (ts.all textOk) .invalid "a text with a control or bidirectional character, U+2028 or U+2029"
+  check (ts.all textOk) .invalid "a text that is empty or has only spaces, or one with a control or bidirectional character, U+2028 or U+2029"
 
 def textsLength (ts : List String) : Load Unit :=
   check (ts.all (·.length ≤ maxTextLength)) .tooLarge s!"a text of more than {maxTextLength} characters"
@@ -1037,6 +1037,14 @@ def captureVarsFast (p : Pat) (caps : List (String × Bool)) : List (String × V
 def fitsOrFail (a : Iv) : Load Iv :=
   if a.fits then .ok a else invalid "an integer expression may not fit 64 bits"
 
+/--
+The check of `x in { ls }`, `i` the interval of `x`: an integer has one, and
+then every number of the set must fit 64 bits, as one beside it in a
+comparison must (rules.md §6.5).
+-/
+def setFits (i : Option Iv) (ls : List Lit) : Load Unit :=
+  check (i.isNone || ls.all fun | .num m => (Iv.point m).fits | .str _ => true) .invalid "a set's number doesn't fit 64 bits"
+
 /-- The interval of an integer expression (none for others), checking that every integer within it fits 64 bits. -/
 def ivOf (env : Env) : Nat → List (String × Var) → Expr → Load (Option Iv)
   | 0, _, _ => invalid "expressions nested too deep"
@@ -1073,7 +1081,8 @@ def ivOf (env : Env) : Nat → List (String × Var) → Expr → Load (Option Iv
       | _, _ => pure none
     | .cmp _ a b | .and a b | .or a b => do let _ ← k a; let _ ← k b; pure none
     | .range a lo hi => do let _ ← k a; let _ ← k lo; let _ ← k hi; pure none
-    | .set a _ | .not a => do let _ ← k a; pure none
+    | .not a => do let _ ← k a; pure none
+    | .set a ls => do let i ← k a; setFits i ls; pure none
     | .ite c a b => do
       let _ ← k c
       match ← k a, ← k b with
@@ -1847,6 +1856,8 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) 
   check (!r.clauses.isEmpty) .invalid "by without a clause"
   check (r.examples.any (·.ok)) .invalid "a rule needs an ok example"
   check (r.examples.any (!·.ok)) .invalid "a rule needs a bad example"
+  -- Beside a tag clause, which rejects every payload, no clause for a case with one can be reached.
+  let tagged := r.clauses.any (· matches .tag _ _)
   let mut seen : List String := []
   let mut binds : List (List (String × String)) := []
   for c in r.clauses do
@@ -1855,7 +1866,9 @@ def loadType [LoadEval] (env : Env) (types : Types) (fuel : Nat) (tbl : KState) 
       check (!seen.contains b.tag) .invalid s!"two clauses for the case {b.tag}"
       seen := b.tag :: seen
       match cases.lookup b.tag with
-      | some args => binds := binds ++ [← binderFits types (fuel + 1) b args]
+      | some args =>
+        check (!tagged || args.isEmpty) .invalid s!"the tag clause rejects every {b.tag}(…): this clause can't be reached"
+        binds := binds ++ [← binderFits types (fuel + 1) b args]
       | none => invalid s!"the type has no case {b.tag}"
     | .tag _ _ =>
       check (!seen.contains "") .invalid "two tag clauses"

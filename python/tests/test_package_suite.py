@@ -284,7 +284,7 @@ def test_the_suite_runs() -> None:
         f"package suite: {len(ALL)} cases, {len(RUN)} run, {len(SKIPPED)} skipped"
         f" for the OS or the user; {len(TREES) - len(TREE_SKIPPED)} run again with file trees"
     )
-    assert len(ALL) == 107, "test-suite/packages/cases.haus has 107 cases"
+    assert len(ALL) == 123, "test-suite/packages/cases.haus has 123 cases"
     assert len(RUN) > len(ALL) // 2, "most cases run on every system"
     assert len({c.name for c in ALL}) == len(ALL), "case names are unique"
     assert set(TREE_SKIPPED) <= {c.name for c in TREES}

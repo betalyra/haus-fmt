@@ -12,8 +12,8 @@ operations and matchers, made ready.
 Within a definition every step runs over the whole of it before the next:
 place; scope and kinds; sizes, where everything the definition costs is
 charged before it is done (rules.md §7.2, §7.3), and its programs are
-compiled; intervals, whose first error `Prog.unfit` has kept; patterns; and
-the examples.
+compiled; intervals, whose first error `Prog.unfit` has kept; patterns; the
+steps that each clause takes for each character; and the examples.
 -/
 
 namespace Haus.Compiled
@@ -142,13 +142,16 @@ def tooLarge {σ α : Type} (unit off : Nat) (reason : String) : M σ α := thro
 
 /-! ## Texts (rules.md §4.1) -/
 
-/-- A text holds no control character, no bidirectional control, neither U+2028 nor U+2029. -/
-def textOk (s : String) : Bool := s.toList.all fun c => !(isRawControl c || isBidi c || isLineSep c)
+/--
+A text holds at least one character other than a space, no control character,
+neither U+2028 nor U+2029 (`isRawControl` has them), and no bidirectional control.
+-/
+def textOk (s : String) : Bool := s.toList.any (· != ' ') && s.toList.all fun c => !(isRawControl c || isBidi c)
 
 def textsOk (ts : Array String) (unit off : Nat) : RM Unit := do
   for t in ts do
     tick t.length
-    need (textOk t) unit off "a text with a control or bidirectional character, U+2028 or U+2029"
+    need (textOk t) unit off "a text that is empty or has only spaces, or one with a control or bidirectional character, U+2028 or U+2029"
 
 def textsShort (ts : Array String) (unit off : Nat) : RM Unit := do
   for t in ts do
@@ -938,6 +941,8 @@ def placeRule (T : Types) (unit k : Nat) (td : TypeDef) (r : Rule) : RM (Array (
   if r.clauses.isEmpty then badAt td.off "by without a clause"
   if !r.examples.any (·.ok) then badAt td.off "a rule needs an ok example"
   if !r.examples.any (!·.ok) then badAt td.off "a rule needs a bad example"
+  -- Beside a tag clause, which rejects every payload, no clause for a case with one can be reached (rules.md §4.3).
+  let tagged := r.clauses.any (· matches .tag _ _ _)
   let mut seen : Std.HashSet String := {}
   let mut tagSeen := false
   let mut binds : Array (Array Bound) := #[]
@@ -949,7 +954,9 @@ def placeRule (T : Types) (unit k : Nat) (td : TypeDef) (r : Rule) : RM (Array (
       seen := seen.insert b.tag
       -- A case that a spread copied is no case of this type's own.
       match (T.case? k b.tag).filter (·.env.isNone) with
-      | some c => binds := binds.push (← bindersOf T unit off 130 b c.args [] [] #[])
+      | some c =>
+        if tagged && !c.args.isEmpty then badAt off s!"the tag clause rejects every {msgText b.tag}(…): this clause can't be reached"
+        binds := binds.push (← bindersOf T unit off 130 b c.args [] [] #[])
       | none => badAt off s!"the type has no case {msgText b.tag}"
     | .tag _ _ off =>
       if tagSeen then badAt off "two tag clauses"
@@ -1079,7 +1086,11 @@ def sizeClause (env : Env) (tdOff : Nat) (kc : KClause) : RM SClause := do
     tooLarge env.unit tdOff s!"more than {maxOps (c matches .tag _ _ _)} operations for one value"
   return { clause := c, binds := bs, items, st := sz.st, out := sz.out, named, unfit := sz.unfit <|> sz.st.P.unfit }
 
-/-- Step 5 of a clause (rules.md §8.2): its automata, its matchers, the steps for each character of its arguments, and the widths of its uses. -/
+/--
+Step 5 of a clause (rules.md §8.2): its automata, its matchers, the steps for
+each character of its arguments, which step 6 compares with the limit once
+every clause has passed this step (`ownSteps`), and the widths of its uses.
+-/
 def patClause (env : Env) (sc : SClause) : RM (Array Matcher × Std.HashMap Nat Nat × Array Nat) := do
   let unit := env.unit
   let badAt {α : Type} (off : Nat) (reason : String) : RM α := badRule unit off reason
@@ -1098,8 +1109,6 @@ def patClause (env : Env) (sc : SClause) : RM (Array Matcher × Std.HashMap Nat 
       steps := steps.insert origin (steps.getD origin 0 + 2 * width)
       matchers := matchers.push (Matcher.make A B.tags)
       widths := widths.push width
-  for (_, n) in steps do
-    if n > maxSteps then tooLarge unit off s!"more than {maxSteps} steps for each character of an argument"
   return (matchers, steps, widths)
 
 /-- The pattern of an `is` or a tag clause, and its facts. -/
@@ -1129,6 +1138,18 @@ def addClause (env : Env) (st : TRule × Array Nat) (sc : SClause) : RM (TRule �
       (b.takes (fun i => (place sc.named[i]!).map fun dst => .name dst sc.binds[i]!.reads) 0).1
     return ({ rule with cases := rule.cases.insert b.tag cl, args := rule.args ++ argSteps b.tag sc.binds steps }, widths ++ ws)
 
+/--
+Step 6 of a rule (rules.md §8.2): each of its clauses by itself keeps to the
+steps for each character of an argument or the tag (§7.5). The first one in
+the file that doesn't is reported.
+-/
+def ownSteps (rule : TRule) (unit : Nat) (cs : Array Clause) : RM Unit := do
+  let over : Std.HashSet String := rule.args.foldl (fun s a => if a.steps > maxSteps then s.insert a.tag else s) {}
+  for c in cs do
+    match c with
+    | .tag _ _ off => if rule.tagSteps > maxSteps then tooLarge unit off s!"more than {maxSteps} steps for each character of the tag"
+    | .case b _ off => if over.contains b.tag then tooLarge unit off s!"more than {maxSteps} steps for each character of an argument"
+
 /-- A type's rule (rules.md §8.2), all but its examples. -/
 def loadRule (env : Env) (T : Types) (k : Nat) (td : TypeDef) (r : Rule) : RM TRule := do
   let unit := env.unit
@@ -1154,10 +1175,12 @@ def loadRule (env : Env) (T : Types) (k : Nat) (td : TypeDef) (r : Rule) : RM TR
   let caseOps := compiled.foldl (fun n sc => if sc.clause matches .tag _ _ _ then n else max n sc.st.ops) 0
   -- 4. Intervals.
   if let some e := compiled.foldl (fun (u : Option String) sc => u <|> sc.unfit) none then badAt td.off e
-  -- 5. Patterns, then the steps for each character.
+  -- 5. Patterns.
   let mut st : TRule × Array Nat := ({ d := k, ops := max tagOps caseOps }, #[])
   for sc in compiled do st ← addClause env st sc
   let (rule, widths) := st
+  -- 6. The steps for each character, of each clause by itself.
+  ownSteps rule unit r.clauses
   let offs := r.clauses.foldl (fun (m : Std.HashMap String Nat) c => match c with | .case b _ off => m.insert b.tag off | .tag _ _ _ => m) {}
   return { rule with uses := usesOf kinded widths, offs }
 

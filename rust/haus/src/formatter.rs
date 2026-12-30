@@ -1074,20 +1074,13 @@ impl<'a> Formatter<'a> {
     }
 
     /// The original spelling, unless it was a block string (those span
-    /// lines). Raw line and paragraph separators, which the parser accepts
-    /// but some software breaks lines at, are escaped (spec §11).
+    /// lines).
     fn basic_string<O: Out>(&self, n: &Node, s: &str, out: &mut O) -> Result<(), O::Error> {
         let original = self.original(n);
         if !original.starts_with('"') || original.starts_with("\"\"\"") {
             return quote(s, out);
         }
-        let mut run = 0;
-        for (i, separator) in original.match_indices(['\u{2028}', '\u{2029}']) {
-            out.text(&original[run..i])?;
-            out.text(if separator == "\u{2028}" { "\\u{2028}" } else { "\\u{2029}" })?;
-            run = i + separator.len();
-        }
-        out.text(&original[run..])
+        out.text(original)
     }
 
     /// A `"""` block string whose content and closing quotes sit at `level`.

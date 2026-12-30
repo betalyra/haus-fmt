@@ -110,7 +110,7 @@ class Def:
     stream: bool
     """`type Events = Stream Event`."""
     bad: ErrorCode | None = None
-    """In a batch runner, the error of core §14 it has: its type is then `Any` (rules.md Appendix A)."""
+    """In a batch runner, the error of core §14 it has: its type is then `Any` (rules/formats.md, Appendix A)."""
     head: Head | None = None
     through: list[Def] = field(default_factory=list["Def"])
     """The definitions its head was found through."""
@@ -193,7 +193,7 @@ class _Checker:
         """The names of the members of each record and variant, spreads included, by the node's id."""
 
     def attempt(self, d: Def, step: Callable[[Def], object]) -> None:
-        """A check of core §14. A batch runner reports none of their errors when loading (rules.md Appendix A)."""
+        """A check of core §14. A batch runner reports none of their errors when loading (formats.md, Appendix A)."""
         at(self.cost, d)
         if not self.runner:
             step(d)
@@ -1036,7 +1036,7 @@ def compile_types(defs: Sequence[Def], cost: LoadCost, *, runner: bool = False) 
             if not runner or e.code == "step-budget":
                 raise
             for d in good:
-                if d.params:  # some of them grow: a batch runner compares none of them (rules.md Appendix A)
+                if d.params:  # some of them grow: a batch runner compares none of them (rules/formats.md, Appendix A)
                     d.bad = e.code
             good = [d for d in good if d.bad is None]
     for d in good:

@@ -30,7 +30,7 @@
  * the generic parser does.
  */
 import * as chars from "./chars.js"
-import { codePoints, hex4, hexValue, isBidiControl, isControl, isDigit, isIdentChar, isLowerStart, isUpper, quoteText } from "./chars.js"
+import { codePoints, hex4, hexValue, isBidiControl, isControl, isDigit, isIdentChar, isLineSeparator, isLowerStart, isUpper, quoteText } from "./chars.js"
 import { guardStack, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin } from "./errors.js"
 
 // Hot: the character codes as constants of this module. V8 reads an imported
@@ -174,8 +174,10 @@ const decimalEnd = (src: string, start: number): { readonly mantissaEnd: number;
 const BLANK = /^[ \t]*$/
 /** The identifier characters among the ASCII ones: `isIdentChar`, as a table. */
 const IDENT = Uint8Array.from({ length: 128 }, (_, c) => (isIdentChar(c) ? 1 : 0))
-/** A run of characters a `"…"` string has raw without a check: all but `"`, `\`, control characters and bidirectional controls. */
-const PLAIN_RUN = /[^"\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]*/y
+/** A run of characters a `"…"` string has raw without a check: all but `"`, `\`, control characters, line and paragraph separators and bidirectional controls. */
+const PLAIN_RUN = /[^"\\\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]*/y
+
+const separatorName = (c: number): string => `${c === 0x2028 ? "line" : "paragraph"} separator U+${hex4(c)}`
 
 /** The kind of value an ASCII character starts (0: none, or not that simply: `x"…"` and errors). */
 const STARTS = (() => {
@@ -729,6 +731,7 @@ export class Reader {
         continue
       }
       if (isBidiControl(c)) this.fail("bidi-control", `raw bidirectional control character U+${hex4(c)} (write it as \\u{${hex4(c)}})`)
+      if (isLineSeparator(c)) this.fail("control-character", `raw ${separatorName(c)} in string (write it as \\u{${hex4(c)}})`)
       if (isControl(c)) {
         this.fail(
           c === LF ? "string-line-break" : "control-character",
@@ -837,6 +840,7 @@ export class Reader {
       } else {
         if (isControl(c) && c !== TAB) this.fail("control-character", `raw control character U+${hex4(c)} in block string (write it as \\u{${hex4(c)}})`, at + i)
         if (isBidiControl(c)) this.fail("bidi-control", `raw bidirectional control character U+${hex4(c)} (write it as \\u{${hex4(c)}})`, at + i)
+        if (isLineSeparator(c)) this.fail("control-character", `raw ${separatorName(c)} in block string (write it as \\u{${hex4(c)}})`, at + i)
         i++
       }
     }
@@ -918,12 +922,15 @@ export class Reader {
   /**
    * Comments are where "Trojan Source" attacks hide reordered text, and where
    * control characters (ESC, CSI, NUL) can rewrite what a terminal shows.
+   * At a line or paragraph separator some editors start a new line, so what
+   * follows would look like data.
    * Allowed: tab, and in block comments line breaks (CR only before LF).
    */
   private checkCommentText(start: number, end: number) {
     for (let i = start; i < end; i++) {
       const c = this.src.charCodeAt(i)
       if (isBidiControl(c)) this.fail("bidi-control", `raw bidirectional control character U+${hex4(c)} in comment`, i)
+      if (isLineSeparator(c)) this.fail("control-character", `raw ${separatorName(c)} in comment: some editors start a new line at it`, i)
       if (!isControl(c) || c === TAB || c === LF) continue
       if (c === CR && this.src.charCodeAt(i + 1) === LF) continue
       if (c === CR) this.fail("lone-carriage-return", "carriage return without a line feed (line breaks are LF or CRLF)", i)

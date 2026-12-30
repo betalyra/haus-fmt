@@ -67,7 +67,7 @@ and tag = Capture of capture | Named of named
 
 type def = Set of Cset.t | Pattern of named | Function of fn
 
-(* A use of a pattern for the compile report (rules.md Appendix B). *)
+(* A use of a pattern for the compile report (test-suite/rules/formats.md, Appendix B). *)
 type use = { counted : sum; width : int }
 
 type ctx = {
@@ -137,6 +137,7 @@ let expression ctx ?variable ~want (e : expr) =
 
 let check_text p = function
   | Some s when not (plain_text s) -> invalid p "a text holds a control or bidirectional character, U+2028 or U+2029"
+  | Some s when blank_text s -> invalid p "an empty text: it holds at least one character other than a space"
   | _ -> ()
 
 let check_length p = function Some s when long_text s -> too_large p (Printf.sprintf "a text longer than %d characters" max_text) | _ -> ()
@@ -859,6 +860,14 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
         place_clause (Tbl.find_opt own) c)
       r.clauses
   in
+  (* a tag clause rejects every value with a payload (§4.3) *)
+  if Tbl.mem seen "" then
+    List.iter
+      (function
+        | Case ({ subs = Some (_ :: _); btag; bpos }, _, _) ->
+            invalid bpos ("the clause for " ^ quote btag ^ " is never reached: beside a tag clause, every value with a payload is rejected")
+        | _ -> ())
+      r.clauses;
   (* 2. scope and kinds *)
   check_text r.bypos (Some r.by);
   List.iter (scope_clause ctx) clauses;
@@ -867,7 +876,7 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
   let sized = List.map (fun x -> (x, size_clause ctx a.name x)) clauses in
   (* 4. intervals *)
   check_later ctx;
-  (* 5. patterns, then the steps for each character *)
+  (* 5. patterns, of every clause *)
   let automata =
     List.map
       (fun (x, (_, _, parts, _)) ->
@@ -884,6 +893,7 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
              x.parts parts))
       sized
   in
+  (* 6. the steps for each character, of every clause *)
   List.iter2
     (fun (x, (b, _, _, _)) uses ->
       let add owner steps = x.bound_names.(owner).steps <- x.bound_names.(owner).steps +! steps in
@@ -898,7 +908,7 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
                  max_steps))
         x.bound_names)
     sized automata;
-  (* 6. examples *)
+  (* 7. examples *)
   List.iter
     (fun (x : example) ->
       Load_cost.step ctx.cost 1;  (* decoding it has a meter of its own *)
@@ -942,7 +952,7 @@ let no_rules = { types = []; patterns = []; compiled = [] }
 (* Loads the rules of a file: [types] are its types in source order, each
    with its checked definition, on which its rule is set; [entries] are those
    of each definition of the schema, paid for already. [place] is checked
-   first for each type (rules.md Appendix A). *)
+   first for each type (test-suite/rules/formats.md, Appendix A). *)
 let load ~cost ~entries ?(place = fun _ -> ()) (types : (Schema_ast.def * Types.def) list) (tops : top list) : file_rules =
   if tops = [] && List.for_all (fun ((d : Schema_ast.def), _) -> d.rule = None) types then begin
     List.iter (fun (a, _) -> place a) types;

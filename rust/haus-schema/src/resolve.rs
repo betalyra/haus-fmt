@@ -128,7 +128,7 @@ pub struct Schema {
 }
 
 /// What a schema costs to load, and its rules to check: what the compile
-/// report gives (spec/rules.md Appendix B). The standard modules it imports
+/// report gives (test-suite/rules/formats.md, Appendix B). The standard modules it imports
 /// are not in it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Costs {
@@ -558,6 +558,7 @@ impl<'a> Loader<'a> {
         // The names on the entry file's path are path names (spec §13.3, packages.identity.entry-names).
         if let (Some(root), Some(path)) = (&self.base, &path) {
             files::entry_names(root, path)?;
+            self.files.set_entry(path.clone());
         }
         let package = match (self.sources, &path) {
             (Some(sources), _) => sources.entry_package.clone(),
@@ -970,7 +971,7 @@ impl<'a> Loader<'a> {
 
 // ── compiling ────────────────────────────────────────────────
 
-/// The schema of one file of the batch format of rules.md Appendix A, by
+/// The schema of one file of the batch format of test-suite/rules/formats.md, Appendix A, by
 /// itself: its imports are not resolved, and `leave` are its definitions
 /// whose types don't resolve.
 pub(crate) fn compile_alone(text: &str, file: syntax::File, leave: &Unresolved) -> Result<Schema, Wrong> {

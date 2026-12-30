@@ -1,5 +1,7 @@
 (* haus grammar, draft of 1.0 (prose: spec/README.md, spec/rules.md)
-   Notation: W3C EBNF (as used in the XML spec).
+   Notation: W3C EBNF (as used in the XML spec). In the schema and rule
+   productions, [ … ] with spaces inside is an optional part, as ( … )? is;
+   [a-z] without them is a set of characters.
    Input is UTF-8 text. A leading byte order mark (U+FEFF) is ignored.
 
    ─────────────────────────────────────────────────────────────────────
@@ -40,7 +42,8 @@ payload     ::= "(" ws value ws ( "," ws value ws )* ( "," ws )? ")"
    ───────────────────────────────────────────────────────────────────── *)
 
 (* rule: grammar.lexical.ident-tag *)
-ident       ::= [a-z_] [A-Za-z0-9_]*       (* record keys only *)
+ident       ::= [a-z_] [A-Za-z0-9_]*       (* bare record keys; in schema files also the names of
+                                              standard modules and attributes *)
 tag         ::= [A-Z] [A-Za-z0-9_]*        (* variant tags only *)
 
 (* rule: grammar.lexical.number *)
@@ -71,10 +74,10 @@ hex_byte    ::= hex_digit hex_digit
 string      ::= basic_string | block_string
 
 basic_string ::= '"' ( basic_char | escape )* '"'
-basic_char  ::= [^"\#x00-#x1F#x7F-#x9F#x202A-#x202E#x2066-#x2069]
+basic_char  ::= [^"\#x00-#x1F#x7F-#x9F#x2028-#x202E#x2066-#x2069]
                 (* no raw control characters (C0 incl. tab and newline, DEL,
-                   C1) and no raw bidirectional controls; write those as
-                   escapes *)
+                   C1), no raw line or paragraph separator (U+2028, U+2029) and
+                   no raw bidirectional controls; write those as escapes *)
 escape      ::= "\" ( '"' | "\" | "n" | "r" | "t" | "u{" hex_digit hex_digit? hex_digit?
                       hex_digit? hex_digit? hex_digit? "}" )
                 (* \u{...} must be a Unicode scalar value: <= 10FFFF and not a
@@ -84,7 +87,7 @@ hex_digit   ::= [0-9A-Fa-f]
 (* rule: grammar.lexical.block-string *)
 block_string ::= '"""' [ \t]* newline block_line* [ \t]* '"""'
 block_line  ::= ( block_char | escape )* newline
-block_char  ::= [^\#x00-#x08#x0A-#x1F#x7F-#x9F#x202A-#x202E#x2066-#x2069]  (* tab allowed *)
+block_char  ::= [^\#x00-#x08#x0A-#x1F#x7F-#x9F#x2028-#x202E#x2066-#x2069]  (* tab allowed *)
                 (* Content may not contain an unescaped `"""`.
                    Indentation: the whitespace before the closing `"""` is the
                    indent. It is removed from the start of every content line.
@@ -105,13 +108,14 @@ ws          ::= ( [ \t] | newline | comment )*
 comment     ::= line_comment | block_comment
 line_comment  ::= "//" text_char*
                 (* runs to the end of its line: `[ // x 1 ]` is unclosed, not [1] *)
-text_char   ::= [^#x00-#x08#x0A-#x1F#x7F-#x9F#x202A-#x202E#x2066-#x2069]
-                (* any character but control characters (tab allowed) and
-                   bidirectional controls *)
+text_char   ::= [^#x00-#x08#x0A-#x1F#x7F-#x9F#x2028-#x202E#x2066-#x2069]
+                (* any character but control characters (tab allowed), U+2028,
+                   U+2029 and bidirectional controls *)
 block_comment ::= "/*" ( block_comment | text_char | newline )* "*/"
                 (* block comments nest. No control characters other than tab
-                   and line breaks, and no bidirectional controls: both can
-                   make a comment display differently from what it contains.
+                   and line breaks, no U+2028 or U+2029, and no bidirectional
+                   controls: all of them can make a comment display
+                   differently from what it contains.
                    Read left to right, the first "*/" closes and every "/*"
                    opens a nested comment, so `/* a */ b */` ends after `a */`,
                    and `/* a /*/` is unterminated. *)
@@ -123,13 +127,14 @@ block_comment ::= "/*" ( block_comment | text_char | newline )* "*/"
    ───────────────────────────────────────────────────────────────────── *)
 
 (* rule: grammar.schema.imports *)
-schema_file ::= ws ( ( import | typedef | fndef | patdef | charsdef ) ws )*
-                (* fndef, patdef and charsdef, and a typedef's rule, are the
+schema_file ::= ws ( import ws )* ( ( typedef | fndef | patdef | charsdef ) ws )*
+                (* The imports come first. fndef, patdef and charsdef, and a typedef's rule, are the
                    rule language (spec/rules.md), below; they may stand in
                    any schema file. A schema file starting with "#haus" (after
                    an optional BOM) is rejected with version-directive (§10,
                    §14). *)
 import      ::= "import" ws module ws "(" ws type_name ( ws "," ws type_name )* ws [ "," ws ] ")"
+                (* `import std/time ()`, which names no type, has a code of its own: unknown-import *)
 module      ::= "std/" ident                              (* a standard module: std/time, std/uuid *)
               | "@" module_char+                          (* a schema package: @haus-fmt/money, @haus-fmt/money@1 *)
               | path                                      (* a schema file, without .schema.haus: ./common, ../shared/common *)
@@ -149,13 +154,14 @@ module_char ::= [^ \t#x0A#x0D(]
                    other word where a module belongs (foo/bar, Lib/a-b), is a
                    syntax error. *)
 package_module ::= "@" segment "/" segment [ "@" major ]
-segment     ::= [a-z0-9] [a-z0-9._-]*                    (* lowercase *)
+segment     ::= [a-z0-9] ( [a-z0-9._-]* [a-z0-9_-] )?     (* lowercase, no "." at the end *)
 major       ::= "0" | [1-9] [0-9]*                        (* a major version only: not @1.1, not @01 *)
 (* rule: grammar.schema.paths *)
 path        ::= ( "./" | ( "../" )+ ) path_name ( "/" path_name )*
                 (* ".." only at the start, then names: no ".", no ".." after
                    a name, no empty name, no "/" at the end (spec §13.3) *)
-path_name   ::= [A-Za-z0-9_-] [A-Za-z0-9_.-]*
+path_name   ::= [A-Za-z0-9_-] ( [A-Za-z0-9_.-]* [A-Za-z0-9_-] )?
+                (* no "." at the end: Windows drops it from a file's name *)
 (* rule: grammar.schema.typedefs *)
 typedef     ::= ( attribute ws )* "type" ws type_name ( ws param )* ws "=" ws type [ ws rule ]
 attribute   ::= "@" ident [ "(" ws value ( ws "," ws value )* ws [ "," ws ] ")" ]
@@ -170,16 +176,17 @@ atom        ::= type_name | param | "(" ws type ws ")"
               | [ "closed" ws ] record_type               (* open unless closed: other fields are ignored *)
               | [ "closed" ws ] variant_type              (* open unless closed: other tags become Unknown *)
 record_type ::= "{" ws [ member ( ws "," ws member )* ws [ "," ws ] ] "}"
-member      ::= ( attribute ws )* field | spread
-field       ::= key [ ws "?" ] ws ":" ws type             (* key?: the field may be missing; key ?: too *)
-variant_type ::= "<" ws [ "|" ws ] [ alt ( ws "|" ws alt )* ] ws ">"
-                (* < > is a variant with any tags *)
+member      ::= ( attribute ws )* field_type | spread
+field_type  ::= key [ ws "?" ] ws ":" ws type             (* key?: the field may be missing; key ?: too *)
+variant_type ::= "<" ws [ [ "|" ws ] alt ( ws "|" ws alt )* ws ] ">"
+                (* < > is a variant with any tags; < | > is an error *)
 alt         ::= ( attribute ws )* case | spread
 case        ::= tag ( ws atom )*                          (* Tag { … }: named fields; Tag A B: positional *)
 spread      ::= "..." type_name                           (* ...UserEvent: copy the named type's tags or fields;
                                                              one token: no ws or comment after "..." *)
 type_name   ::= [A-Z] [A-Za-z0-9_]*
-param       ::= [a-z] [A-Za-z0-9_]*                       (* not "type", "import" or "closed", nor a word
+param       ::= [a-z] [A-Za-z0-9_]*                       (* not "type", "import", "closed" or "open" (kept
+                                                             for later versions), nor a word
                                                              of the rule language or a built-in character
                                                              set name (spec/rules.md §3.1) *)
 
@@ -206,7 +213,8 @@ citem       ::= basic_string [ ".." basic_string ] | pname
 
 (* rule: grammar.schema.patterns *)
 pattern     ::= pseq ( ws "|" ws pseq )*
-pseq        ::= prep ( ws prep )*
+pseq        ::= prep ( ws1 prep )*
+ws1         ::= ( [ \t] | newline | comment )+                (* at least one blank or comment *)
 prep        ::= pprim [ "?" | "*" [ nat [ ".." [ nat ] ] ] ]
                 (* no blanks inside a suffix: "a"*2..5, not "a" *2 .. 5 *)
 pprim       ::= basic_string [ ".." basic_string ]       (* no blanks around ".." *)
@@ -235,9 +243,9 @@ name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, "import", or a built-
 pname       ::= [a-z_] [A-Za-z0-9_]*   (* a character set or a named pattern: not "_", a word, or "import" *)
 nat         ::= "0" | [1-9] ( "_"? [0-9] )*
 decnum      ::= nat [ "." [0-9] ( "_"? [0-9] )* ]
-                (* neither is followed by a digit, "_", or a "." that doesn't start
-                   "..": 0..0.25 is a range, 1. and a count *1.5 are errors;
-                   a letter may follow: 2in is 2 and in *)
+                (* neither is directly followed by [A-Za-z0-9_], or by a "." that
+                   doesn't start "..": 0..0.25 is a range; 1., a count *1.5,
+                   2in and 0x1 are errors *)
                 (* The words: type fn pattern chars where is otherwise in by ok
                    bad tag if then else and or not div mod has len. The
                    built-in character sets: digit upper lower alpha alnum. A

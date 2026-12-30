@@ -188,29 +188,6 @@ final class Quoting {
     return false;
   }
 
-  /** Whether a spelling has a raw U+2028 or U+2029, which {@link #appendSpelling} escapes. */
-  static boolean hasSeparators(String text) {
-    return text.indexOf(Scan.LINE_SEPARATOR) >= 0 || text.indexOf(Scan.PARAGRAPH_SEPARATOR) >= 0;
-  }
-
-  /**
-   * Appends the characters from {@code from} up to {@code to} of a number, byte string or {@code
-   * "…"} string as written in the source, with raw U+2028 and U+2029 escaped, which no layout
-   * writes raw (spec §11).
-   */
-  static void appendSpelling(StringBuilder b, String text, int from, int to) {
-    int plain = from;
-    for (int i = from; i < to; i++) {
-      char c = text.charAt(i);
-      if (c == Scan.LINE_SEPARATOR || c == Scan.PARAGRAPH_SEPARATOR) {
-        b.append(text, plain, i);
-        appendUnicodeEscape(b, c);
-        plain = i + 1;
-      }
-    }
-    b.append(text, plain, to);
-  }
-
   /**
    * Appends the characters from {@code from} up to {@code to} of a content line of a block string,
    * which ends before {@code end} (spec §11): a quote followed by two more is escaped, a carriage

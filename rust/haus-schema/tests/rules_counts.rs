@@ -96,13 +96,13 @@ fn an_argument_that_no_result_needs_is_no_operation() {
 #[test]
 fn each_clause_is_counted_by_itself() {
     let clauses = |tag: usize, first: usize, second: usize| {
-        let sum = |x: &str, n: usize| format!("{x}{} > 0", " + 1".repeat(n - 1));
+        let sum = |n: usize| format!("0{} > 0", " + 1".repeat(n - 1));
         let captures: String = (1..tag).map(|i| format!(" {{c{i}: \"\"}}")).collect();
         format!(
-            "type T = < A Int8 | B Int8 | C >\n  by \"t\"\n  where tag is upper{captures}\n  where A(n): {}\n  \
-             where B(n): {}\n  ok A(1)\n  bad A(-1)",
-            sum("n", first),
-            sum("n", second)
+            "type T = < A | B | C >\n  by \"t\"\n  where tag is upper{captures}\n  where A: {}\n  \
+             where B: {}\n  ok A\n  bad Aa",
+            sum(first),
+            sum(second)
         )
     };
     assert_eq!(counts(&clauses(32, 96, 96)), (96, vec![2]));

@@ -353,7 +353,7 @@ What a schema costs to load, and its rules to check, one line for each
 number, sorted: for finding out how close a large schema is to the limit, and
 for comparing two implementations. A schema loads if its cost is at most
 16,777,216 (spec §14, "The load cost"); the format is that of
-[spec/rules.md](https://github.com/betalyra/haus-fmt/blob/main/spec/rules.md),
+[test-suite/rules/formats.md](https://github.com/betalyra/haus-fmt/blob/main/test-suite/rules/formats.md),
 Appendix B.
 
 ```

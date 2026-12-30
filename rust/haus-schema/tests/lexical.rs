@@ -1,6 +1,7 @@
 //! A schema file's blanks, strings and nesting are checked in the tokens its
 //! parser reads, whatever they are (spec §14; rules.md §3.2, §7.6): `"""` is
-//! two strings in a rule and opens a block string in an example.
+//! `""` and another string in a rule, which need a blank between them, and
+//! opens a block string in an example.
 
 use haus_schema::syntax;
 
@@ -8,12 +9,17 @@ fn code(text: &str) -> Option<&'static str> {
     syntax::parse(text).err().map(|e| e.code.as_str())
 }
 
-/// A pattern of `""` and `""`, then a type nested too deep, and the
+/// Two quotes and a third are never a block string in a rule: `""` directly
+/// followed by another string is a syntax error there. With a blank between
+/// them, what follows is read as what it is: a type nested too deep, and the
 /// characters core §4 forbids.
 #[test]
 fn a_triple_quote_in_a_rule_hides_nothing() {
     let deep = format!("{}Int{}", "(".repeat(4000), ")".repeat(4000));
-    for quotes in ["\"\"\"\"", "\"\"\"a\"", "(\"\"\"a\") \"\"\"\"", "\"\" \"\""] {
+    for quotes in ["\"\"\"\"", "\"\"\"a\"", "(\"\"\"a\") \"\""] {
+        assert_eq!(code(&format!("pattern p = {quotes}\ntype X = {deep}")), Some("schema-syntax"), "{quotes}");
+    }
+    for quotes in ["\"\" \"\"", "\"\"/**/\"a\"", "(\"\" \"a\") \"\" \"\""] {
         assert_eq!(code(&format!("pattern p = {quotes}\ntype X = Int")), None, "{quotes}");
         assert_eq!(code(&format!("pattern p = {quotes}\ntype X = {deep}")), Some("type-too-deep"), "{quotes}");
         for (raw, want) in [("\u{202E}", "bidi-control"), ("\u{1}", "control-character")] {

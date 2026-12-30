@@ -345,7 +345,7 @@ theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {
     split
     · exact himp.elim
     rename_i p
-    obtain ⟨real, hres, hin, hend, hkind, hP, ts, hts, hn⟩ := himp
+    obtain ⟨real, hres, hin, hend, hkind, hentry, hP, ts, hts, hn⟩ := himp
     apply Triple.bind_ask
     apply Triple.bind_look
     refine Triple.bind (Pure.atV Pure.listDirs rfl hb.started) fun _ => Triple.pre_and fun _ => ?_
@@ -366,6 +366,9 @@ theorem resolveImport_sim {loadFn : Target → M Loaded} {importer : Importer} {
     apply Triple.bind_look
     split
     · rename_i hk; simp only [Env.view_tree] at hkind; simp [hkind] at hk
+    apply Triple.bind_ask
+    split
+    · rename_i he; exact absurd (hentry.symm.trans he) (by simp)
     refine Triple.bind (hload _ κ hP.1 hP.2 hb fun T' h => Nat.lt_of_lt_of_le hP.2 (hl T' h)) fun r => ?_
     refine Triple.intro_core (fun s₀ hs₀ => ?_) (fun _ h => h.1)
     obtain ⟨-, hb', hf', hret⟩ := hs₀
@@ -782,14 +785,14 @@ theorem runIn_walk {t : Tree} {c : Config} {root : Path} {w₁ w₂ : Walk} (h :
         obtain ⟨⟨htr₂, hcore₂⟩, -⟩ := hE
         simp only [go_withReader, go_pure] at h hc1 ⊢
         rcases hl : go (load w₁ (c.limits.files + 1) entry.1)
-            { tree := t, config := c, given := entry.2, broken := b, base } s₂ with ⟨rl, S⟩
+            { tree := t, config := c, given := entry.2, broken := b, base, entry := real } s₂ with ⟨rl, S⟩
         try rw [hl] at h
         try rw [hl] at hc1
         cases rl with
         | error e => simp at h
         | ok r =>
           try simp only at hc1
-          obtain ⟨r', S', hB, hin⟩ := load_walk (env := { tree := t, config := c, given := entry.2, broken := b, base })
+          obtain ⟨r', S', hB, hin⟩ := load_walk (env := { tree := t, config := c, given := entry.2, broken := b, base, entry := real })
             (w₂ := w₂) (Pre.load hP (congrArg Core.finished (hcore₂.trans hcore))) (hcore₂.trans hcore) hc1 hl
           rw [hB]
           exact ⟨rfl, hin⟩

@@ -1,7 +1,7 @@
 # Rules conformance suite
 
 Tests for the rule language of [`spec/rules.md`](../../spec/rules.md), run by
-every implementation of it through its batch runner (Appendix A). The suite
+every implementation of it through its batch runner ([`formats.md`](formats.md), Appendix A). The suite
 has two halves:
 
 - the schemas of `std/time`, `std/uuid`, `@haus-fmt/money`, `@haus-fmt/geo`
@@ -43,6 +43,7 @@ no dependencies.
 | `cases/NAME.batch` | test files: rules, cases and the expected output of a runner |
 | `candidates/NAME.rules` | candidate types for later packages (email, ipv4 and ipv6 became `@haus-fmt/net`), checked by the TypeScript binding's tests (`rules-candidates.test.ts`), not part of the batch suite |
 | `check.ts` | the runner harness |
+| `formats.md` | the batch format (Appendix A) and the compile report (Appendix B) |
 
 ### The `.batch` format
 
@@ -93,7 +94,7 @@ in a comment how they are built.
 | `money.batch` | 2 | 2 / 0 | 33 | `schemas/money.schema.haus`: 22 `@`/`String` lines; its 11 examples as `=` lines |
 | `geo.batch` | 1 | 1 / 0 | 42 | `schemas/geo.schema.haus`, `=` lines: its 19 examples, the vector failing at `$[1]`, NaN, `-0`, infinities, errors |
 | `net.batch` | 2 | 2 / 0 | 285 | `schemas/net.schema.haus`: 206 `String` lines (hand-picked from RFC 3986, RFC 4291, WHATWG HTML and RFC 5321, length first included); its 79 examples as `=` lines |
-| `limits-operations.batch` | 63 | 38 / 25 | 97 | operations of a clause (§7.4): 32 for a tag clause, 96 for a case clause, each by itself; what one is (sets by their size, `NaN`, nested binders), and what isn't (shared and unneeded expressions, names nothing reads); more than 64 captures and uses of named patterns told apart, for an engine that keeps them as bits of a word |
+| `limits-operations.batch` | 76 | 45 / 31 | 115 | operations of a clause (§7.4): 32 for a tag clause, 96 for a case clause, each by itself; what one is (sets by their size, `NaN`, nested binders), and what isn't (shared and unneeded expressions, names nothing reads); more than 64 captures and uses of named patterns told apart, for an engine that keeps them as bits of a word |
 | `limits-steps.batch` | 44 | 26 / 18 | 41 | steps for each character (§7.5): width, comparisons, sets, `len`, the sum through nested binders |
 | `limits-load-cost.batch` | 41 | 19 / 22 | 33 | the load cost (core §14, §7.2, §7.3): pairs at 2²⁴ and one entry over, one for each kind of entry; `p*0`, which counts like `p*1`; ambiguous empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`) |
 | `no-limit.batch` | 26 | 22 / 4 | 20 | what has no limit of its own (§7.1): positions, counts, nodes, captures, examples, runs, parameters |
@@ -108,16 +109,16 @@ in a comment how they are built.
 | `limits-examples.batch` | 10 | 10 / 0 | 5 | 64 and 65 examples of each kind (§4.4): they load |
 | `limits-numbers.batch` | 12 | 2 / 10 | 4 | numbers of at most 1000 characters, `_` counted (§3.2): in a set, a range, a count, a capture's range; read with the syntax (`number-too-long`) |
 | `texts.batch` | 22 | 4 / 18 | 5 | `by` and `otherwise` texts (§4.1): no control, bidirectional control, U+2028 or U+2029 after escapes; at most 512 characters |
-| `syntax.batch` | 108 | 26 / 82 | 41 | words (each of them), names, blanks, numbers, the end of a pattern, examples and their comma lists, shapes (§3) |
-| `meaning.batch` | 163 | 52 / 111 | 147 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
-| `tag-clauses.batch` | 15 | 9 / 6 | 33 | tag clauses and `@TYPE` lines (§4.3) |
-| `error-order.batch` | 38 | 0 / 38 | 0 | the order of load errors (§8) |
+| `syntax.batch` | 125 | 24 / 101 | 32 | words (each of them), names, blanks, numbers, the end of a pattern, examples and their comma lists, shapes (§3) |
+| `meaning.batch` | 168 | 51 / 117 | 145 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
+| `tag-clauses.batch` | 18 | 9 / 9 | 33 | tag clauses and `@TYPE` lines (§4.3) |
+| `error-order.batch` | 41 | 0 / 41 | 0 | the order of load errors (§8) |
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 11 | 5 / 6 | 25 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
 | `values.batch` | 21 | 21 / 0 | 211 | whole values (`=` lines, Appendix A "Whole values"): nested binders, a recursive type, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
-| `clean-rooms.batch` | 44 | 20 / 24 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
+| `clean-rooms.batch` | 44 | 19 / 25 | 29 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
 | `limits-extra.batch` | 9 | 5 / 4 | 5 | deep binders, 4097 runs, 33 parameters, hundreds of `is`, Decimals of extreme exponents |
-| `boundaries.batch` | 45 | 38 / 7 | 108 | the edges of an implementation's fast path (§6.5, §7.2, §7.4, §9.6): numbers around 2^53, 2^62 and 2^63 as defaults, range ends and results, long texts of the schema on short values, a clause without operations beside a dear tag clause, twenty captures open at once |
+| `boundaries.batch` | 49 | 40 / 9 | 114 | the edges of an implementation's fast path (§6.5, §7.2, §7.4, §9.6): numbers around 2^53, 2^62 and 2^63 as defaults, range ends and results, long texts of the schema on short values, a clause without operations beside a dear tag clause, twenty captures open at once |
 | **Total** | **898** | **436 / 462** | **1707** (511 `=`) | |
 
 ## Where the expected output comes from
@@ -186,7 +187,7 @@ the findings fixed since. Titles are section titles of the files.
 | Cross-fuzz 2 smoke: a second case without a rule | syntax: "a second case without a rule: the clause still applies" |
 | Cross-fuzz 3: `18 in {}`; a trailing comma in a payload; a bare `len` | syntax: "an empty set", "a trailing comma in an example's payload", "a bare len" |
 | Known gaps: a comment between a tag and its payload; spreads | syntax: "a comment between a tag and its payload in an example"; meaning: "a clause for a case copied by a spread", "a spread beside a case with a clause" |
-| Lean phase 1: a keyword with no blank before it | syntax: "a word right after a number: 0..5otherwise", "… 2in", "a word right after a count" |
+| Lean phase 1: a keyword with no blank before it | syntax: "a word right after a number: 0..5otherwise", "… 2in", "a word right after a count": errors since 2026-12-29 (§3.2) |
 | Lean phase 1: a named pattern 128 levels deep | limits-nesting: "a reference is no level: a chain of 1000 named patterns", "a named pattern of 128 groups, unused" |
 | Decision: `p*n..m` as nested options | meaning: "p*n..m is nested options"; limits-pattern-nodes and limits-positions: "p*n..m counts …" |
 | Decision: the fixed texts | messages: "does not match", "a capture is out of its range", "a condition does not hold" |
@@ -228,7 +229,7 @@ is not the chapter's to say.
 The `String` lines can't write `LatLng(91, 0)`, a nested binder, `NaN`, `-0`
 and the infinities, `Decimal` comparison (`19.90` and `19.9`), the literal
 bounds of compared-only numbers or `len` on `Bytes`. These are tested by
-`=TYPE HEX` lines, which decode a whole value: `spec/rules.md` Appendix A,
+`=TYPE HEX` lines, which decode a whole value: `formats.md`, Appendix A,
 "Whole values". The TypeScript runner (B1, with the binding's own decoder)
 and the Lean runner implement them; the Rust runner (B2) and the A5 clean
 rooms don't yet. They are `values.batch`, geo's cases, and every `ok` and

@@ -418,6 +418,9 @@ pub fn read_rule(text: &str, start: usize, ast: &mut Ast) -> Result<(Rule, usize
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
     Str(String),
+    /// A string with a mistake, which is said where a string may stand: before
+    /// that comes what is wrong with its place (`"a""\q"` lacks a blank).
+    BadStr(Fail),
     /// A number, without `_`: its digits, and those after the point if it has one.
     Num(String, Option<String>),
     /// `[a-z_][A-Za-z0-9_]*`: names and words.
@@ -476,10 +479,10 @@ fn lex(text: &str, from: usize) -> Result<Token, Fail> {
     let token = |tok, end| Ok(Token { tok, start: i, end, spaced });
     let Some(&c) = b.get(i) else { return token(Tok::Eof, i) };
     match c {
-        b'"' => {
-            let (s, end) = string(text, i)?;
-            token(Tok::Str(s), end)
-        }
+        b'"' => match string(text, i) {
+            Ok((s, end)) => token(Tok::Str(s), end),
+            Err(mistake) => token(Tok::BadStr(mistake), i),
+        },
         b'0'..=b'9' => {
             let digits = |i: usize| i + b[i..].iter().take_while(|c| c.is_ascii_digit() || **c == b'_').count();
             let whole = digits(i);
@@ -499,6 +502,9 @@ fn lex(text: &str, from: usize) -> Result<Token, Fail> {
             let ok = grouped(int) && (int == "0" || !int.starts_with('0')) && fraction.is_none_or(grouped);
             if !ok || pointed(end) {
                 return syntax(i, format!("{} is not a number of the rule language", crate::quote(&text[i..end])));
+            }
+            if b.get(end).is_some_and(u8::is_ascii_alphabetic) {
+                return syntax(i, format!("{} and the word after it are written apart", crate::quote(&text[i..end])));
             }
             token(Tok::Num(int.replace('_', ""), fraction.map(|f| f.replace('_', ""))), end)
         }
@@ -646,7 +652,7 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn fail<T>(&self, what: &str) -> Result<T, Fail> {
         let found = match &self.cur.tok {
             Tok::Eof => "end of file".to_owned(),
-            Tok::Str(_) => "a string".to_owned(),
+            Tok::Str(_) | Tok::BadStr(_) => "a string".to_owned(),
             Tok::Num(n, _) => crate::quote(n),
             Tok::Low(w) | Tok::Up(w) => format!("'{}'", crate::quote(w)),
             Tok::Sym(s) => format!("'{s}'"),
@@ -692,6 +698,7 @@ impl<'s, 'a> Reader<'s, 'a> {
                 self.bump()?;
                 Ok(s)
             }
+            Tok::BadStr(mistake) => Err(mistake.clone()),
             _ => self.fail("a string"),
         }
     }
@@ -722,7 +729,7 @@ impl<'s, 'a> Reader<'s, 'a> {
     /// `literal ::= "-"? decnum | basic_string`: a negative literal is one token (§3.2).
     fn literal(&mut self) -> Result<Lit, Fail> {
         match &self.cur.tok {
-            Tok::Str(_) => self.string().map(Lit::Str),
+            Tok::Str(_) | Tok::BadStr(_) => self.string().map(Lit::Str),
             Tok::Sym("-") => {
                 self.bump()?;
                 self.glued("a negative literal")?;
@@ -774,7 +781,7 @@ impl<'s, 'a> Reader<'s, 'a> {
 
     fn chars_item(&mut self) -> Result<CharsItem, Fail> {
         match &self.cur.tok {
-            Tok::Str(_) => match self.char_range()? {
+            Tok::Str(_) | Tok::BadStr(_) => match self.char_range()? {
                 (lo, None) => Ok(CharsItem::Char(lo)),
                 (lo, Some(hi)) => Ok(CharsItem::Range(lo, hi)),
             },
@@ -1074,6 +1081,7 @@ impl<'s, 'a> Reader<'s, 'a> {
                 self.bump()?;
                 self.expr(Expr::Str(s))
             }
+            Tok::BadStr(mistake) => return Err(mistake),
             Tok::Sym("(") => {
                 self.bump()?;
                 self.push(Frame::Paren)?;
@@ -1114,7 +1122,7 @@ impl<'s, 'a> Reader<'s, 'a> {
     /// Whether the next token can start a part of a pattern (§3.3): a string, `(`, `{`, or a `pname`.
     fn starts_part(&self) -> bool {
         match &self.cur.tok {
-            Tok::Str(_) | Tok::Sym("(") | Tok::Sym("{") => true,
+            Tok::Str(_) | Tok::BadStr(_) | Tok::Sym("(") | Tok::Sym("{") => true,
             Tok::Low(w) => w != "_" && w != "import" && !WORDS.contains(&w.as_str()),
             _ => false,
         }
@@ -1123,7 +1131,7 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn prim(&mut self) -> Result<Step, Fail> {
         let pos = self.pos();
         Ok(match self.cur.tok.clone() {
-            Tok::Str(_) => match self.char_range()? {
+            Tok::Str(_) | Tok::BadStr(_) => match self.char_range()? {
                 (lo, None) => self.pat(Pat::Lit(lo.chars().collect())),
                 (lo, Some(hi)) => self.pat(Pat::Range(lo, hi)),
             },
@@ -1301,6 +1309,9 @@ impl<'s, 'a> Reader<'s, 'a> {
             Frame::Seq(mut ps) => {
                 ps.push(v);
                 match self.starts_part() {
+                    true if !self.cur.spaced => {
+                        return syntax(self.pos(), "a blank stands between two parts of a pattern: \"a\" \"b\"");
+                    }
                     true => {
                         self.push(Frame::Seq(ps))?;
                         Step::Start(Want::Rep)

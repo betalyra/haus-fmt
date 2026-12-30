@@ -1,4 +1,4 @@
-Whole values: =TYPE lines (rules.md Appendix A, "Whole values"). Each line is
+Whole values: =TYPE lines (test-suite/rules/formats.md, Appendix A, "Whole values"). Each line is
 haus text, decoded with the type as a schema binding does: the shape, the
 parts' rules inside out, then the type's own rule (§9.1). The output is ok,
 no (the type's own rule, at $), at PATH (a part's rule) or err CODE.

@@ -330,6 +330,7 @@ theorem loadType_clauses {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KS
         obtain ⟨_, _, hf⟩ := bind_ok hf
         split at hf
         · next args hargs =>
+          obtain ⟨_, _, hf⟩ := bind_ok hf -- no payload beside a tag clause
           obtain ⟨bs, hbs, hf⟩ := bind_ok hf
           cases hf
           exact ⟨_, rfl, pair_snoc hI.1 hI.2 (fun b' conds' he => by cases he; exact ⟨args, hargs, hbs⟩)⟩

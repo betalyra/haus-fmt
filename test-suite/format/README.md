@@ -70,9 +70,8 @@ wrong:
 - In a block string, the last space or tab of a line that ends in one is
   written as an escape (`\u{20}`, `\t`), also on a line of only blanks; earlier
   blanks stay raw (`cases/block-strings-trailing-blanks`, `valid/strings`).
-- Raw U+2028 and U+2029 in strings, keys and block strings are written as
-  `\u{2028}` and `\u{2029}` in every layout, also when a string keeps its
-  source spelling; in a comment, pretty keeps them raw
+- U+2028 and U+2029 in strings, keys and block strings are written as
+  `\u{2028}` and `\u{2029}` in every layout; raw ones are refused
   (`cases/line-separators`, `valid/line-separators`).
 - Minimised keeps every literal as written: digit separators, hex case, a
   negative hex zero, and the blanks inside a byte string. It drops every

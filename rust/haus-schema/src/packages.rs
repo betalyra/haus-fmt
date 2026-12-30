@@ -171,11 +171,12 @@ const MAX_NAME: usize = 214;
 
 /// Whether `name` is `@org/name` (spec §13.3, `grammar.ebnf`): each part
 /// starts with a lowercase letter or digit and has only `a`–`z`, `0`–`9`,
-/// `-`, `.` and `_`; the whole name has at most 214 characters.
+/// `-`, `.` and `_`, with no `.` at its end; the whole name has at most 214 characters.
 pub fn is_package_name(name: &str) -> bool {
     let segment = |s: &str| {
         s.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
             && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._".contains(&b))
+            && !s.ends_with('.')
     };
     name.len() <= MAX_NAME
         && name.strip_prefix('@').and_then(|n| n.split_once('/')).is_some_and(|(org, pkg)| segment(org) && segment(pkg))

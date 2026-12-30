@@ -10,8 +10,12 @@ Every character of a valid haus file is *safe*:
 * **A2.** If it is a control character (C0, DEL, C1), it is a tab, a line feed
   or a carriage return, so a file can't rewrite what a terminal shows (ESC,
   CSI) or truncate text (NUL).
+* **A2, the separators.** It is neither the line separator U+2028 nor the paragraph separator
+  U+2029. Some editors and review tools start a new line at them, so without
+  this rule the text after one in a comment could look like data, and be none.
 
-Text that needs such characters writes them as escapes (`\u{202E}`, `\u{1B}`).
+Text that needs such characters writes them as escapes (`\u{202E}`, `\u{1B}`,
+`\u{2028}`). `isRawControl` has the separators too, so `Safe` says all three.
 The proof goes through the grammar rule by rule.
 -/
 
@@ -61,7 +65,7 @@ theorem safe_of_printable {c : Char} (h1 : 0x20 ≤ c.toNat) (h2 : c.toNat < 0x7
     have : ¬ (0x202A ≤ c.toNat) := by omega
     have : ¬ (0x2066 ≤ c.toNat) := by omega
     simp [*]
-  · simp only [isRawControl, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true] at h
+  · simp only [isRawControl, isLineSep, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true] at h
     omega
 
 theorem safe_digit {c : Char} (h : isDigit c = true) : Safe c := by
@@ -96,6 +100,12 @@ theorem TextChar.safe {c : Char} (h : TextChar c) : Safe c := by
   obtain ⟨h1 | h1, h2⟩ := h
   · subst h1; decide
   · exact ⟨h2, fun h => by simp_all⟩
+
+/-- A safe character is neither U+2028 nor U+2029. -/
+theorem Safe.noLineSep {c : Char} (h : Safe c) : isLineSep c = false := by
+  cases hs : isLineSep c with
+  | false => rfl
+  | true => rcases h.2 (by simp [isRawControl, hs]) with rfl | rfl | rfl <;> exact absurd hs (by decide)
 
 /-! ## Each grammar rule -/
 
@@ -296,5 +306,14 @@ theorem File.noBidi {L : Limits} {t : Text} {vs : List Value} (h : File L t vs) 
 theorem File.controls {L : Limits} {t : Text} {vs : List Value} (h : File L t vs) :
     ∀ c ∈ t, isRawControl c = true → c = '\t' ∨ c = '\n' ∨ c = '\r' :=
   fun c hc => (h.safe c hc).2
+
+/--
+**A2, the separators.** A valid haus file contains no raw line or paragraph separator (U+2028,
+U+2029), in a string, a key, a comment or between them: whatever stands after
+one in an editor that starts a line there is no part of a valid file.
+-/
+theorem File.noLineSep {L : Limits} {t : Text} {vs : List Value} (h : File L t vs) :
+    ∀ c ∈ t, isLineSep c = false :=
+  fun c hc => (h.safe c hc).noLineSep
 
 end Haus.Grammar

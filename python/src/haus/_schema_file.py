@@ -182,8 +182,8 @@ def _listed(names: Iterable[str]) -> str:
 _MAX_RESOLVER_MESSAGE = 4096
 """The characters shown of a resolver's own message, which may name several files."""
 _PACKAGE_OR_FILE = re.compile(r"@[^/]+/|\.\.?/")
-_PACKAGE_IMPORT = re.compile(r"(@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)(?:@([0-9]+))?")
-"""A package import, its name in lowercase and its major version (spec §13.3)."""
+_PACKAGE_IMPORT = re.compile(r"(@[a-z0-9][a-z0-9._-]*+(?<!\.)/[a-z0-9][a-z0-9._-]*+(?<!\.))(?:@([0-9]+))?")
+"""A package import, its name in lowercase (neither part ends in a dot) and its major version (spec §13.3)."""
 _PACKAGE_ID = re.compile(r"(@[^@/]+/[^@/]+)@[0-9]+")
 """The id of a package's schema, `@org/name@major`, with the package's name."""
 
@@ -242,7 +242,7 @@ class _Loader:
     def __init__(self, resolver: ModuleResolver | None, *, runner: bool = False) -> None:
         self.resolver = resolver
         self.runner = runner
-        """A batch runner's reading (rules.md Appendix A): imports read for their syntax only, a type defined
+        """A batch runner's reading (rules/formats.md, Appendix A): imports read for their syntax only, a type defined
         twice and `closed < >` with a rule left to the rule checks (`rule-invalid`)."""
         self.loaded: list[Unit] = []
         """Every file, once loaded, the files it imports before it."""
@@ -322,11 +322,13 @@ class _Loader:
         if module.startswith("@") and not _PACKAGE_IMPORT.fullmatch(module):
             fail(
                 "unknown-module",
-                f"unknown module {escape(module)}: a package name is @org/name in lowercase (a-z, 0-9, -, ., _)",
+                f"unknown module {escape(module)}: a package name is @org/name in lowercase (a-z, 0-9, -, ., _;"
+                " no dot at the end)",
                 imp.pos,
             )
         r = self.resolve(file, imp)
-        if r.key in self.open_keys:
+        # The entry file by its key, or a file with its id (spec §13.3, "Identity").
+        if r.key in self.open_keys or (module.startswith(".") and r.id == self.open[0].unit.id):
             fail("import-cycle", f"import cycle: {escape(module)} imports this file again", imp.pos)
         if (cached := self.units.get(r.key)) is None:
             self.start(_Place(r.text, file.place, escape(module), imp.pos), r.key, r.id)
@@ -511,7 +513,7 @@ class _Checker:
         return None
 
     def report(self) -> list[str]:
-        """The compile report of the schema checked (rules.md Appendix B)."""
+        """The compile report of the schema checked (test-suite/rules/formats.md, Appendix B)."""
         cost = self.cost
         out = [f"cost {cost.total} {cost.entries} {cost.pairs}"]
         for unit, rules in self.rules:
@@ -633,7 +635,7 @@ def compile_report(
     text: str, *, resolver: ModuleResolver | None = None, key: str | None = None, id: str | None = "./schema"
 ) -> list[str]:
     """What a schema costs to load and its rules to check, line by line, for comparing two implementations
-    (rules.md Appendix B); `error CODE` for one that doesn't load.
+    (test-suite/rules/formats.md, Appendix B); `error CODE` for one that doesn't load.
 
     >>> compile_report("type P = { x: Int, y: Int }")
     ['cost 160 5 0', 'type ./schema#P 5 0']
@@ -670,7 +672,7 @@ def declarations(text: str) -> Declarations | None:
 
 
 def read_rules_file(text: str) -> tuple[SchemaFile, ErrorCode | None]:
-    """Read a rules file as a batch runner does (rules.md Appendix A): a schema file whose imports are read for
+    """Read a rules file as a batch runner does (rules/formats.md, Appendix A): a schema file whose imports are read for
     their syntax only, where a type defined twice and `closed < >` with a rule are the rule checks' errors
     (`rule-invalid`), and whose errors of core §14 aren't reported: the file, and the first such error's code (its
     types don't compile). Raises `HausSchemaFileError`."""

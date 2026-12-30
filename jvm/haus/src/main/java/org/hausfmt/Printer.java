@@ -317,20 +317,13 @@ final class Printer {
     if (n.text == null) {
       return ValueBuilder.lengthOf(n.value);
     }
-    int w = n.text.codePointCount(0, n.text.length());
-    for (int i = 0; Quoting.hasSeparators(n.text) && i < n.text.length(); i++) {
-      char c = n.text.charAt(i);
-      if (c == Scan.LINE_SEPARATOR || c == Scan.PARAGRAPH_SEPARATOR) {
-        w += 7; // eight characters escaped
-      }
-    }
-    return w;
+    return n.text.codePointCount(0, n.text.length());
   }
 
   /** A number, byte string or single-line string: its spelling, or, without one, written from the value. */
   private void scalar(Node n) {
     if (n.text != null) {
-      out.spelling(n.text);
+      out.text(n.text);
     } else {
       out.quoted(((Value.Text) n.value).value());
     }

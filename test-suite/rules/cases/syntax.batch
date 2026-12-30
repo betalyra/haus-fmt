@@ -8,13 +8,8 @@ type T = closed < T String >
   where T(s): len(s) in 0..5otherwise "m"
   ok  T("a")
   bad T("b")
-=== cases
-T 616263 "abc"
-T 616263646566 "abcdef"
 === expected
-00000 load ok
-00000 0 ok
-00000 1 no 6d
+00000 load err schema-syntax
 
 === rules a word right after a number: 2in (Lean phase 1)
 type T = closed < T String >
@@ -22,13 +17,8 @@ type T = closed < T String >
   where T(s): len(s) + 2in 0..9 otherwise "m"
   ok  T("a")
   bad T("b")
-=== cases
-T
-T 6162636465666768 "abcdefgh"
 === expected
-00001 load ok
-00001 0 ok
-00001 1 no 6d
+00001 load err schema-syntax
 
 === rules a word right after a count: *2..3otherwise
 type T = closed < T String >
@@ -36,13 +26,8 @@ type T = closed < T String >
   where T(s): s is digit*2..3otherwise "m"
   ok  T("a")
   bad T("b")
-=== cases
-T 3132 "12"
-T 31 "1"
 === expected
-00002 load ok
-00002 0 ok
-00002 1 no 6d
+00002 load err schema-syntax
 
 === rules index is a name, not in and dex
 fn index(x) = x + 1
@@ -583,13 +568,8 @@ type T = closed < T String >
   where T(s): s is p otherwise "m"
   ok  T("a")
   bad T("b")
-=== cases
-T 6162 "ab"
-T 61 "a"
 === expected
-00055 load ok
-00055 0 ok
-00055 1 no 6d
+00055 load err schema-syntax
 
 === rules import ends a named pattern's conditions and a type's examples
 pattern p = {x: "a"} where x == "a"
@@ -600,11 +580,8 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 import @haus-fmt/money (Money)
-=== cases
-T 61 "a"
 === expected
-00056 load ok
-00056 0 ok
+00056 load err schema-syntax
 
 === rules import ends a pattern; a clause then needs its examples
 type T = closed < T String >
@@ -1031,3 +1008,160 @@ type T = closed < T String >
   bad T("b")
 === expected
 00107 load err schema-syntax
+
+=== rules a count and a letter: "b"*0x1
+chars x1 = "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "b"*0x1
+  ok  T("a")
+  bad T("b")
+=== expected
+00108 load err schema-syntax
+
+=== rules parts of a pattern without a blank: a name and a parenthesis
+chars a = "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is a("b")
+  ok  T("a")
+  bad T("b")
+=== expected
+00109 load err schema-syntax
+
+=== rules parts of a pattern without a blank: a string and a string
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a""b"
+  ok  T("a")
+  bad T("b")
+=== expected
+00110 load err schema-syntax
+
+=== rules parts of a pattern without a blank: a string and a name
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"digit
+  ok  T("a")
+  bad T("b")
+=== expected
+00111 load err schema-syntax
+
+=== rules parts of a pattern without a blank: a name and a string
+type T = closed < T String >
+  by "test"
+  where T(s): s is digit"a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00112 load err schema-syntax
+
+=== rules parts of a pattern without a blank: a suffix and a string
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"?"b"
+  ok  T("a")
+  bad T("b")
+=== expected
+00113 load err schema-syntax
+
+=== rules parts of a pattern without a blank: two parentheses
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a")("b")
+  ok  T("a")
+  bad T("b")
+=== expected
+00114 load err schema-syntax
+
+=== rules parts of a pattern without a blank: a capture and a string
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"}"b"
+  ok  T("a")
+  bad T("b")
+=== expected
+00115 load err schema-syntax
+
+=== rules parts of a pattern without a blank: a name and a capture
+type T = closed < T String >
+  by "test"
+  where T(s): s is digit{c: "a"}
+  ok  T("a")
+  bad T("b")
+=== expected
+00116 load err schema-syntax
+
+=== rules a comment alone separates two parts of a pattern
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"/**/"b" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00117 load ok
+
+=== rules no blank around | of a pattern, inside parentheses and before otherwise
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"|"b")otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00118 load ok
+
+=== rules a number directly before a word: 1and
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1and len(s) > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00119 load err schema-syntax
+
+=== rules a number with a fraction directly before a letter
+type T = closed < T String >
+  by "test"
+  where T(s): 1.5e3 > 1.0
+  ok  T("a")
+  bad T("b")
+=== expected
+00120 load err schema-syntax
+
+=== rules an empty by
+type T = closed < T String >
+  by ""
+  where T(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00121 load err rule-invalid
+
+=== rules a by of blanks
+type T = closed < T String >
+  by "  "
+  where T(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00122 load err rule-invalid
+
+=== rules a by of one escaped character
+type T = closed < T String >
+  by "\u{41}"
+  where T(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00123 load ok
+
+=== rules an import after a pattern, at the end of the file
+pattern p = "a"
+type T = closed < T String >
+  by "test"
+  where T(s): s is p
+  ok  T("a")
+  bad T("b")
+import std/time (Date)
+=== expected
+00124 load err schema-syntax

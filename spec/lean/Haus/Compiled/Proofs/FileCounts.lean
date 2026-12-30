@@ -330,6 +330,7 @@ theorem placeRule_size {T : Types} {unit k : Nat} {td : TypeDef} {r : Rule} {s s
         cases a with
         | none => exact (badRule_bind hr).elim
         | some args =>
+          replace hr := badRule_ite hr
           obtain ⟨_, _, _, hr⟩ := bind_ok hr
           obtain ⟨rfl, -⟩ := pure_ok hr
           exact ⟨_, rfl, by simp [hi]⟩
@@ -363,6 +364,7 @@ theorem loadRule_counts {env : Env} {named : Array PTree} (he : EnvOk env named)
     | some e => exact (badRule_bind h).elim
     | none =>
       obtain ⟨⟨rule, widths⟩, _, _, h⟩ := bind_ok h
+      obtain ⟨_, _, _, h⟩ := bind_ok h
       obtain ⟨rfl, -⟩ := pure_ok h
       exact ⟨widths, rfl⟩
   obtain ⟨widths, hu⟩ := fin

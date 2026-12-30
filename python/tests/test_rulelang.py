@@ -141,7 +141,7 @@ def test_words_are_no_type_parameters() -> None:
 
 
 def test_the_rule_language_definitions_stand_anywhere_in_a_file() -> None:
-    text = 'chars hex = digit | "a".."f"\nimport std/time (Date)\ntype H = closed < H String >\n'
+    text = 'import std/time (Date)\ntype D = Date\nchars hex = digit | "a".."f"\ntype H = closed < H String >\n'
     text += '  by "x"\n  where H(s): s is hex*1..4 otherwise "hex"\n  ok  H("ab")\n  bad H("g")\n'
     rule = parse_schema_file(text).rules["H"]
     assert rule.check(Tagged("H", ("0f",))) is None and rule.check(Tagged("H", ("g",))) == "hex"
@@ -516,9 +516,19 @@ def test_a_runner_answers_lines_outside_its_scope_without_crashing() -> None:
 
 
 def test_three_quotes_are_an_empty_string_and_a_string() -> None:
-    """rules.md §3.2: a string ends at its first unescaped quote."""
-    rule = parse_schema_file(rule_text('s is """a"')).rules["T"]
+    """rules.md §3.2: a string ends at its first unescaped quote, and a blank stands between two parts."""
+    e = load_error(rule_text('s is """a"'))
+    assert e.code == "schema-syntax" and "a blank stands between the parts of a pattern" in e.reason
+    rule = parse_schema_file(rule_text('s is "" "a"')).rules["T"]
     assert rule.check(Tagged("T", ("a",))) is None and rule.check(Tagged("T", ("b",))) == "does not match"
+
+
+@pytest.mark.parametrize("pattern", ['"""a"', 'digit"b"', '"a" (digit)("b")', '"a"*2"b"'])
+def test_the_error_of_a_missing_blank_is_at_the_second_part(pattern: str) -> None:
+    text = rule_text(f"s is {pattern}")
+    e = load_error(text)
+    second = {'"""a"': 2, 'digit"b"': 5, '"a" (digit)("b")': 11, '"a"*2"b"': 5}[pattern]
+    assert (e.code, e.offset) == ("schema-syntax", text.index(pattern) + second)
 
 
 def test_a_capture_range_s_ends_are_programs_worked_out_once() -> None:

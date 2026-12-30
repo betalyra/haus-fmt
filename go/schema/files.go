@@ -234,7 +234,10 @@ func inside(dir, path string) bool {
 // each kind of file keeps its own size limit. root is the directory paths
 // in messages are relative to (spec §13.3, "The root").
 type fileCache struct {
-	root     string
+	root string
+	// entry is the id of the entry file, without ./, when its imports are
+	// read (see entryAgain).
+	entry    string
 	opened   map[string]openResult
 	listings map[string]listing
 	left     budget
@@ -497,6 +500,7 @@ type foundPackage struct {
 //   - the directories from the file's up to the root, the root included,
 //     aren't a package's (package-path: a file outside a package imports no
 //     file inside one), and can be listed to check that (import-not-found);
+//   - the file isn't the entry file again, by its id (import-cycle);
 //   - a file the build hasn't read yet is within MaxFiles (too-many-files);
 //   - the file is opened: a regular file (import-not-found), within its limit
 //     (file-too-large) and that of all the build's files (too-many-files).
@@ -566,6 +570,9 @@ func (c *fileCache) readRelative(module, from string) (*source, error) {
 	if err := c.inPackage(path); err != nil {
 		return nil, err
 	}
+	if err := c.entryAgain(path, last); err != nil {
+		return nil, err
+	}
 	if _, read := c.opened[path]; c.full && !read {
 		return nil, errFiles
 	}
@@ -574,6 +581,28 @@ func (c *fileCache) readRelative(module, from string) (*source, error) {
 		return nil, err
 	}
 	return &source{path: path, text: text}, nil
+}
+
+// entryAgain fails if the file at path, which a walk reached as last, isn't
+// the entry file but has its id: order.schema.haus, beside an entry file
+// order. An import of it is one of the entry file itself (spec §13.3,
+// "Identity"), import-cycle, and it is not read. Without a regular file
+// there, reading says what is wrong.
+func (c *fileCache) entryAgain(path string, last *lastFile) error {
+	if _, read := c.opened[path]; read || relativeID(c.root, path) != c.entry {
+		return nil // the entry file's own path is read, and a cycle of the loader
+	}
+	var fi fs.FileInfo
+	if last != nil {
+		fi = last.before
+	} else if at, err := os.Lstat(path); err == nil {
+		fi = at
+	}
+	if fi == nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	return newError(haus.CodeImportCycle, "%s has the id of the file the build starts from, ./%s, so it is an import of that file itself",
+		c.show(path), c.entry)
 }
 
 // The messages of a walk down a relative import's names; wanted is the
@@ -677,17 +706,18 @@ func entryNames(rel string) error {
 	for name := range strings.SplitSeq(rel, "/") {
 		if !isPathName(name) {
 			return notFound("\"%s\" on the entry file's path is not a name an import can spell (a letter, digit, _ or - first, "+
-				"then letters, digits, _ . -): its types would have no id", quote(name))
+				"then letters, digits, _ . -, no . at the end): its types would have no id", quote(name))
 		}
 	}
 	return nil
 }
 
-// isPathName reports whether name is a path name: [A-Za-z0-9_-][A-Za-z0-9_.-]*.
+// isPathName reports whether name is a path name: [A-Za-z0-9_.-], with no '.'
+// at its start or end (Windows drops one at the end of a file's name).
 func isPathName(name string) bool {
 	for i := 0; i < len(name); i++ {
 		b := name[i]
-		ok := 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '_' || b == '-' || b == '.' && i > 0
+		ok := 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || b == '_' || b == '-' || b == '.' && i > 0 && i < len(name)-1
 		if !ok {
 			return false
 		}

@@ -2,6 +2,36 @@
 // with a new one. Checked by spec/scripts/bugs.ts.
 
 {
+  bug: "Two mistakes in two clauses of one rule: a pattern with too many steps was reported before an ambiguous one of a later clause, as the steps were checked clause by clause",
+  in: [Lean, Blood, Python, Zig],
+  kind: Places,
+  everywhere: ["test-suite/rules/cases/error-order.batch#an ambiguous pattern of a later clause beats the steps of an earlier one", "fuzz/next/src/grammar/two-mistakes.ts#const MISTAKES"],
+},
+{
+  bug: "An entry file `order` that imports `./order` (`order.schema.haus`) gave the types of both files the same ids: the spec didn't say what happens",
+  in: [Spec, Rust],
+  kind: Packages,
+  everywhere: ["test-suite/packages/cases.haus#entry-id-of-an-import", "fuzz/next/src/api/import-lists.ts#const entryIds"],
+},
+{
+  bug: "A stream that starts with `#haus` was read on to the next comma, so a small limit gave `text-too-long` instead of `version-directive`: the spec named no early end there",
+  in: [Spec, TypeScript, Rust, Lean],
+  kind: Limits,
+  everywhere: ["test-suite/stream/limits.cases.haus#a stream of a later version"],
+},
+{
+  bug: "In a set, -2^63 was not found when the integer was worked out from literals (`-9223372036854775807 - 1`)",
+  in: [Go, Swift],
+  kind: ExactNumbers,
+  everywhere: ["test-suite/rules/cases/boundaries.batch#-2^63 worked out from literals is found in a set"],
+},
+{
+  bug: "A word of the rule language where a type belongs (`{ x: digit }`) was read as a type parameter: `unknown-parameter`, not `schema-syntax`",
+  in: [Zig],
+  kind: Grammar,
+  everywhere: ["test-suite/schema/invalid/parameter-open-used.schema.haus#open", "fuzz/next/src/modes/schema-lists.ts#const NOT_PARAMETERS"],
+},
+{
   bug: "A `root` option that names the entry file itself was `import-not-found`, not `import-outside-root`",
   in: [TypeScript, Effect, Go],
   kind: Packages,
@@ -144,7 +174,7 @@
   in: [Rust, Go, Swift, Jvm, Roc],
   kind: ExactNumbers,
   everywhere: [
-    "test-suite/rules/cases/boundaries.batch#-2^63 in a set is an integer of 64 bits",
+    "test-suite/rules/cases/boundaries.batch#-2^63 and 2^63 - 1 in a set are integers of 64 bits",
     "fuzz/src/rule-list.ts#sets",
   ],
 },

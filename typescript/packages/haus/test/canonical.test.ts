@@ -66,8 +66,8 @@ describe("canonical form (spec §12)", () => {
   })
 
   it("escapes U+2028 and U+2029 (spec §12)", () => {
-    expect(c('"a\u{2028}b\u{2029}"')).toBe(String.raw`"a\u{2028}b\u{2029}"`)
-    expect(c('{ "k\u{2028}": 1 }')).toBe(String.raw`{"k\u{2028}":1}`)
+    expect(c(String.raw`"a\u{2028}b\u{2029}"`)).toBe(String.raw`"a\u{2028}b\u{2029}"`)
+    expect(c(String.raw`{ "k\u{2028}": 1 }`)).toBe(String.raw`{"k\u{2028}":1}`)
   })
 })
 

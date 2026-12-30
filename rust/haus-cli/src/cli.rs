@@ -147,7 +147,7 @@ pub enum SchemaCommand {
     ///
     /// A schema loads if its cost is at most 16777216 (spec §14, "The load
     /// cost"). The report is one line for each number, in the format of
-    /// spec/rules.md, Appendix B, sorted: `cost TOTAL ENTRIES PAIRS`; `type ID
+    /// test-suite/rules/formats.md, Appendix B, sorted: `cost TOTAL ENTRIES PAIRS`; `type ID
     /// ENTRIES OPERATIONS` for each type; `argument ID CASE PATH STEPS` for
     /// each text a rule reads, with its steps for each character; and `use
     /// ID K NODES POSITIONS RUNS WIDTH` for each pattern of a rule. For a

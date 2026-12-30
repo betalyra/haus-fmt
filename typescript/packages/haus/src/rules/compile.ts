@@ -26,15 +26,15 @@ export const LIMITS = { tagOperations: 32, caseOperations: 96, steps: 64, digits
 const SIZE = 3
 const INTERVALS = 4
 const PATTERNS = 5
-/** The steps for each character, at the end of step 5. */
-const STEPS = 5.5
-const EXAMPLES = 6
+const STEPS = 6
+const EXAMPLES = 7
 
 /** What a text (`by`, `otherwise`, `@deprecated`) may not hold (rules.md §4.1): controls (C0, DEL, C1), bidirectional controls, U+2028 and U+2029. */
 const NOT_IN_TEXT = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u2028\u2029]/
 
-/** What is wrong with a text that messages show whole (rules.md §4.1), or undefined: a character it may not hold, or its length. */
+/** What is wrong with a text that messages show whole (rules.md §4.1), or undefined: nothing to show, a character it may not hold, or its length. */
 export const textProblem = (s: string): { readonly why: string; readonly long: boolean } | undefined => {
+  if (/^ *$/.test(s)) return { why: "holds no character other than spaces", long: false }
   const bad = NOT_IN_TEXT.exec(s)
   if (bad !== null) return { why: `holds U+${bad[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}, a control character`, long: false }
   return s.length > LIMITS.text && codePoints(s) > LIMITS.text ? { why: `has more than ${LIMITS.text} characters`, long: true } : undefined
@@ -46,7 +46,7 @@ export const textProblem = (s: string): { readonly why: string; readonly long: b
  * An argument of a case, as a binder sees it (rules.md §4.2): a prelude type by its name (`String`, `Int8`, `Bool`),
  * an array or a map, a type name of the schema (which a nested binder takes apart when it is defined directly as a
  * closed variant with one case), any other type (only `_` skips it), or a name the file doesn't define (only in the
- * batch format, which resolves nothing: rules.md Appendix A).
+ * batch format, which resolves nothing: test-suite/rules/formats.md, Appendix A).
  */
 export type Arg =
   | { readonly k: "prelude"; readonly name: string }
@@ -76,7 +76,7 @@ export interface TypeItem {
   readonly rule: Rule | undefined
   /**
    * A name the type's shape reaches, directly or through the types it names, that the file doesn't define (a
-   * type, or a parameter the type doesn't have); only in the batch format, which resolves nothing (rules.md Appendix A).
+   * type, or a parameter the type doesn't have); only in the batch format, which resolves nothing (test-suite/rules/formats.md, Appendix A).
    */
   readonly unresolved?: string | undefined
   /** An example decoded by the type's shape, rules not applied (rules.md §4.4), or why it doesn't decode. */
@@ -693,7 +693,7 @@ const tagName = (value: unknown): string => {
 
 /**
  * Whether a decoded variant value has a payload: a case has one when the type's case takes arguments (a record case
- * `T {}` too). A value of no case of the type (the batch format's `TYPE(s)`, rules.md Appendix A) has one when it
+ * `T {}` too). A value of no case of the type (the batch format's `TYPE(s)`, test-suite/rules/formats.md, Appendix A) has one when it
  * holds more than its tag.
  */
 function hasPayload(value: unknown, { cases, copied }: Pick<TypeItem, "cases" | "copied">): boolean {
@@ -710,13 +710,17 @@ function checkPlace(item: TypeItem, rule: Rule): void {
   if (rule.clauses.length === 0) invalid(`${quoteText(name)} has by "…" and no clause`)
   if (!rule.examples.some((x) => x.ok)) invalid(`${quoteText(name)}: a rule needs at least one ok example`)
   if (!rule.examples.some((x) => !x.ok)) invalid(`${quoteText(name)}: a rule needs at least one bad example`)
+  const tagged = rule.clauses.some((c) => c.k === "tag")
   const seen = new Set<string>()
   for (const c of rule.clauses) {
     const key = c.k === "tag" ? "" : c.binder.tag
     if (seen.has(key)) invalid(c.k === "tag" ? `${quoteText(name)} has two tag clauses` : `two clauses for ${quoteText(name)}(${quoteText(key)})`)
     seen.add(key)
     if (c.k === "tag") continue
-    checkBinder(c.binder, cases.get(c.binder.tag) ?? invalid(`${quoteText(name)} has no case ${quoteText(c.binder.tag)} written in its variant`))
+    const args = cases.get(c.binder.tag) ?? invalid(`${quoteText(name)} has no case ${quoteText(c.binder.tag)} written in its variant`)
+    checkBinder(c.binder, args)
+    // A tag clause rejects every value with a payload (rules.md §4.3).
+    if (tagged && args.length > 0) invalid(`the clause for ${quoteText(c.binder.tag)} is never reached: the tag clause of ${quoteText(name)} rejects every value with a payload`)
   }
 }
 
@@ -724,7 +728,7 @@ function defineType(item: TypeItem, defs: Defs): TypeDef {
   const { name, id, cases, rule } = item
   if (rule === undefined) return { cases, own: undefined, tag: undefined }
   checkPlace(item, rule)
-  // A name the file doesn't define, reached by a ruled type's shape: only in the batch format (rules.md Appendix A).
+  // A name the file doesn't define, reached by a ruled type's shape: only in the batch format (test-suite/rules/formats.md, Appendix A).
   if (item.unresolved !== undefined) invalid(`${quoteText(name)}: its shape reaches ${quoteText(item.unresolved)}, which the file doesn't define`)
   checkText(rule.by, defs)
   // The clauses in source order: each one's checks of a step before the next one's (rules.md §8.1).

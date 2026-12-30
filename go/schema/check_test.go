@@ -9,7 +9,8 @@ import (
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-const checkSchema = `type Line = closed { sku: String, qty: Int32, @deprecated("use qty") count?: Int32 }
+const checkSchema = `import std/time (Date)
+type Line = closed { sku: String, qty: Int32, @deprecated("use qty") count?: Int32 }
 type Shape = < Circle { r: Float64 } | Point Float64 Float64 | @deprecated Old >
 type Root = {
   lines: Array Line,
@@ -19,7 +20,6 @@ type Root = {
   quantity?: Int32,
 }
 type Lines = Stream Line
-import std/time (Date)
 `
 
 func issues(is []schema.Issue) string {

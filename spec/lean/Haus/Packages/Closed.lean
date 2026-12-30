@@ -295,6 +295,9 @@ theorem resolveImport_closed {env : Env} {loadFn : Target → M Loaded} {importe
     apply Triple.bind_look
     split
     · exact Triple.bind_fail fun _ h => h
+    apply Triple.bind_ask
+    split
+    · exact Triple.bind_fail fun _ h => h
     refine Triple.bind (R := fun _ => Closed L) (Triple.mono (hload _ L) (fun _ h => h) (fun _ _ h => h.1)
       (fun _ h => h)) fun _ => ?_
     refine Triple.bind (Keeps.checkNames _) fun _ => ?_

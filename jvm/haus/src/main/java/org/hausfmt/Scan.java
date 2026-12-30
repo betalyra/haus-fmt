@@ -23,7 +23,8 @@ final class Scan {
   static final int C1_LAST_SECOND = 0x9F;
   /**
    * The lead byte of U+2000–U+2FFF. The bidi controls are U+202A–U+202E ({@code E2 80 AA–AE}) and
-   * U+2066–U+2069 ({@code E2 81 A6–A9}).
+   * U+2066–U+2069 ({@code E2 81 A6–A9}); the line and paragraph separators, U+2028 and U+2029
+   * ({@code E2 80 A8–A9}), start with it too.
    */
   static final int BIDI_LEAD = 0xE2;
 
@@ -55,8 +56,8 @@ final class Scan {
 
   /**
    * The bytes that need a closer look in text that may hold any other character (comments, block
-   * strings): control characters but tab and line feed, DEL, and the lead bytes of C1 and bidi
-   * controls.
+   * strings): control characters but tab and line feed, DEL, and the lead bytes of C1 controls and
+   * of bidi controls and line separators.
    */
   static final boolean[] RAW_CHECK = table(DEL, C1_LEAD, BIDI_LEAD);
 
@@ -108,8 +109,8 @@ final class Scan {
 
   /**
    * The code for a character at {@code s[i]} that may not appear raw where it is (spec §4): a
-   * control character other than tab and line feed, a carriage return not followed by a line feed,
-   * or a bidi control; null for any other character.
+   * control character other than tab and line feed, a line or paragraph separator, a carriage
+   * return not followed by a line feed, or a bidi control; null for any other character.
    */
   static ErrorCode rawCharCode(byte[] s, int i, int end) {
     int c = s[i] & 0xFF;
@@ -126,8 +127,9 @@ final class Scan {
       int c1 = i + 1 < end ? s[i + 1] & 0xFF : 0;
       return c1 >= 0x80 && c1 <= C1_LAST_SECOND ? ErrorCode.CONTROL_CHARACTER : null;
     }
-    if (c == BIDI_LEAD && i + 2 < end && isBidi(codePointAt(s, i))) {
-      return ErrorCode.BIDI_CONTROL;
+    if (c == BIDI_LEAD && i + 2 < end) {
+      int cp = codePointAt(s, i);
+      return isBidi(cp) ? ErrorCode.BIDI_CONTROL : isLineSeparator(cp) ? ErrorCode.CONTROL_CHARACTER : null;
     }
     return null;
   }
@@ -136,6 +138,11 @@ final class Scan {
   static boolean isBidi(int cp) {
     return cp >= BIDI_EMBEDDING_FIRST && cp <= BIDI_EMBEDDING_LAST
         || cp >= BIDI_ISOLATE_FIRST && cp <= BIDI_ISOLATE_LAST;
+  }
+
+  /** Whether a code point is the line or paragraph separator, never raw in haus text either (spec §4). */
+  static boolean isLineSeparator(int cp) {
+    return cp == LINE_SEPARATOR || cp == PARAGRAPH_SEPARATOR;
   }
 
   /** Whether a code point is a control character: C0, DEL or C1. */
@@ -148,7 +155,7 @@ final class Scan {
    * the line and paragraph separators.
    */
   static boolean needsEscape(int cp) {
-    return isControl(cp) || isBidi(cp) || cp == LINE_SEPARATOR || cp == PARAGRAPH_SEPARATOR;
+    return isControl(cp) || isBidi(cp) || isLineSeparator(cp);
   }
 
   // ── ASCII classes ──

@@ -679,10 +679,10 @@ T
 00044 1 no 6d32
 00044 2 ok
 
-=== rules -2^63 in a set is an integer of 64 bits, one below it is none
+=== rules -2^63 and 2^63 - 1 in a set are integers of 64 bits
 type T = closed < T Int64 >
   by "test"
-  where T(a): a in {-9223372036854775808, -9223372036854775809, 9223372036854775807, 9223372036854775808} otherwise "m"
+  where T(a): a in {-9223372036854775808, 9223372036854775807} otherwise "m"
   ok  T(-9223372036854775808)
   bad T(0)
 === cases
@@ -696,3 +696,35 @@ type T = closed < T Int64 >
 00045 1 ok
 00045 2 no 6d
 00045 3 no 6d
+
+=== rules -9223372036854775809 in a set for an Int64
+type T = closed < T Int64 >
+  by "test"
+  where T(a): a in {0, -9223372036854775809}
+  ok  T(0)
+  bad T(1)
+=== expected
+00046 load err rule-invalid
+
+=== rules 9223372036854775808 in a set for an Int64
+type T = closed < T Int64 >
+  by "test"
+  where T(a): a in {0, 9223372036854775808}
+  ok  T(0)
+  bad T(1)
+=== expected
+00047 load err rule-invalid
+
+=== rules -2^63 worked out from literals is found in a set
+type T = closed < T String >
+  by "test"
+  where T(s): -9223372036854775807 - 1 in {-9223372036854775808} otherwise "set", len(s) > 0 otherwise "m"
+  ok  T("a")
+  bad T("")
+=== cases
+T 61 "a"
+T
+=== expected
+00048 load ok
+00048 0 ok
+00048 1 no 6d

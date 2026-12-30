@@ -179,9 +179,9 @@ final class RuleParser {
       i = digits(i + 1);
     }
     char next = ch(i);
-    if (SchemaSyntax.isDigit(next) || next == '_' || next == '.' && ch(i + 1) != '.') {
+    if (SchemaSyntax.isWord(next) || next == '.' && ch(i + 1) != '.') {
       throw new Fail(start, ErrorCode.SCHEMA_SYNTAX, "a number of the rule language is 0 or a digit 1-9 followed by digits,"
-          + " with single _ between them" + (fraction ? ", and perhaps a fraction (0.25)" : ""));
+          + " with single _ between them" + (fraction ? ", and perhaps a fraction (0.25)" : "") + ", and a blank before a word");
     }
     if (i - start > MAX_NUMBER) {
       throw new Fail(start, ErrorCode.NUMBER_TOO_LONG, "a number of more than " + MAX_NUMBER + " characters");
@@ -561,6 +561,9 @@ final class RuleParser {
       PFrame top = stack.get(stack.size() - 1);
       int at = c.pos;
       char x = ch(at);
+      if (at == lastEnd && !top.seq.isEmpty() && atPart()) {
+        throw new Fail(at, ErrorCode.SCHEMA_SYNTAX, "a blank stands between the parts of a pattern");
+      }
       if (x == '"') {
         String a = string();
         boolean range = c.pos == lastEnd && s.startsWith("..", c.pos);

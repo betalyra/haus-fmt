@@ -309,9 +309,15 @@ pub fn unshowable(text: []const u8) ?u21 {
     return null;
 }
 
+/// Whether a text says nothing: it is empty or holds only spaces.
+pub fn isBlank(text: []const u8) bool {
+    return std.mem.indexOfNone(u8, text, " ") == null;
+}
+
 /// What is wrong with the text of an attribute, which has the rules of
 /// `by` and `otherwise` (spec §14).
 pub fn textProblem(text: []const u8) ?[]const u8 {
+    if (isBlank(text)) return "nothing but spaces, or no character at all";
     if (unshowable(text) != null) return "a control or bidirectional character or a line separator, which messages can't show";
     if (v.countCodePoints(text) > max_text_length) return "more than 512 characters";
     return null;
@@ -404,8 +410,8 @@ pub const Reader = struct {
 
     /// A `nat` (rules.md §3.2), and with `fraction` a `decnum`: `0`, or a
     /// digit 1–9 and digits with single `_` between them, then maybe `.`
-    /// and digits; not followed by a digit, `_` or a `.` that doesn't start
-    /// `..`.
+    /// and digits; not directly followed by a letter, a digit, `_` or a
+    /// `.` that doesn't start `..`.
     fn number(r: *Reader, fraction: bool) Error!Num {
         const start = r.p.pos;
         const text = r.p.text[0..r.p.end];
@@ -422,7 +428,7 @@ pub const Reader = struct {
         if (i < text.len) {
             const c = text[i];
             const dots = c == '.' and i + 1 < text.len and text[i + 1] == '.';
-            if (std.ascii.isDigit(c) or c == '_' or (c == '.' and !dots)) {
+            if (v.isIdentChar(c) or (c == '.' and !dots)) {
                 var buf: [16]u8 = undefined;
                 return r.fail(i, "a number can't be followed by {s}", .{r.p.found(i, &buf)});
             }
@@ -870,7 +876,10 @@ pub const Reader = struct {
                 try parts.append(r.gpa, idx);
                 const save = r.p.pos;
                 try r.ws();
-                if (r.partStarts()) break;
+                if (r.partStarts()) {
+                    if (r.p.pos == save) return r.fail(save, "a blank stands between the parts of a pattern", .{});
+                    break;
+                }
                 if (r.peek() == '|') {
                     r.p.pos += 1;
                     try r.ws();

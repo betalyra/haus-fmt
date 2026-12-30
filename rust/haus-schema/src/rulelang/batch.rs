@@ -1,5 +1,5 @@
 //! One schema file's rules alone, as the batch format of the differential
-//! runners reads them (spec/rules.md Appendix A): a file is loaded as any
+//! runners reads them (test-suite/rules/formats.md, Appendix A): a file is loaded as any
 //! schema is, but for what a runner leaves out of core §14. Its imports are
 //! read for their syntax only, and an error of core §14 in its types is only
 //! what `=TYPE` lines give; a type that doesn't resolve is left out, and one

@@ -191,7 +191,8 @@ theorem loadType_steps {env : Env} {types : Types} {fuel : Nat} {tbl tbl' : KSta
       | case b conds =>
         obtain ⟨_, _, hf⟩ := bind_ok hf
         split at hf
-        · obtain ⟨bs, _, hf⟩ := bind_ok hf
+        · obtain ⟨_, _, hf⟩ := bind_ok hf -- no payload beside a tag clause
+          obtain ⟨bs, _, hf⟩ := bind_ok hf
           cases hf; exact ⟨_, rfl, by simp [hI]⟩
         · obtain ⟨_, h', _⟩ := bind_ok hf; cases h'
       | tag p msg =>

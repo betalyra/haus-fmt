@@ -48,11 +48,6 @@ def hasRulesField (manifest : List UInt8) : Bool :=
 
 /-! ## The files of a schema, for `Haus.Compiled.load` -/
 
-/-- The part of a type's id before `#` for a file outside a package (core §13.3, "Identity"). -/
-def fileId (base p : Path) : String :=
-  let name := showPath (p.drop base.length)
-  "./" ++ (if name.endsWith ".schema.haus" then (name.dropEnd ".schema.haus".length).toString else name)
-
 /-- The same for a package: `@org/name@1`. -/
 def Class.typeId (c : Class) : String := s!"{c.name}@{majorOf c.version}"
 

@@ -41,7 +41,7 @@
 use crate::locator::{Locator, duplicate};
 use crate::packages::{MANIFEST, MAX_MANIFEST, Manifest, OFFICIAL, SCHEMA, has_manifest};
 use crate::sources::PackageText;
-use crate::{Error, Result, quote, quote_module, shown};
+use crate::{Error, Result, quote, quote_module, shown, syntax};
 use haus::ErrorCode;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -336,6 +336,8 @@ pub struct FileCache {
     resolved: HashMap<(Option<PathBuf>, String), Source>,
     /// The real path of the build's root (spec §13.3, "The root"), if known.
     root: Option<PathBuf>,
+    /// The real path of the entry file, if known.
+    entry: Option<PathBuf>,
 }
 
 /// What a build may still read.
@@ -374,6 +376,20 @@ impl FileCache {
 
     pub(crate) fn set_root(&mut self, root: PathBuf) {
         self.root = Some(root);
+    }
+
+    /// The build starts from the file at `entry` (a real path).
+    pub(crate) fn set_entry(&mut self, entry: PathBuf) {
+        self.entry = Some(entry);
+    }
+
+    /// Fails if the file at `path` (a real path), which is there, has the
+    /// entry file's id ([`same_id`]).
+    fn not_the_entry(&self, path: &Path) -> Result<()> {
+        match (&self.root, &self.entry) {
+            (Some(root), Some(entry)) => same_id(root, entry, path).map_or(Ok(()), Err),
+            _ => Ok(()),
+        }
     }
 
     /// Says that the schema has `files` files, before the next is looked for.
@@ -801,6 +817,14 @@ fn walk_to(module: &str, from: &Path, files: &mut FileCache) -> Result<Source> {
     let path = walk(start, &down, files)?;
     // An application's file doesn't reach into a package: it imports the package by name.
     in_package(&path, root.as_deref(), files)?;
+    #[cfg(unix)]
+    let regular = last.is_regular();
+    #[cfg(not(unix))]
+    let regular = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+    // Without a regular file there, reading it says what is wrong.
+    if regular {
+        files.not_the_entry(&path)?;
+    }
     let shown_path = files.shown(&path);
     let missing = || format!("file not found: {shown_path}");
     #[cfg(unix)]
@@ -885,6 +909,11 @@ mod handle {
     }
 
     impl Last {
+        /// Whether a regular file was seen there.
+        pub(crate) fn is_regular(&self) -> bool {
+            self.seen.st_mode & libc::S_IFMT == libc::S_IFREG
+        }
+
         /// Opens and reads it: a regular file, the one seen, of at most
         /// `limit` bytes; `left` are those the build may still read.
         pub(crate) fn read(self, path: &Path, limit: u64, left: u64) -> Opened {
@@ -893,7 +922,7 @@ mod handle {
             #[cfg(not(test))]
             let _ = path;
             // A link, a directory, a FIFO, a device: never opened.
-            if self.seen.st_mode & libc::S_IFMT != libc::S_IFREG {
+            if !self.is_regular() {
                 return Opened::NotRegular;
             }
             match open_at(&self.dir, &self.name, libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY) {
@@ -1244,21 +1273,14 @@ pub(crate) fn package_of(path: &Path, files: &mut FileCache) -> Result<Option<Fo
 /// that isn't, before the file is read.
 pub(crate) fn entry_names(root: &Path, entry: &Path) -> Result<()> {
     let names = relative(root, entry);
-    match names.components().map(|c| c.as_os_str()).find(|n| !n.to_str().is_some_and(is_path_name)) {
+    match names.components().map(|c| c.as_os_str()).find(|n| !n.to_str().is_some_and(syntax::is_path_name)) {
         None => Ok(()),
         Some(name) => Err(not_found(format!(
             "\"{}\" on the entry file's path is not a name an import can spell (a letter, digit, _ or - first, \
-             then letters, digits, _ . -): its types would have no id",
+             then letters, digits, _ . -, no . at the end): its types would have no id",
             quote(&name.to_string_lossy())
         ))),
     }
-}
-
-/// A name of a path as an import spells it (grammar.ebnf `path_name`): `[A-Za-z0-9_-][A-Za-z0-9_.-]*`.
-fn is_path_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes.next().is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
 /// The id of a file outside packages: its path from `base` (the build's
@@ -1268,6 +1290,21 @@ fn is_path_name(name: &str) -> bool {
 pub(crate) fn relative_id(base: &Path, path: &Path) -> String {
     let id = relative(base, path).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     id.strip_suffix(EXTENSION).map(str::to_owned).unwrap_or(id)
+}
+
+/// The error of an import that reaches the file at `path`, another one than
+/// the entry file at `entry`, if both have one id, their paths from `root`
+/// without `.schema.haus`: `order.schema.haus` beside an entry file `order`.
+/// It is an import of the entry file itself (spec §13.3,
+/// packages.identity.file-prefix), and the file is not read.
+pub(crate) fn same_id(root: &Path, entry: &Path, path: &Path) -> Option<Error> {
+    let id = relative_id(root, path);
+    (path != entry && id == relative_id(root, entry)).then(|| {
+        let path = shown(&relative(root, path));
+        let id = quote(&file_id(id));
+        let reason = format!("{path} has the id of the file the build starts from, {id}: it is an import of that file");
+        Error::new(ErrorCode::ImportCycle, reason)
+    })
 }
 
 /// The id of a file outside packages, as given or built, prefixed with

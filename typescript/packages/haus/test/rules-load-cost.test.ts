@@ -1,7 +1,7 @@
 /**
  * The load cost of a schema (spec §14, rules.md §7.2, §7.3, §9.6): 32 for each entry and P × (P + R) for each use of
  * a pattern, one budget of 2^24 shared by every file a compile loads, packages included, the standard modules not;
- * and anything within it loads quickly. The compile report (rules.md Appendix B) says what a schema costs.
+ * and anything within it loads quickly. The compile report (test-suite/rules/formats.md, Appendix B) says what a schema costs.
  */
 import { describe, expect, it } from "vitest"
 import { HausSchemaFileError, parseSchemaFile, type ModuleResolver } from "../src/index.js"
@@ -40,7 +40,7 @@ describe("the load cost of a schema (spec §14)", () => {
     // An inline record is the same argument only at the same place.
     expect(costOf("type G a = { x: a }\ntype R = { p: G { z: Int }, q: G { z: Int } }")).toBe(`cost ${32 * (3 + 2 * 3 + 11)} 20 0`)
   })
-  it("the report of std/uuid's schema, as rules.md Appendix B has it", async () => {
+  it("the report of std/uuid's schema, as test-suite/rules/formats.md, Appendix B has it", async () => {
     const { STD_UUID_SCHEMA } = await import("../src/official-texts.js")
     expect(compileReport(parseSchemaFile(STD_UUID_SCHEMA))).toBe("argument ./schema#Uuid Uuid $[0] 2\ncost 5408 52 3744\ntype ./schema#Uuid 3 1\nuse ./schema#Uuid 0 46 36 68 1")
   })

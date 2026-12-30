@@ -71,31 +71,3 @@ func keyLength(_ key: String) -> Int {
         isIdentifier(b) ? b.count : quotedLength(b)
     }
 }
-
-/// Appends a scalar as written in the source, with raw U+2028 and U+2029
-/// escaped, which no layout writes raw (spec §11).
-func appendSpelling(_ b: Bytes, to out: inout [UInt8]) {
-    var plain = 0
-    var i = 0
-    while let (at, special) = nextSpecial(b, from: i, to: b.count) {
-        i = at + special.width
-        guard special == .lineSeparator else { continue }
-        out += b[plain..<at]
-        escape(special, at: at, in: b, to: &out)
-        plain = i
-    }
-    out += b[plain...]
-}
-
-/// The characters of what ``appendSpelling(_:to:)`` appends.
-func spellingLength(_ text: [UInt8]) -> Int {
-    text.withUnsafeBufferPointer { b in
-        var n = codePoints(b, from: 0, to: b.count)
-        var i = 0
-        while let (at, special) = nextSpecial(b, from: i, to: b.count) {
-            i = at + special.width
-            if special == .lineSeparator { n += escapeLength(special) - 1 }
-        }
-        return n
-    }
-}

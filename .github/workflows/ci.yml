@@ -195,7 +195,7 @@ jobs:
       - name: Format suite
         working-directory: spec/lean
         run: .lake/build/bin/haus-ref --format-suite ../../test-suite/format
-      # The rules suite (spec/rules.md, Appendix A) through the Lean rule engine; check.ts is plain Node.
+      # The rules suite (test-suite/rules/formats.md, Appendix A) through the Lean rule engine; check.ts is plain Node.
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -298,7 +298,7 @@ jobs:
       - name: Test
         working-directory: typescript
         run: pnpm test
-      # The rule engine on the rules suite (spec/rules.md Appendix A), through the built package (pnpm test builds it).
+      # The rule engine on the rules suite (test-suite/rules/formats.md, Appendix A), through the built package (pnpm test builds it).
       - name: Rules suite
         run: node test-suite/rules/check.ts -- node fuzz/src/rule-runner-ts.ts
       - name: Effect lint (@effect/tsgo)
@@ -457,7 +457,7 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-      # The rules conformance suite (test-suite/rules) through the batch runner (spec/rules.md, Appendix A),
+      # The rules conformance suite (test-suite/rules) through the batch runner (test-suite/rules/formats.md, Appendix A),
       # with the native core, then without.
       - name: Rules suite
         run: |
@@ -613,7 +613,7 @@ jobs:
       - name: Test with the race detector
         if: matrix.go == '1.27.x'
         run: go test -race -short ./...
-      # The rules suite (test-suite/rules, spec/rules.md Appendix A) on the
+      # The rules suite (test-suite/rules, test-suite/rules/formats.md, Appendix A) on the
       # batch runner of the rule engine; check.ts is plain Node.
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         if: matrix.go == '1.27.x'
@@ -753,7 +753,7 @@ jobs:
         run: zig build test -Doptimize=ReleaseSafe --summary all
       - name: Conformance suite (debug)
         run: zig build suite
-      # The rules suite (test-suite/rules, spec/rules.md Appendix A) against the batch runner.
+      # The rules suite (test-suite/rules, test-suite/rules/formats.md, Appendix A) against the batch runner.
       - name: Rules suite
         run: |
           zig build rule-runner -Doptimize=ReleaseSafe

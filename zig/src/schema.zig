@@ -107,14 +107,14 @@ pub fn isPackageName(name: []const u8) bool {
 }
 
 /// A name of an import's path (grammar.ebnf, `path_name`):
-/// `[A-Za-z0-9_-]` then `[A-Za-z0-9_.-]*`, so no `.` or `..` name and no
-/// empty one.
+/// `[A-Za-z0-9_-]` then `[A-Za-z0-9_.-]*`, no `.` at the end, so no
+/// `.` or `..` name and no empty one.
 pub fn isPathName(name: []const u8) bool {
     if (name.len == 0) return false;
     const c = name[0];
     if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-')) return false;
     for (name) |x| if (!(std.ascii.isAlphanumeric(x) or x == '_' or x == '-' or x == '.')) return false;
-    return true;
+    return name[name.len - 1] != '.';
 }
 
 /// Whether `name` is a prelude type (spec §14: schemas can't redefine one).
@@ -479,7 +479,7 @@ pub const Def = struct {
     /// definition itself.
     names: ?*const Def = null,
     /// In the batch runner: it names a type the file doesn't define,
-    /// itself or through others (spec/rules.md, Appendix A).
+    /// itself or through others (test-suite/rules/formats.md, Appendix A).
     unknown: bool = false,
     end: *const Def = undefined,
     /// The rule written after the type's definition (spec/rules.md), as
@@ -572,7 +572,7 @@ pub const Schema = struct {
     lang: ?*const rulelang.FileRules = null,
     /// With `LoadOptions.rule_runner`: the error of core §14 the file has
     /// (an unknown type), which the runner's batch format reports when
-    /// decoding instead of when loading (spec/rules.md, Appendix A).
+    /// decoding instead of when loading (test-suite/rules/formats.md, Appendix A).
     deferred: ?Code = null,
     /// What the named patterns cost, each as a use of its own.
     pattern_uses: std.ArrayList(struct { name: *const Name, cost: rulelang.check.UseCost }) = .empty,
@@ -902,7 +902,7 @@ pub const LoadOptions = struct {
     /// prelude's (§13.3): give `@org/name@N` only for a package's own
     /// `schema.haus`.
     module: []const u8 = "./schema",
-    /// The batch runner of spec/rules.md Appendix A (a testing interface):
+    /// The batch runner of test-suite/rules/formats.md, Appendix A (a testing interface):
     /// imports are read for their syntax only and their names stand for
     /// any value, a type defined twice is `rule-invalid`, and `closed < >`
     /// is no error of its own.
@@ -1020,6 +1020,7 @@ pub const Reader = struct {
             } else if (std.mem.eql(u8, w, "type")) {
                 try r.typedef(null);
             } else if (std.mem.eql(u8, w, "import")) {
+                if (r.items.items.len > 0) return r.fail(.@"schema-syntax", r.p.pos, "an import after a definition: imports come first in a file", .{});
                 try r.import();
             } else if (std.mem.eql(u8, w, "fn")) {
                 var lr = r.lang();
@@ -1113,7 +1114,7 @@ pub const Reader = struct {
         const c = s[0];
         if (!((c >= 'a' and c <= 'z') or (c >= '0' and c <= '9'))) return false;
         for (s) |x| if (!isSegmentChar(x)) return false;
-        return true;
+        return s[s.len - 1] != '.';
     }
 
     /// `@org/name`, in lowercase (spec §13.3).
@@ -1276,10 +1277,10 @@ pub const Reader = struct {
         try r.items.append(r.arena, .{ .type = def });
     }
 
-    /// What can't be a type parameter: `type`, `import`, `closed`, and the
-    /// words of the rule language and its built-in character sets.
+    /// What can't be a type parameter: `type`, `import`, `closed`, `open`
+    /// (kept for a later version), and the words of the rule language and its built-in character sets.
     fn isKeyword(w: []const u8) bool {
-        return std.mem.eql(u8, w, "type") or std.mem.eql(u8, w, "import") or std.mem.eql(u8, w, "closed") or rulelang.syntax.isReserved(w);
+        return std.mem.eql(u8, w, "type") or std.mem.eql(u8, w, "import") or std.mem.eql(u8, w, "closed") or std.mem.eql(u8, w, "open") or rulelang.syntax.isReserved(w);
     }
 
     /// Whether an atom starts at the position (for the arguments of an
@@ -1365,7 +1366,7 @@ pub const Reader = struct {
             if (std.mem.eql(u8, w, "_")) {
                 return r.fail(.@"underscore-type", start, "'_' is not a type: write < > for a variant with any tags, Any for any value, or a type parameter", .{});
             }
-            if (std.mem.eql(u8, w, "type") or std.mem.eql(u8, w, "import")) return r.syntax("a type");
+            if (isKeyword(w)) return r.syntax("a type");
             r.p.pos += w.len;
             return r.newExpr(start, .{ .param = .{ .name = try r.names.intern(w) } });
         }
@@ -1453,6 +1454,7 @@ pub const Reader = struct {
         if (!r.eof() and r.peek() == '|') {
             r.p.pos += 1;
             try r.ws();
+            if (!r.eof() and r.peek() == '>') return r.syntax("a tag or ...Name after '|'");
         }
         var alts: std.ArrayList(Alt) = .empty;
         if (r.eof() or r.peek() != '>') {

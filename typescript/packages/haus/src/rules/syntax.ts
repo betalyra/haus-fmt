@@ -10,7 +10,7 @@
  * parser too. Patterns, expressions and binders nest at most 128 levels
  * (rules.md §7.6), so they are read on the call stack.
  */
-import { codePoints, isDigit, quoteText } from "../chars.js"
+import { codePoints, isDigit, isIdentChar, quoteText } from "../chars.js"
 import { HausSyntaxError, START, type ErrorCode } from "../errors.js"
 import { DEFAULT_LIMITS, Parser } from "../parser.js"
 import type { Value } from "../value.js"
@@ -134,7 +134,7 @@ export type Fail = (code: ErrorCode, reason: string, pos: number) => never
 
 /**
  * The tokens of the rule language from `pos`, read one at a time: the core's blanks and comments between them,
- * its basic strings. A string ends at its first unescaped quote: `"""a"` is `""` then `"a"`, never a block string
+ * its basic strings. A string ends at its first unescaped quote: `"""a"` starts with `""`, never a block string
  * (rules.md §3.2).
  */
 function tokens(text: string, data: Parser, fail: Fail) {
@@ -265,7 +265,7 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
   }
   /**
    * A number of the rule language (rules.md §3.2): no leading zero, at most `MAX_NUMBER` characters as written, and
-   * neither a `_` nor a `.` after it that isn't `..`.
+   * directly after it no letter, digit or `_`, nor a `.` that isn't `..`.
    */
   const number = (): string => {
     const t = peek()
@@ -273,6 +273,7 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     // No regular expression: compiling one takes more stack than may be left inside 128 parentheses.
     if (text[t.at] === "0" && (text[t.at + 1] === "_" || isDigit(text.charCodeAt(t.at + 1)))) syntax("a number has no leading zero")
     if (text[t.end] === "_" || (text[t.end] === "." && text[t.end + 1] !== ".")) syntax("a number is digits with single _ between them, and a fraction with a digit after the '.'")
+    if (isIdentChar(text.charCodeAt(t.end))) syntax("a blank must stand between a number and a word")
     if (t.end - t.at > MAX_NUMBER) fail("number-too-long", `a number of more than ${MAX_NUMBER} characters`, t.at)
     return take().v
   }
@@ -293,8 +294,11 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     const alts: PatAst[] = []
     for (;;) {
       const items: PatAst[] = []
-      do items.push(postfix(primary()))
-      while (startsPrim())
+      for (;;) {
+        items.push(postfix(primary()))
+        if (!startsPrim()) break
+        if (touching()) syntax("a blank must stand between two parts of a pattern")
+      }
       alts.push(items.length === 1 ? items[0]! : { k: "seq", items })
       if (!is("|")) return alts.length === 1 ? alts[0]! : { k: "alt", items: alts }
       take()

@@ -115,6 +115,10 @@ func checkAttributes(_ attrs: [Attribute], _ unknown: inout [Attribute]) throws(
                     a.pos, .attributeArguments,
                     #"@deprecated takes at most one argument, a string: @deprecated("use email")"#)
             }
+            if isBlankText(text) {
+                throw SchemaFailure(
+                    a.pos, .attributeArguments, "the text of @deprecated is empty: write @deprecated alone, or advice")
+            }
             why = text
         }
         if let c = unshowable(why) {
@@ -142,6 +146,9 @@ let maxTextLength = 512
 func isTooLongText(_ text: String) -> Bool {
     text.utf8.count > maxTextLength && codePoints(in: text.utf8) > maxTextLength
 }
+
+/// Whether such a text says nothing: it is empty, or only spaces.
+func isBlankText(_ text: String) -> Bool { text.utf8.allSatisfy { $0 == ASCII.space } }
 
 /// The first character of such a text that it must not hold.
 func unshowable(_ text: String) -> Unicode.Scalar? {
@@ -177,11 +184,11 @@ func packageOf(_ module: String) -> String {
 }
 
 /// Whether `name` is a package name: `@org/name`, each part lowercase
-/// letters, digits, `-`, `.` and `_`, starting with a letter or digit, at
-/// most 214 characters (spec §13.3).
+/// letters, digits, `-`, `.` and `_`, starting with a letter or digit and not
+/// ending in `.`, at most 214 characters (spec §13.3).
 func isPackageName(_ name: String) -> Bool {
     func segment(_ s: Substring) -> Bool {
-        guard let first = s.utf8.first, isLower(first) || isDigit(first) else { return false }
+        guard let first = s.utf8.first, isLower(first) || isDigit(first), s.utf8.last != ASCII.dot else { return false }
         return s.utf8.allSatisfy {
             isLower($0) || isDigit($0) || $0 == ASCII.minus || $0 == ASCII.dot || $0 == ASCII.underscore
         }

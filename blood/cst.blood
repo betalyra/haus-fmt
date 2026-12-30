@@ -143,6 +143,8 @@ priv fn cst_comment_char(mut c: CstCursor, data: [u8]) fails { Error } {
         c.adv1()
     } else if is_control(cp) {
         fail Error.at("control-character", c.line, c.col, "raw control character in a comment")
+    } else if is_separator(cp) {
+        fail Error.at("control-character", c.line, c.col, "raw line or paragraph separator in a comment")
     } else if is_bidi(cp) {
         fail Error.at("bidi-control", c.line, c.col, "raw bidirectional control in a comment")
     } else {
@@ -313,6 +315,9 @@ priv fn cst_checked_char(mut c: CstCursor, data: [u8], mut out: std.bytes.Bytes,
     let cp = utf8_decode(data, c.pos)
     if is_control(cp) {
         fail Error.at("control-character", c.line, c.col, "raw control character in ${what}")
+    }
+    if is_separator(cp) {
+        fail Error.at("control-character", c.line, c.col, "raw line or paragraph separator in ${what}")
     }
     if is_bidi(cp) {
         fail Error.at("bidi-control", c.line, c.col, "raw bidirectional control in ${what}")

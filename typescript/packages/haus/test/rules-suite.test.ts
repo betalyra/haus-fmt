@@ -4,7 +4,7 @@
  * are byte for byte the live files (test-suite/rules/check.ts), which this
  * library has built in (official.test.ts), so the suite's cases run on the
  * built-in modules and packages, imported as any schema imports them. Every
- * case of `cases/NAME.batch` (rules.md Appendix A) is decoded with
+ * case of `cases/NAME.batch` (test-suite/rules/formats.md, Appendix A) is decoded with
  * `Schema.decodeValue` (whole values with `Schema.decode`) and must give the
  * verdict and the message of its expected output; every `ok` example decodes
  * and every `bad` example fails (rules.md §10). std/time's types are built

@@ -148,8 +148,8 @@ describe("format: pretty (default)", () => {
     expect(parse(format([value]).replace(/[ \t]+$/gm, ""))).toEqual(value)
   })
 
-  it("escapes U+2028 and U+2029 in every layout, also in a kept spelling (spec §11)", () => {
-    const src = '{ "k\u{2028}": "a\u{2029}", b: "x\u{2028}\\ny" }'
+  it("writes U+2028 and U+2029 as escapes in every layout, also in a kept spelling (spec §11)", () => {
+    const src = String.raw`{ "k\u{2028}": "a\u{2029}", b: "x\u{2028}\ny" }`
     const { values, comments } = parseDocument(src)
     for (const style of ["pretty", "compact", "minimised"] as const) {
       for (const out of [format(values, { style, source: src, comments }), format(parseAll(src), { style })]) {

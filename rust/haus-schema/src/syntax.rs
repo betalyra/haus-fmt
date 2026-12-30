@@ -302,7 +302,7 @@ pub fn parse(text: &str) -> Result<File, Error> {
 }
 
 /// [`parse`] for the batch format of the rule language's differential
-/// runners (spec/rules.md Appendix A), which reports no error of core §14
+/// runners (test-suite/rules/formats.md, Appendix A), which reports no error of core §14
 /// when it loads a file: the first one of the file as it is written comes
 /// beside it. An import of no type is no import (grammar.ebnf).
 pub(crate) fn parse_for_rules(text: &str) -> Result<(File, Option<Fail>), Error> {
@@ -395,7 +395,7 @@ const ATTRIBUTE_PAREN: &str = "'(' right after the attribute's name, without a s
 const SPREAD_ONE_WORD: &str = "the type name right after '...' (...Name is one word)";
 const ITEM: &str = "'type', 'import', 'chars', 'fn' or 'pattern'";
 const NOT_A_PATH: &str = "a file path: ./ or ../ (repeated), then names of A-Z, a-z, 0-9, _, . and - that don't \
-                          start with '.', with one '/' between them and none at the end";
+                          start or end with '.', with one '/' between them and none at the end";
 
 /// What the parser stopped at, for messages.
 fn found(rest: &str) -> String {
@@ -410,7 +410,8 @@ fn found(rest: &str) -> String {
 
 // ── grammar ──────────────────────────────────────────────────
 
-const KEYWORDS: [&str; 3] = ["type", "import", "closed"];
+/// The words of schema files, no type parameters: `open` is kept for later (grammar `param`).
+const KEYWORDS: [&str; 4] = ["type", "import", "closed", "open"];
 
 /// The deepest nesting of parentheses, records and variants in a type (as in every binding).
 const MAX_TYPE_NESTING: usize = 128;
@@ -531,6 +532,10 @@ impl<'t> Parser<'t> {
             match self.peek(|_| true) {
                 Some("type") => types.push(self.typedef(attrs)?),
                 _ if !attrs.is_empty() => return self.fail("'type' after the attributes"),
+                Some("import") if !types.is_empty() || !self.rules.definitions.is_empty() => {
+                    let reason = "the imports come first: move this one above the definitions";
+                    return Err((pos, Code::SchemaSyntax, reason.into()));
+                }
                 Some("import") => {
                     self.skip("import".len())?;
                     imports.push(self.import(pos)?);
@@ -787,9 +792,9 @@ impl<'t> Parser<'t> {
         let pos = self.at;
         self.skip(1)?;
         let (mut cases, mut spreads) = (vec![], vec![]);
-        // Where the last `|` between two cases is: one after the last case is a mistake.
-        let mut bar = None;
-        self.eat("|")?;
+        // Where the last `|` is: a case follows each, also the one before the first case.
+        let start = self.at;
+        let mut bar = self.eat("|")?.then_some(start);
         loop {
             let attrs = self.attributes()?;
             let pos = self.at;
@@ -863,7 +868,7 @@ fn arguments(inner: &str) -> Result<Vec<Value>, haus::SyntaxError> {
 
 /// Whether `module` is a path (grammar `path`): `./` or one or more `../`,
 /// then names, each starting with `[A-Za-z0-9_-]` and made of
-/// `[A-Za-z0-9_.-]`, separated by single `/`s.
+/// `[A-Za-z0-9_.-]` with no `.` at its end, separated by single `/`s.
 pub fn is_path(module: &str) -> bool {
     let names = match module.strip_prefix("./") {
         Some(rest) => Some(rest),
@@ -875,11 +880,16 @@ pub fn is_path(module: &str) -> bool {
             rest
         }
     };
-    let name = |n: &str| {
-        n.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-    };
-    names.is_some_and(|names| names.split('/').all(name))
+    names.is_some_and(|names| names.split('/').all(is_path_name))
+}
+
+/// Whether `name` is a name of a path (grammar `path_name`): `[A-Za-z0-9_.-]`,
+/// with no `.` at its start or end (Windows drops one at the end of a file's name).
+pub(crate) fn is_path_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 /// The `//` lines at the end of `above`, the text above a line (no blank line in between).

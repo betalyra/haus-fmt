@@ -1,4 +1,4 @@
-//! Tag clauses (spec/rules.md §4.3, §7.4, §9) and `import` ending a definition (§3).
+//! Tag clauses (spec/rules.md §4.3, §7.4, §9) and imports (§3).
 
 mod common;
 
@@ -74,8 +74,8 @@ fn probe_unused_named_pattern() {
 }
 
 #[test]
-fn probe_import_ends_a_named_pattern() {
-    loads(&probe("pattern p = \"a\"\nimport std/time (Date)", "upper lower"));
+fn probe_import_after_a_named_pattern() {
+    fails(&probe("pattern p = \"a\"\nimport std/time (Date)", "upper lower"), Code::Syntax, "the imports come first");
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn place_of_tag_clauses() {
     fails("type C = (< >) by \"g\" where tag is upper ok A bad B", Code::Invalid, "variant");
     // Beside case clauses, on an open or a closed variant.
     let r = loads(
-        "type T = closed < T String | A | B > by \"g\" where tag is \"A\" | \"B\" where T(s): s is \"a\" ok A bad T(\"a\")",
+        "type T = closed < T String | A | B > by \"g\" where tag is \"A\" | \"B\" where A: 1 > 0 ok A bad T(\"a\")",
     );
     assert!(r.check_tag("T", "A").is_ok());
     assert!(r.check_tag("T", "T").is_err());
@@ -163,13 +163,13 @@ fn tag_clause_operations() {
     // Each clause by itself: beside this one, a case clause has all of its own 96.
     let both = |terms: usize| {
         format!(
-            "type T = < T String | U > by \"t\" where tag is upper {{x: \"\"}} \
-             where T(s): len(s){} > 0 ok U bad T(\"a\")",
+            "type T = < T | U > by \"t\" where tag is upper {{x: \"\"}} \
+             where T: 0{} > 0 ok U bad T",
             " + 1".repeat(terms)
         )
     };
-    loads(&both(94));
-    fails(&both(95), Code::TooLarge, "a case clause takes more than 96 operations");
+    loads(&both(95));
+    fails(&both(96), Code::TooLarge, "a case clause takes more than 96 operations");
 }
 
 #[test]
@@ -215,13 +215,15 @@ fn checking_a_tag_is_an_is_without_length_first() {
 }
 
 #[test]
-fn a_value_with_a_payload_meets_the_tag_clause_first() {
-    let r = loads(
-        "type T = closed < T String > by \"t\"
-           where tag is upper otherwise \"no payload\"
-           where T(s): s is \"a\" otherwise \"never\"
-           ok T(\"a\") bad T(\"b\")",
-    );
+fn a_value_with_a_payload_is_rejected_by_the_tag_clause() {
+    let rule =
+        |tag: &str, case: &str| format!("type T = closed < T String | U > by \"t\" {tag} {case} ok U bad T(\"b\")");
+    let tag = "where tag is upper otherwise \"no payload\"";
+    // A clause for the case could never be reached (§4.3), in either order.
+    let case = "where T(s): s is \"a\"";
+    fails(&rule(tag, case), Code::Invalid, "never reached");
+    fails(&rule(case, tag), Code::Invalid, "never reached");
+    let r = loads(&rule(tag, "where U: 1 > 0"));
     assert_eq!(r.check("T", "a").unwrap_err().message, "no payload");
     assert_eq!(r.check("T", "b").unwrap_err().message, "no payload");
 }
@@ -262,8 +264,10 @@ fn imports() {
     ] {
         fails(&format!("{import}\n{}", probe("", "upper lower")), Code::Syntax, "");
     }
-    // `import` ends a pattern, a named pattern's conditions, and a clause's.
-    loads(&format!("pattern p = {{x: \"a\"}} where x == \"a\",\nimport std/time (Date)\n{}", probe("", "upper lower")));
+    // `import` ends a pattern, a named pattern's conditions, and a clause's: an error there, as imports come first.
+    let late =
+        format!("pattern p = {{x: \"a\"}} where x == \"a\",\nimport std/time (Date)\n{}", probe("", "upper lower"));
+    fails(&late, Code::Syntax, "the imports come first");
     fails(&probe("", "upper import"), Code::Syntax, "");
     fails("type T = closed < T String > by \"t\" where T(import): 1 == 1 ok T(\"a\") bad T(\"b\")", Code::Syntax, "");
     fails("fn f(import) = 1", Code::Syntax, "reserved");

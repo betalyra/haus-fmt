@@ -61,7 +61,7 @@ def codePoint (c : Char) : String :=
 def describe : Text → String
   | [] => "end of input"
   | '\n' :: _ => "line break"
-  | c :: _ => if isRawControl c || isBidi c || isLineSep c then codePoint c else s!"'{c}'"
+  | c :: _ => if isRawControl c || isBidi c then codePoint c else s!"'{c}'"
 
 def expect (c : Char) (code : Code) (what : String) : P Unit := do
   match ← get with

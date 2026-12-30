@@ -260,9 +260,9 @@ Some()
 
 ## string-line-break
 
-*Syntax.* A raw line break inside a `"…"` string.
+*Syntax.* A raw line feed inside a `"…"` string. A raw carriage return there, also one directly before a line feed, is `control-character` (§4).
 
-**Reported at:** The line break.
+**Reported at:** The line feed.
 
 ```haus
 "a
@@ -273,7 +273,7 @@ b"
 
 ## control-character
 
-*Syntax.* A raw control character (C0, DEL, C1) in a string, block string or comment, where it could change what a terminal shows. A raw tab is allowed in block strings and comments, not in `"…"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16).
+*Syntax.* A raw control character (C0, DEL, C1), or a raw line or paragraph separator (U+2028, U+2029), in a string, block string or comment, where it could change what a terminal or an editor shows. A raw tab is allowed in block strings and comments, not in `"…"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16).
 
 **Reported at:** The character.
 
@@ -503,7 +503,7 @@ For example: parse("1, 2"): two values where one is expected.
 
 ## stream-truncated
 
-*Streams.* In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6).
+*Streams.* In strict mode, a stream ended without a comma after its last value, so the last value may be cut off (§6).
 
 **Reported at:** The end of the stream. A source that fails is reported with its own error, not this one (§6).
 
@@ -741,7 +741,7 @@ For example: `type R0 = { f0: Int }`, then `type R1 = { ...R0, f1: Int }` and so
 
 ## attribute-arguments
 
-*Schema files.* An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute.
+*Schema files.* An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters, not empty or only spaces, and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute.
 
 **Reported at:** The attribute's `@`. *(Informative, §8.)*
 
@@ -837,14 +837,14 @@ type A = Money
 
 *Imports.* An import names a type the module doesn't have, or no type at all.
 
-**Reported at:** The type's name in the import. *(Informative, §8.)*
+**Reported at:** The type's name in the import, or the closing `)` when it names none. *(Informative, §8.)*
 
 ```haus-schema
 import std/time (Data)
 type A = Int
 ```
 
-**Fix:** Import a type the module defines; the message lists them.
+**Fix:** Import a type the module defines; the message lists the first of them.
 
 ## duplicate-import
 
@@ -880,7 +880,7 @@ type A = Address
 
 For example: import @acme/geo (LatLng), with no package @acme/geo given to the build.
 
-**Fix:** Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).
+**Fix:** Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (packages.md §2).
 
 ## import-outside-root
 
@@ -907,13 +907,13 @@ type A = Money
 
 ## import-cycle
 
-*Imports.* Schema files import each other in a cycle.
+*Imports.* Schema files import each other in a cycle, or an import reaches a file with the entry file's id: `./order` from an entry file `order` (§13.3).
 
 **Reported at:** The import that closes the cycle, at its `import`. *(Informative, §8.)*
 
 For example: a.schema.haus imports ./b, and b.schema.haus imports ./a.
 
-**Fix:** Move the shared types to a file both import.
+**Fix:** Move the shared types to a file both import, or give the entry file a name that ends in `.schema.haus`.
 
 ## duplicate-package
 
@@ -927,7 +927,7 @@ For example: @acme/ids 1.4.0 given as the bundle of @acme/orders and 1.2.0 in th
 
 ## package-manifest
 
-*Imports.* A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
+*Imports.* A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or, in the package layer 0.x, a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
 
 **Reported at:** The import that reaches the package; the message names the manifest. A package given by its directory: no place. *(Informative, §8.)*
 
@@ -967,7 +967,7 @@ For example: an imported common.schema.haus of 3 MiB.
 
 ## too-many-files
 
-*Imports.* A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together.
+*Imports.* A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries (packages.md §2), or directories to look names up in with more than 1,048,576 entries together.
 
 **Reported at:** The import that reaches one file or byte too many, or the folder. *(Informative, §8.)*
 
@@ -977,7 +977,7 @@ For example: a schema whose imports reach 300 files.
 
 ## type-mismatch
 
-*Decoding and encoding.* A value of another kind than the type accepts: a string for an `Int`, an array for a record, a tag that isn't `True` or `False` for a `Bool`. Decoders never convert between kinds (§15).
+*Decoding and encoding.* A value of another kind than the type accepts: a string for an `Int`, an array for a record. (`Bool`, `Maybe` and `Result` are closed variants: another tag is `unknown-tag`, and another payload `wrong-payload`.) Decoders never convert between kinds (§15).
 
 **Reported at:** The value (§15): `$.items[2]`. For a std/time type, any value that isn't its tag around one string, at the value (`Date(1)` at `$`).
 
@@ -1106,7 +1106,7 @@ type Root = { on: Date }
 
 ## invalid-secret
 
-*Decoding and encoding.* A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only.
+*Decoding and encoding.* A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place, and its message at most the secret's own type, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only.
 
 **Reported at:** The secret itself, never a place inside it.
 
@@ -1196,9 +1196,9 @@ Read as self-describing JSON:
 
 ## unpaired-surrogate
 
-*JSON.* A JSON string with half of a UTF-16 surrogate pair, raw or as `\uD800`. I-JSON forbids them, and they are no Unicode characters (§16).
+*JSON.* A JSON string with a `\u` escape for half of a UTF-16 surrogate pair (`\uD800`). I-JSON forbids them, and they are no Unicode characters (§16). A raw one, in a host string, is `invalid-utf8` (§4).
 
-**Reported at:** `$`, with the line and column of the escape's backslash, or of the raw character.
+**Reported at:** `$`, with the line and column of the escape's backslash.
 
 Read as self-describing JSON:
 
@@ -1328,7 +1328,7 @@ type Root = < Ok Int | Empty >
 
 ## no-json-form
 
-*JSON.* A value or type that has no JSON form: a string with an unpaired surrogate, a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form.
+*JSON.* A value or type that has no JSON form: a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form.
 
 **Reported at:** The value's place when writing or reading; in a schema file, a warning at the case's tag (§14).
 

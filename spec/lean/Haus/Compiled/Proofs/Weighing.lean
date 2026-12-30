@@ -611,9 +611,12 @@ theorem pats_at : ∀ n, PatsAt n
       exact At.bind (h.prep _ _) (Nat.le_refl _) fun p t _ => At.bind (h.parts d #[p] t) (Nat.le_refl _) fun ps u _ => group_at (f := .seq) (fun _ => rfl) (by omega)
     · intro d acc s
       unfold parts
-      refine At.bind ws_at (Nat.zero_le _) fun _ t _ => At.get ?_
+      refine At.get (At.bind ws_at (Nat.zero_le _) fun _ t _ => At.get ?_)
       split
-      · exact At.bind (h.prep _ _) (Nat.zero_le _) fun p _ _ => At.last (h.parts _ _ _) (by have := partsWorth_push (ps := acc) (p := p); omega) fun _ => Nat.le_add_right _ _
+      · dsimp only
+        split
+        · exact .expected_bind
+        exact At.bind (h.prep _ _) (Nat.zero_le _) fun p _ _ => At.last (h.parts _ _ _) (by have := partsWorth_push (ps := acc) (p := p); omega) fun _ => Nat.le_add_right _ _
       · exact .pure (by omega)
     · intro d s
       unfold prep
@@ -978,7 +981,9 @@ theorem items_at (n : Nat) : ∀ (k : Nat) (f : File) (s : St), At (itemsWeight 
     split
     · trivial
     split
-    · exact At.bind adv_any (Nat.zero_le _) fun _ _ _ => At.bind importDef_at (Nat.zero_le _) fun i _ _ => next _ _ (by rw [pushI]; omega)
+    · split
+      · exact .fail_bind
+      exact At.bind adv_any (Nat.zero_le _) fun _ _ _ => At.bind importDef_at (Nat.zero_le _) fun i _ _ => next _ _ (by rw [pushI]; omega)
     split
     · exact At.bind adv_any (Nat.zero_le _) fun _ _ _ => At.bind fnDef_at (Nat.zero_le _) fun d _ _ => next _ _ (by rw [push]; omega)
     split

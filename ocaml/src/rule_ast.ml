@@ -93,9 +93,12 @@ let plain_text s =
     i >= String.length s
     ||
     let c = Utf8.decode s i in
-    (not (Utf8.is_control c || Utf8.is_bidi c || c = 0x2028 || c = 0x2029)) && go (i + Utf8.length_of_lead (Char.code s.[i]))
+    (not (Utf8.is_control c || Utf8.is_bidi c || Utf8.is_separator c)) && go (i + Utf8.length_of_lead (Char.code s.[i]))
   in
   go 0
+
+(* Such a text says nothing: it is empty, or only spaces. *)
+let blank_text s = String.for_all (( = ) ' ') s
 
 let max_text = 512
 let long_text s = String.length s > max_text && Utf8.length s > max_text

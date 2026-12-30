@@ -548,11 +548,10 @@ impl<'a> Exprs<'a> {
             }
             Expr::InSet(a, set) => {
                 let elements = set.iter().map(|l| match (k(*a), l) {
-                    (Kind::Int, Lit::Num(n)) if n.fraction.is_none() => Some(match n.as_element() {
-                        Some(n) => Operand::Int(n),
-                        // It equals no integer.
-                        None => self.builder.number(&n.text()),
-                    }),
+                    // One beyond 64 bits is an error of a later step (`value_at`).
+                    (Kind::Int, Lit::Num(n)) if n.fraction.is_none() => {
+                        Some(Operand::Int(n.as_element().unwrap_or_default()))
+                    }
                     (Kind::Text, Lit::Str(s)) => Some(self.builder.text(s)),
                     (Kind::Compared(t), Lit::Num(n)) if t.takes(n) => Some(self.builder.number(&n.text())),
                     _ => None,
@@ -746,6 +745,12 @@ impl<'a> Exprs<'a> {
                 condition(code.op(Op::InRange(on[0].operand, on[1].operand, on[2].operand), &on, None))
             }
             Expr::InSet(a, set) => {
+                if v(a).interval.is_some() {
+                    let beyond = |l: &&Lit| matches!(l, Lit::Num(n) if n.as_element().is_none());
+                    if let Some(Lit::Num(n)) = set.iter().find(beyond) {
+                        code.unfit(format!("the literal {} of a set doesn't fit 64 bits", quote(&n.text())));
+                    }
+                }
                 let op = Op::InSet(v(a).operand, self.sets[i]);
                 condition(code.count(op, &[v(a)], set_operations(set.len()), None))
             }

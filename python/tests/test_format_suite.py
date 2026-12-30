@@ -151,8 +151,7 @@ def test_layout(case: Case, style: Style) -> None:
     assert "\r" not in out
     assert haus.format(out, style=style, **options) == out
     assert same_values(out, text)
-    if style != "pretty":
-        assert not re.search("[\\u2028\\u2029]", out)  # raw only in comments, which only pretty keeps
+    assert not re.search("[\\u2028\\u2029]", out)
 
 
 @pytest.mark.parametrize("case", CASES, ids=ids)

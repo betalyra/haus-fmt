@@ -242,15 +242,26 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
     refine ⟨rfl, rfl, fun lam ρ hl => ?_, iff_true_intro ivFits_none⟩
     simp only [Op.run, nodeInl, Inl.eval, ← (hX a ha).val lam ρ hl, plain_isTrue]; rfl
   | set a ls s =>
-    rw [hn] at op h hv hw
+    rw [hn] at h hv hw
     have ha : a ∈ (RNode.set a ls s).kids := by simp [RNode.kids]
-    refine op (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha)
+    -- Its literals are checked first.
+    obtain ⟨c1, c2, c3⟩ := checkSet_prog (v := vals[a]!) hP hw
+    simp only [nodeValue] at h
+    obtain ⟨k1, k2, k3, k4⟩ := op_prog c1 (o := .set vals[a]! s ls.size)
+      (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact Nat.lt_of_lt_of_le (hv a ha) c2.1)
       (by obtain ⟨S, _, h1, _⟩ := hw; exact ⟨S, h1⟩) h
-      (fun L _ hK b hb => by simp only [Op.operands, List.mem_singleton] at hb; subst hb; exact hK a ha) fun slot X _ hX _ => ?_
-    refine ⟨rfl, rfl, fun lam ρ hl => ?_, iff_true_intro ivFits_none⟩
-    rw [set_plain hD.tabs hw (get := ((P'.sem D.psets lam)[·]!)) (ok hl (op_prog hP (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha)
-      (by obtain ⟨S, _, h1, _⟩ := hw; exact ⟨S, h1⟩) h).1 _ (hX a ha).lt)]
-    simp only [nodeInl, Inl.eval, (hX a ha).val lam ρ hl]; rfl
+    have hle := c2.trans k2
+    unfold NodeOk NodeFits
+    rw [hn]
+    refine ⟨k1, hle, lt_of_getElem? k3.choose_spec.1, fun L _ hK => .of_op k3 (fun b hb => ?_), _, by rw [k4, c3, and_assoc], fun slot X _ hX hx => ?_⟩
+    · simp only [Op.operands, List.mem_singleton] at hb; subst hb; exact (hK a ha).le hle
+    · have hX' := (hX a ha).le hP k1 hle
+      have den : Den D κ ι A P' r (nodeInl call str slot X (.set a ls s)) := by
+        refine Den.op k1 k3 rfl rfl (fun _ => rfl) fun lam ρ hl => ?_
+        rw [set_plain hD.tabs hw (get := ((P'.sem D.psets lam)[·]!)) (ok hl k1 _ hX'.lt)]
+        simp only [nodeInl, Inl.eval, hX'.val lam ρ hl]; rfl
+      rw [hx, den.iv, (hX a ha).iv]
+      exact ⟨den, and_iff_left ivFits_none⟩
   | and a b | or a b =>
     rw [hn] at op h hv
     refine op (by simpa [Op.operands, RNode.kids] using hv) (by exact trivial) h
@@ -430,6 +441,13 @@ theorem nodeValue_orgs {P P' : Prog} {slots vals : Array Nat} {free : Bool} {n :
     · exact absurd h3 hn
     · rw [h3] at hk; cases hk
   | slot _ | name _ | paren _ | call _ _ => cases h; exact ho
+  | set a ls s =>
+    simp only [nodeValue] at h
+    refine ho.grow hP hl fun u o' hu hn hk => ?_
+    rcases op_only h u hu with h3 | h3
+    · rw [(checkSet_same P vals[a]! D.psets[s]?).1] at h3; exact absurd h3 hn
+    · rw [h3] at hk; cases hk
+      exact ⟨fun _ _ _ he => (by cases he), fun _ _ he => (by cases he)⟩
   | ite c a b =>
     obtain ⟨h1, h2, h3, h4⟩ := hite c a b rfl
     refine ho.grow hP hl fun u o' hu hn hk => ?_
@@ -529,6 +547,11 @@ theorem nodeValue_args {psets : Array PSet} {strs : Array (String × Nat)} {P P'
   | num d => exact old (by simp) (num_only h)
   | str id => exact old (by simp) (add_only h)
   | slot _ | name _ | paren _ | call _ _ => cases h; exact fun v _ hv _ => hv
+  | set a ls s =>
+    simp only [nodeValue] at h
+    have := op_only h
+    rw [(checkSet_same P vals[a]! psets[s]?).1] at this
+    exact old (by simp) this
   | dflt i d id =>
     simp only [nodeValue] at h
     intro v j hv hj

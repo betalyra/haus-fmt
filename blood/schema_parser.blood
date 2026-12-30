@@ -63,7 +63,7 @@ priv fn valid_pkg_segment(s: str) -> bool {
         return false
     }
     let b0 = s.byte(0)
-    if !(sp_is_lower(b0) || is_digit_byte(b0)) {
+    if !(sp_is_lower(b0) || is_digit_byte(b0)) || s.byte(s.len() - 1) == '.' {
         return false
     }
     for i in 1..s.len() {
@@ -132,7 +132,7 @@ priv fn valid_rel_path(s: str) -> bool {
     }
     for i in idx..parts.len() {
         let seg = parts[i]
-        if seg.is_empty() || !is_path_name_start(seg.byte(0)) {
+        if seg.is_empty() || !is_path_name_start(seg.byte(0)) || seg.byte(seg.len() - 1) == '.' {
             return false
         }
         for j in 0..seg.len() {
@@ -232,7 +232,7 @@ priv fn sp_atom_starts(c: Cursor, data: [u8]) -> bool {
         true
     } else if sp_is_lower(b) || b == '_' {
         let w = rule_peek_word(c, data)
-        !(w == "import" || is_rule_word(w))
+        !(w == "import" || w == "open" || is_rule_word(w))
     } else {
         false
     }
@@ -296,6 +296,8 @@ priv fn sp_atom(mut c: Cursor, data: [u8], depth: u64) -> SchemaTy fails { Error
             }
         } else if w == "_" {
             fail Error.at("underscore-type", p.line, p.col, "'_' is no type: write < > for any tags, Any for any value, or use a parameter")
+        } else if w == "open" {
+            fail Error.at("schema-syntax", p.line, p.col, "open is kept for later versions: it is no type parameter")
         } else if is_rule_word(w) || is_builtin_set(w) {
             fail Error.at("schema-syntax", p.line, p.col, "${quote_text(w)} is a word of the rule language, no type parameter")
         } else {
@@ -393,12 +395,14 @@ priv fn sp_variant(mut c: Cursor, data: [u8], depth: u64, closed: bool) -> Schem
     sp_open_level(c, depth)?
     cursor_adv1(mut c)
     skip_ws(mut c, data)?
-    if sp_at(c, data, '|') {
+    // `< | >` is an error: a tag or a spread follows a bar.
+    let bar = sp_at(c, data, '|')
+    if bar {
         cursor_adv1(mut c)
         skip_ws(mut c, data)?
     }
     let alts: Vec<SchemaAlt> = []
-    if sp_at(c, data, '>') {
+    if !bar && sp_at(c, data, '>') {
         cursor_adv1(mut c)
     } else {
         while true {
@@ -550,7 +554,7 @@ priv fn sp_typedef(mut c: Cursor, data: [u8], seq: u64) -> SchemaDef fails { Err
     while true {
         skip_ws(mut c, data)?
         if !cursor_eof(c) && (sp_is_lower(cursor_peek(c, data)) || cursor_peek(c, data) == '_')
-            && !(sp_at_word(c, data, "type") || sp_at_word(c, data, "import") || sp_at_word(c, data, "closed"))
+            && !(sp_at_word(c, data, "type") || sp_at_word(c, data, "import") || sp_at_word(c, data, "closed") || sp_at_word(c, data, "open"))
         {
             let pp = sp_pos(c)
             let w = parse_word(mut c, data)
@@ -721,6 +725,9 @@ pub fn parse_schema_bytes(data: [u8]) -> SchemaFile fails { Error } {
     let seq: u64 = 0
     while !cursor_eof(c) {
         if sp_at_word(c, data, "import") {
+            if seq > 0 {
+                sp_syntax(c, "the imports come first: move this one before the definitions of the file")?
+            }
             imports.push(sp_import(mut c, data)?)
             skip_ws(mut c, data)?
         } else if sp_at(c, data, '@') || sp_at_word(c, data, "type") {

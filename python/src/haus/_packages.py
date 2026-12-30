@@ -188,6 +188,8 @@ class Sources:
         spec §13.3); a file's is `./` and its path without `.schema.haus` (`./lib/address`). Each text is at most
         1 MiB (`file-too-large`)."""
         texts = dict(files or {})
+        # A schema from text has the id of a file schema.schema.haus at the root (packages.identity.text-schema).
+        entry = ResolvedModule("", TEXT_SCHEMA_ID, schema)
         check_size(schema)
         for name, text in texts.items():
             check_size(text, escape(name))
@@ -208,14 +210,14 @@ class Sources:
                 raise FileNotFoundError(f"file not found: {escape(path)} (not among the files given)")
             if (known := read_already.get(path)) is not None:
                 return known
+            # A file's id starts with `./` (spec §13.3, "Identity"): never a package's or a standard module's.
+            if (id := f"./{path.removesuffix(EXTENSION)}") == entry.id:
+                return entry
             if len(read_already) + 1 >= MAX_FILES:  # the entry is one of them
                 raise too_many_files()
-            # A file's id starts with `./` (spec §13.3, "Identity"): never a package's or a standard module's.
-            read_already[path] = r = ResolvedModule(path, f"./{path.removesuffix(EXTENSION)}", text, None, path)
+            read_already[path] = r = ResolvedModule(path, id, text, None, path)
             return r
 
-        # A schema from text has the id of a file schema.schema.haus at the root (packages.identity.text-schema).
-        entry = ResolvedModule("", TEXT_SCHEMA_ID, schema)
         return Sources(entry, _walk(entry, read))
 
     def with_package(self, *packages: Package) -> Sources:

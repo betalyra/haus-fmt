@@ -78,11 +78,11 @@ extension HausError {
         ///
         /// Reported at: The opening quote.
         case unterminatedString = "unterminated-string"
-        /// `string-line-break`: A raw line break inside a `"…"` string.
+        /// `string-line-break`: A raw line feed inside a `"…"` string. A raw carriage return there, also one directly before a line feed, is `control-character` (§4).
         ///
-        /// Reported at: The line break.
+        /// Reported at: The line feed.
         case stringLineBreak = "string-line-break"
-        /// `control-character`: A raw control character (C0, DEL, C1) in a string, block string or comment, where it could change what a terminal shows. A raw tab is allowed in block strings and comments, not in `"…"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16).
+        /// `control-character`: A raw control character (C0, DEL, C1), or a raw line or paragraph separator (U+2028, U+2029), in a string, block string or comment, where it could change what a terminal or an editor shows. A raw tab is allowed in block strings and comments, not in `"…"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16).
         ///
         /// Reported at: The character.
         case controlCharacter = "control-character"
@@ -162,7 +162,7 @@ extension HausError {
         ///
         /// Reported at: The end of the input; `$` when decoding with a type.
         case notOneValue = "not-one-value"
-        /// `stream-truncated`: In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6).
+        /// `stream-truncated`: In strict mode, a stream ended without a comma after its last value, so the last value may be cut off (§6).
         ///
         /// Reported at: The end of the stream. A source that fails is reported with its own error, not this one (§6).
         case streamTruncated = "stream-truncated"
@@ -242,7 +242,7 @@ extension HausError {
         ///
         /// Reported at (informative): A definition, an instance or a pattern that brings the cost above the budget; which one may differ.
         case schemaTooLarge = "schema-too-large"
-        /// `attribute-arguments`: An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute.
+        /// `attribute-arguments`: An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters, not empty or only spaces, and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute.
         ///
         /// Reported at (informative): The attribute's `@`.
         case attributeArguments = "attribute-arguments"
@@ -276,7 +276,7 @@ extension HausError {
         case unknownModule = "unknown-module"
         /// `unknown-import`: An import names a type the module doesn't have, or no type at all.
         ///
-        /// Reported at (informative): The type's name in the import.
+        /// Reported at (informative): The type's name in the import, or the closing `)` when it names none.
         case unknownImport = "unknown-import"
         /// `duplicate-import`: The same type name is imported twice.
         ///
@@ -298,7 +298,7 @@ extension HausError {
         ///
         /// Reported at (informative): The import, at its `import`.
         case importVersion = "import-version"
-        /// `import-cycle`: Schema files import each other in a cycle.
+        /// `import-cycle`: Schema files import each other in a cycle, or an import reaches a file with the entry file's id: `./order` from an entry file `order` (§13.3).
         ///
         /// Reported at (informative): The import that closes the cycle, at its `import`.
         case importCycle = "import-cycle"
@@ -306,7 +306,7 @@ extension HausError {
         ///
         /// Reported at (informative): No place: the message names the package and where each copy was given.
         case duplicatePackage = "duplicate-package"
-        /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
+        /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or, in the package layer 0.x, a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).
         ///
         /// Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
         case packageManifest = "package-manifest"
@@ -322,11 +322,11 @@ extension HausError {
         ///
         /// Reported at (informative): The import that reaches the file; none for a text given in code.
         case fileTooLarge = "file-too-large"
-        /// `too-many-files`: A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together.
+        /// `too-many-files`: A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries (packages.md §2), or directories to look names up in with more than 1,048,576 entries together.
         ///
         /// Reported at (informative): The import that reaches one file or byte too many, or the folder.
         case tooManyFiles = "too-many-files"
-        /// `type-mismatch`: A value of another kind than the type accepts: a string for an `Int`, an array for a record, a tag that isn't `True` or `False` for a `Bool`. Decoders never convert between kinds (§15).
+        /// `type-mismatch`: A value of another kind than the type accepts: a string for an `Int`, an array for a record. (`Bool`, `Maybe` and `Result` are closed variants: another tag is `unknown-tag`, and another payload `wrong-payload`.) Decoders never convert between kinds (§15).
         ///
         /// Reported at: The value (§15): `$.items[2]`. For a std/time type, any value that isn't its tag around one string, at the value (`Date(1)` at `$`).
         case typeMismatch = "type-mismatch"
@@ -358,7 +358,7 @@ extension HausError {
         ///
         /// Reported at: The string: `$[0]` for `Date("2026-02-30")`.
         case invalidTime = "invalid-time"
-        /// `invalid-secret`: A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only.
+        /// `invalid-secret`: A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place, and its message at most the secret's own type, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only.
         ///
         /// Reported at: The secret itself, never a place inside it.
         case invalidSecret = "invalid-secret"
@@ -390,9 +390,9 @@ extension HausError {
         ///
         /// Reported at: `$`, with the line and column of the token found or of the end of the text; a number that breaks off (`1.`) at its first character (§8). In JSON Lines, the line is the stream's.
         case jsonSyntax = "json-syntax"
-        /// `unpaired-surrogate`: A JSON string with half of a UTF-16 surrogate pair, raw or as `\uD800`. I-JSON forbids them, and they are no Unicode characters (§16).
+        /// `unpaired-surrogate`: A JSON string with a `\u` escape for half of a UTF-16 surrogate pair (`\uD800`). I-JSON forbids them, and they are no Unicode characters (§16). A raw one, in a host string, is `invalid-utf8` (§4).
         ///
-        /// Reported at: `$`, with the line and column of the escape's backslash, or of the raw character.
+        /// Reported at: `$`, with the line and column of the escape's backslash.
         case unpairedSurrogate = "unpaired-surrogate"
         /// `haus-json-form`: JSON that isn't self-describing JSON (§16.2): a text without the envelope `{"_haus": 1, "_value": …}`, an envelope with other members, a bare number, `true`, `null`, an object with other members, a `_rec` that isn't an object, an `_args` that isn't a non-empty array.
         ///
@@ -426,7 +426,7 @@ extension HausError {
         ///
         /// Reported at: The member: `$.x`.
         case unexpectedMember = "unexpected-member"
-        /// `no-json-form`: A value or type that has no JSON form: a string with an unpaired surrogate, a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form.
+        /// `no-json-form`: A value or type that has no JSON form: a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form.
         ///
         /// Reported at: The value's place when writing or reading; in a schema file, a warning at the case's tag (§14).
         case noJsonForm = "no-json-form"
@@ -558,13 +558,13 @@ extension HausError.Code {
         case .ruleTooLarge: "Write the pattern so that fewer alternatives stay open at once (put what they share first, count from the start), or use fewer conditions; the message names the limit."
         case .ruleExample: "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects."
         case .unknownModule: "Fix the module's name; a former standard module is now a package, which the message names."
-        case .unknownImport: "Import a type the module defines; the message lists them."
+        case .unknownImport: "Import a type the module defines; the message lists the first of them."
         case .duplicateImport: "Import each name once."
         case .importUnavailable: "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types."
-        case .importNotFound: "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2)."
+        case .importNotFound: "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (packages.md §2)."
         case .importOutsideRoot: "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package."
         case .importVersion: "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range."
-        case .importCycle: "Move the shared types to a file both import."
+        case .importCycle: "Move the shared types to a file both import, or give the entry file a name that ends in `.schema.haus`."
         case .duplicatePackage: "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in."
         case .packageManifest: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version."
         case .packagePath: "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too."

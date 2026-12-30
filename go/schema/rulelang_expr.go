@@ -774,6 +774,9 @@ func (b *opBuilder) compile(f *flat, vars []int32) (int32, *fail) {
 			case xDefault:
 				v = b.op(n.op, vars[n.a], n.b, 0, at)
 			case xSet:
+				if b.values[own[n.a]].kind == kdInt {
+					b.checkSet(&b.c.sets[n.b], at)
+				}
 				v = b.op(n.op, own[n.a], b.c.sets[n.b].same, 0, at)
 			case xNeg, xNot, xLen:
 				v = b.op(n.op, own[n.a], 0, 0, at)
@@ -794,6 +797,17 @@ func (b *opBuilder) checkInt(v int32, pos int) {
 	x := &b.values[v]
 	if x.from == fromLiteral && x.kind == kdInt && !b.c.lits.list[x.a].fits {
 		b.overflows(pos)
+	}
+}
+
+// checkSet notes an element beyond 64 bits of a set that an integer is
+// looked up in at pos (§6.5).
+func (b *opBuilder) checkSet(s *ruleSet, pos int) {
+	for _, e := range s.elements {
+		if _, ok := b.c.lits.list[e.lit].element(); !ok {
+			b.c.later(pos, "a literal of a set that doesn't fit 64 bits")
+			return
+		}
 	}
 }
 
@@ -893,9 +907,10 @@ func (b *opBuilder) fold(v *value, xs []int32) {
 	x := &b.values[xs[0]]
 	switch {
 	case v.op == xSet:
-		// Literals are equal when they are one.
+		// Literals are equal when they are one; an integer worked out, by its value.
 		for _, e := range b.c.sets[v.b].elements {
-			if x.from == fromLiteral && e.lit == x.a || x.from == fromOp && b.c.lits.list[e.lit].fits && b.c.lits.list[e.lit].i == x.result {
+			n, ok := b.c.lits.list[e.lit].element()
+			if x.from == fromLiteral && e.lit == x.a || x.from == fromOp && ok && n == x.result {
 				v.result = 1
 			}
 		}

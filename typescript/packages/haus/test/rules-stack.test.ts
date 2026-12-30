@@ -2,7 +2,7 @@
  * The stack that loading a schema needs (rules.md §7.6, core §14, "The work of loading"): what is written nests 128
  * levels at most, and chains of references of any length are not followed on the stack. Every shape is loaded in a
  * worker thread with half of Node's default stack (984 KiB), called from 200 frames deep: each must load or reach
- * its error, never the engine's RangeError. Loaded twice: alone (the batch format, rules.md Appendix A, examples run), and as a schema file
+ * its error, never the engine's RangeError. Loaded twice: alone (the batch format, test-suite/rules/formats.md, Appendix A, examples run), and as a schema file
  * (`compileSchemaFile`, the load of every schema). Runs the built package (dist/), as a worker can't load the
  * TypeScript sources.
  */

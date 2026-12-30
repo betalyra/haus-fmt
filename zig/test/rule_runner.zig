@@ -1,4 +1,4 @@
-//! The batch runner of the rule language (spec/rules.md, Appendix A):
+//! The batch runner of the rule language (test-suite/rules/formats.md, Appendix A):
 //!
 //!   haus-rule-runner DIR N
 //!

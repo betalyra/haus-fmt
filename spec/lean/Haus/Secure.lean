@@ -24,6 +24,14 @@ theorem parse_controls (h : parse L input = .ok vs) :
     ∀ c ∈ input, isRawControl c = true → c = '\t' ∨ c = '\n' ∨ c = '\r' :=
   (parse_sound L input vs h).controls
 
+/--
+A2: an accepted input contains no raw line or paragraph separator (U+2028,
+U+2029), so no text after one, in a comment say, can look like data on a line
+of its own.
+-/
+theorem parse_noLineSep (h : parse L input = .ok vs) : ∀ c ∈ input, isLineSep c = false :=
+  (parse_sound L input vs h).noLineSep
+
 /-- A2: every carriage return in an accepted input is directly followed by a line feed. -/
 theorem parse_crlf (h : parse L input = .ok vs) :
     ∀ pre post, input = pre ++ '\r' :: post → post.head? = some '\n' :=

@@ -250,7 +250,7 @@ fn a_length_is_that_of_the_canonical_form_and_two() {
         "T { a: { b: T(1, 2) } }",
         "T({ a: 1 }, 2)",
         "Some(Some({}))",
-        "[\"\u{2028}\\u{0}\\n\\\"\\\\é😀\"]",
+        "[\"\\u{2028}\\u{0}\\n\\\"\\\\é😀\"]",
         "{ \"é\": 0xFF, \"\": 1E+05 }",
     ];
     for text in texts {
@@ -332,8 +332,8 @@ fn a_part_keeps_the_limits_it_was_built_with() {
     // A value parsed: its own length, not that of its text.
     let spaced = parsed("[ 1 , /* two */ 2 ]");
     at_limit(9, |l| Value::array_with(vec![spaced.clone()], l));
-    let raw = parsed("\"\u{2028}\"");
-    at_limit(4 + 8 + 2, |l| Value::array_with(vec![raw.clone()], l));
+    let zeros = parsed("\"\\u{002028}\"");
+    at_limit(4 + 8 + 2, |l| Value::array_with(vec![zeros.clone()], l));
 }
 
 /// A value at the limit is read back minimised, as a document and in a stream.

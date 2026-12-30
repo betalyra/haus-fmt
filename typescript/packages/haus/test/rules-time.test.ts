@@ -1,6 +1,6 @@
 /**
- * The rule language on one schema file (the batch format's load, rules.md
- * Appendix A): std/time's rules (test-suite/rules/schemas/std-time.schema.haus)
+ * The rule language on one schema file (the batch format's load,
+ * test-suite/rules/formats.md, Appendix A): std/time's rules (test-suite/rules/schemas/std-time.schema.haus)
  * on every case of std-time.test.ts, loaded by the batch format's loader,
  * accepting and rejecting as the built-in std/time does (from the live
  * schema), and the load checks of rules.md §8.
@@ -135,7 +135,7 @@ describe("rules: load checks", () => {
     rejects(T("s is digit*").replace(' bad T("")', ' ,bad T("")'), "schema-syntax", "no comma after an example's last value")
     // The shape by the core grammar: a leading bar is fine; after a bar comes a new case, a tag.
     accepts('type T = closed <| T String > by "t" where T(s): s is "x" ok T("x") bad T("y")')
-    accepts("type E = closed <| >\ntype F = < >")
+    rejects("type E = closed <| >\ntype F = < >", "schema-syntax", "after '|'")
     for (const shape of ["< T St|ring >", "< T Str|ing >", "< t String >", "< T String | >", "< T closed >", "< T (String >"]) {
       rejects(`type T = closed ${shape}`, "schema-syntax", "")
     }
@@ -285,8 +285,10 @@ describe("rules: the Lean clean room's decisions (phase 1)", () => {
     const withIs = accepts(`pattern two = {n: digit*2 in 0..99} where n <= 12\n${T('s is two otherwise "m0"', "12", "13")}`)
     expect(checkRule(withIs, "T", "13")).toContain(": m0")
   })
-  it("no blank needed before a keyword", () => {
-    accepts(T('s is {n: digit in 0..5}otherwise "m1", n in 0..5otherwise "m2", 2in 1..3', "3", "7"))
+  it("no blank needed before a keyword, except after a number", () => {
+    accepts(T('s is {n: digit in 0..5}otherwise "m1", n in 0..(5)otherwise "m2", (2)in 1..3', "3", "7"))
+    rejects(T("n in 0..5otherwise \"m\""), "schema-syntax", "between a number and a word")
+    rejects(T("2in 1..3"), "schema-syntax", "between a number and a word")
   })
   it("a named pattern 128 levels deep loads, and so does its use", () => {
     accepts(`pattern e = ${"(".repeat(128)}"x"${")".repeat(128)}\n${T("s is e", "x", "y")}`)
@@ -454,12 +456,10 @@ describe("rules: numbers, binders, tag patterns, examples", () => {
 })
 
 describe("rules: import (rules.md §3)", () => {
-  it("ends a named pattern, its conditions and a type's examples", () => {
-    accepts(`pattern p = "a"\nimport std/time (Date)\n`)
-    accepts(`pattern p = "a" | "b" import std/time (Date)\n`)
-    rejects(`pattern p = "a" where len(x) > 0\nimport std/time (Date)\n`, "rule-invalid", "x is not defined")
-    accepts(`pattern p = {c: lower} where len(c) == 1,\nimport @haus-fmt/money@1 (Currency, Money,)\n${T("s is p", "a", "ab")}`)
-    accepts(`${T('s is "a"', "a", "b")}\nimport ./common (Thing)`)
+  it("comes first: after a definition it is an error at the import", () => {
+    accepts(`import std/time (Date)\nimport ./common (Thing)\n${T('s is "a"', "a", "b")}`)
+    for (const before of [`pattern p = "a"\n`, `pattern p = "a" | "b" `, `pattern p = {c: lower} where len(c) == 1,\n`, `chars c = "a"\n`, `fn f(x) = x\n`, `${T('s is "a"', "a", "b")}\n`])
+      rejects(`${before}import std/time (Date)\n`, "schema-syntax", "imports come first")
     rejects(`import std/time Date`, "schema-syntax", "expected '('")
     rejects(`import (Date)`, "schema-syntax", "expected a module")
     rejects(`import std/time (date)`, "schema-syntax", "expected a type name")
