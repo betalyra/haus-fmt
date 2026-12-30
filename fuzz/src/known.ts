@@ -43,6 +43,7 @@ export const KNOWN: readonly Known[] = [
   { finding: "a binder of n names, as in binder/wide/rule-load", bindings: ["lean"], cells: ["binder/wide/rule-load/conditions"] },
   { finding: "captures limited only after the work", bindings: ["lean"], cells: ["pattern/wide/rule-load/captures"], fullOnly: true },
   { finding: "loading a pattern of n positions takes n² steps, which its load cost pays for: in pure Python they are most of the time", bindings: ["python"], cells: ["is/wide/check"] },
+  { finding: "the same n² steps, which take about as long as is judged at all", bindings: ["ocaml"], cells: ["is/wide/check"], unsteady: true },
   { finding: "the test helper for whole values (rust/haus-build/examples/rule_compile.rs) writes out the arguments and names of each copied case", bindings: ["roc"], cells: ["spread/fan/decode/arguments", "spread/fan/decode/names"] },
   { finding: "a jump of about a second at some size, once, in the memory allocator of macOS; linear below and above it", bindings: ["roc"], cells: ["field/deep/decode"], unsteady: true },
   { finding: "a body copied for each instance, which the load cost pays for: in pure Python a slow machine meets the time limit of --quick before the budget", bindings: ["python"], cells: ["generic/fan/schema-load"], unsteady: true },

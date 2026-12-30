@@ -8,8 +8,9 @@ import { type Complete, derivations, ofSize, share, sizeUpTo, upTo } from "../sr
 import { read } from "../src/grammar/read.ts"
 import { conditions, patterns } from "../src/grammar/rule-lists.ts"
 import { brokenTypes, schemaTypes, wrongFiles } from "../src/grammar/schema-types.ts"
+import { LOOKED_FOR, typeErrors } from "../src/grammar/type-errors.ts"
 import { readGrammar } from "../src/grammar/w3c.ts"
-import { unexplained, withWords } from "../src/grammar/words.ts"
+import { CONDITIONS, unexplained, withWords } from "../src/grammar/words.ts"
 import { grammar, grammarText } from "./spec.ts"
 
 const counts = <A>(list: Complete<A>, from: number, to: number) => Array.map(Array.range(from, to), (n) => sizeUpTo(list, n))
@@ -19,7 +20,11 @@ const codesOf = (c: TextCase) => (c.expected._tag === "Wrong" ? c.expected.codes
 describe("the grammar as data", () => {
   it("has each definition, and none twice", () => {
     assert.strictEqual(Record.size(grammar), 86)
-    assert.deepStrictEqual(Array.filter(Record.keys(grammar), (name) => /_\d$/.test(name)), [])
+    assert.deepStrictEqual(readGrammar('a ::= "x" b ::= "y" a ::= "z"'), Result.fail({ near: "a ::=" }))
+  })
+  it("has each definition that the code names: a new name there would quietly find nothing", () => {
+    const named = [...LOOKED_FOR, ...Array.flatMap(CONDITIONS, (c) => [c.of, ...(c.inside === undefined ? [] : [c.inside])])]
+    assert.deepStrictEqual(Array.filter(named, (name) => !Record.has(grammar, name)), [])
   })
   it("says of each definition how to write it: a new one needs tokens, or words in words.ts", () => {
     assert.deepStrictEqual(unexplained(grammar), [])
@@ -153,6 +158,13 @@ describe("what is expected", () => {
     assert.deepStrictEqual(codes[" = < A | B >\n"], [])
     assert.deepStrictEqual(codes[" = < ...R >\n"], ["invalid-spread"])
     assert.deepStrictEqual(codes[" a = Maybe a\n"], [])
+  })
+  it("of a record's fields, its own and copied ones", () => {
+    const errors = (type: string) => Result.getOrThrow(Result.map(read(grammar, "type")(type), typeErrors({ names: { Int: { arity: 0 }, R: { arity: 0, fields: ["a"] } }, self: "T", params: [] })))
+    assert.deepStrictEqual(errors("{ a : Int , b : Int , ...R }"), ["duplicate-field"])
+    assert.deepStrictEqual(errors("{ a : Int , a ? : Int }"), ["duplicate-field"])
+    assert.deepStrictEqual(errors("{ ...R , ...R }"), ["duplicate-field"])
+    assert.deepStrictEqual(errors("{ b : { a : Int } , ...R }"), [])
   })
   it("of each edit, which says what it did", () => {
     const edits = Array.filter(all(brokenTexts(grammar), 1), (c) => String.startsWith('"1"')(c.mistake ?? ""))

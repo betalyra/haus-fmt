@@ -38,8 +38,12 @@ const attempt = Effect.fn("attempt")(function* (others: Others, more: { readonly
 const pidsBeside = (file: string) => Effect.map(read(`${file}.pids`), (s) => Array.getSomes(Array.map(String.split(String.trim(s), " "), Number.parse)))
 const waitForPids = (file: string) =>
   pidsBeside(file).pipe(Effect.filterOrFail((pids) => pids.length === 2, () => "not yet"), Effect.retry(Schedule.spaced("20 millis")), Effect.timeout("20 seconds"))
+/** A killed process is there until the system has cleared it away: an end is waited for, 5 s at most. */
 const bothAre = (alive: boolean, pids: ReadonlyArray<number>) =>
-  Effect.map(Effect.flatMap(Processes, (p) => Effect.forEach(pids, p.isAlive, { concurrency: 1 })), (are) => assert.deepStrictEqual(are, [alive, alive]))
+  Effect.flatMap(Processes, (p) => Effect.forEach(pids, p.isAlive, { concurrency: 1 })).pipe(
+    Effect.repeat({ until: (are) => alive || !Array.contains(are, true), schedule: Schedule.spaced("20 millis"), times: 250 }),
+    Effect.map((are) => assert.deepStrictEqual(are, [alive, alive])),
+  )
 const isThere = (file: string) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(file))
 
 /** Every way a runner can be broken: what the findings say, and other limits for it. */

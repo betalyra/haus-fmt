@@ -224,8 +224,10 @@ export function series(b: Binding, mode: Mode, f: Family, s: Settings, sizes: Si
 
 /** What the modes run by default, and what `--quick` does: the CI setting. */
 export const sizesOf = (quick: boolean): Sizes => {
-  const max = quick ? MI : 8 * MI
-  return { min: quick ? 256 * 1024 : 64 * 1024, max, budget: Math.max(64 * 1024, max / 4) }
+  // A quick run of a slow binding stops long before 4 MiB, once two steps were judged (`enough`): only the fast ones, which
+  // have too little work to judge in 1 MiB, go on.
+  const max = quick ? 4 * MI : 8 * MI
+  return { min: quick ? 256 * 1024 : 64 * 1024, max, budget: quick ? 512 * 1024 : 2 * MI }
 }
 
 export const settingsOf = (matrix: boolean, quick: boolean): Settings => ({

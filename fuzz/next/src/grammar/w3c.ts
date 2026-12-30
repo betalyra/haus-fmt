@@ -1,5 +1,5 @@
 /** Reads spec/grammar.ebnf, written in the W3C's notation (as in the XML spec), as data. */
-import { Array, Data, Option, Order, pipe, Record, Result, String } from "effect"
+import { Array, Data, Option, pipe, Record, Result, String } from "effect"
 
 /** What a definition says. `row` names one way through it, as the coverage table shows it: `prep: "?"`. */
 export type Expr = Data.TaggedEnum<{
@@ -49,8 +49,8 @@ const sequence = (parts: ReadonlyArray<Expr>): Expr =>
     onNonEmpty: (some) => Array.reduce(Array.reverse(Array.initNonEmpty(some)), Array.lastNonEmpty(some), (rest, first) => Expr.Then({ first, rest })),
   })
 
-/** Reads the right side of a definition; `of` is its name and `refer` finds the definition that a name means here. */
-const reader = (of: string, refer: (name: string) => string) => {
+/** Reads the right side of a definition; `of` is its name. */
+const reader = (of: string) => {
   const source = (from: Tokens, to: Tokens): string => Array.join(Array.dropRight(from, to.length), " ")
   const optional = (what: string, expr: Expr): Expr =>
     Expr.Choice({ options: [{ row: `${of}: with ${what}`, expr }, { row: `${of}: without ${what}`, expr: Expr.Nothing() }] })
@@ -67,7 +67,7 @@ const reader = (of: string, refer: (name: string) => string) => {
     if (/^["']./.test(token)) return Result.succeed([Expr.Text({ text: String.slice(1, -1)(token) }), rest])
     if (/^#x/.test(token)) return Result.succeed([Expr.Text({ text: character(token) }), rest])
     if (/^\[/.test(token)) return Result.succeed([Expr.Chars({ set: setOf(token) }), rest])
-    if (/^[A-Za-z_]/.test(token)) return Result.succeed([Expr.Ref({ name: refer(token) }), rest])
+    if (/^[A-Za-z_]/.test(token)) return Result.succeed([Expr.Ref({ name: token }), rest])
     return Result.fail(near(tokens))
   }
 
@@ -105,30 +105,16 @@ const reader = (of: string, refer: (name: string) => string) => {
     Result.flatMap(choice(tokens), ([expr, rest]) => (Array.isReadonlyArrayEmpty(rest) ? Result.succeed(expr) : Result.fail(near(rest))))
 }
 
-/**
- * The definitions by their names. The grammar has two called `field`, of data and of types: the second is `field_2`, and
- * a name means the definition that is nearest to where it is used.
- */
+/** The definitions by their names, of which none is there twice. */
 export const readGrammar = (text: string): Result.Result<Grammar, NotAGrammar> => {
   const tokens = tokensOf(text)
   const starts = Array.getSomes(Array.map(tokens, (t, i) => (t === "::=" ? Option.some(i - 1) : Option.none())))
   const names = Array.map(starts, (i) => tokens[i] ?? "")
-  const keys = Array.map(names, (name, k) => {
-    const earlier = Array.countBy(Array.take(names, k), (n) => n === name)
-    return earlier === 0 ? name : `${name}_${earlier + 1}`
-  })
-  const refer = (k: number) => (name: string): string =>
-    pipe(
-      Array.zip(names, keys),
-      Array.map(([n, key], i) => ({ n, key, away: Math.abs(i - k) })),
-      Array.filter((d) => d.n === name),
-      Array.sortWith((d) => d.away, Order.Number),
-      Array.head,
-      Option.match({ onNone: () => name, onSome: (d) => d.key }),
-    )
-  const definitions = Array.map(keys, (key, k) => {
+  const definitions = Array.map(names, (name, k) => {
     const body = Array.drop(Array.take(tokens, starts[k + 1] ?? tokens.length), (starts[k] ?? 0) + 2)
-    return Result.map(reader(key, refer(k))(body), (expr) => [key, expr] as const)
+    return Array.contains(Array.take(names, k), name)
+      ? Result.fail({ near: `${name} ::=` })
+      : Result.map(reader(name)(body), (expr) => [name, expr] as const)
   })
   return Result.map(Result.all(definitions), Record.fromEntries)
 }
