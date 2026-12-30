@@ -17,7 +17,7 @@ pnpm start                         # builds the haus packages, then runs src/mai
 pnpm typecheck                     # tsc 7.1 with the haus content mapper
 ```
 
-`pnpm start` runs `tsx` with the content mapper's hook, which lets Node import
+`pnpm start` runs `tsx` with `@haus-fmt/import`'s loader hook, which lets Node import
 `.haus` files. To run `tsx` yourself, load the hook too. Plain `tsx src/main.ts`
 fails with `Unknown file extension ".haus"`:
 

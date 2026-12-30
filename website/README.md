@@ -1,43 +1,14 @@
-# Astro Starter Kit: Minimal
+# haus-fmt.org
+
+The website: the landing page, the [docs](https://haus-fmt.org/docs) and the [playground](https://haus-fmt.org/play), built with [Astro](https://astro.build) and Starlight.
 
 ```sh
-pnpm create astro@latest -- --template minimal
+pnpm install
+pnpm dev        # the site on localhost:4321
+pnpm build      # to dist/
+pnpm preview    # the built site
 ```
 
-> 🧑‍🚀 **Seasoned astronaut?** Delete this file. Have fun!
-
-## 🚀 Project Structure
-
-Inside of your Astro project, you'll see the following folders and files:
-
-```text
-/
-├── public/
-├── src/
-│   └── pages/
-│       └── index.astro
-└── package.json
-```
-
-Astro looks for `.astro` or `.md` files in the `src/pages/` directory. Each page is exposed as a route based on its file name.
-
-There's nothing special about `src/components/`, but that's where we like to put any Astro/React/Vue/Svelte/Preact components.
-
-Any static assets, like images, can be placed in the `public/` directory.
-
-## 🧞 Commands
-
-All commands are run from the root of the project, from a terminal:
-
-| Command                   | Action                                           |
-| :------------------------ | :----------------------------------------------- |
-| `pnpm install`             | Installs dependencies                            |
-| `pnpm dev`             | Starts local dev server at `localhost:4321`      |
-| `pnpm build`           | Build your production site to `./dist/`          |
-| `pnpm preview`         | Preview your build locally, before deploying     |
-| `pnpm astro ...`       | Run CLI commands like `astro add`, `astro check` |
-| `pnpm astro -- --help` | Get help using the Astro CLI                     |
-
-## 👀 Want to learn more?
-
-Feel free to check [our documentation](https://docs.astro.build) or jump into our [Discord server](https://astro.build/chat).
+- The docs are the files in [`../docs`](../docs), and the specification is read from [`../spec`](../spec) ([`src/content.config.ts`](src/content.config.ts)). Edit them there.
+- The sidebar is in [`astro.config.mjs`](astro.config.mjs): a new page needs an entry.
+- `docs/errors.md` is generated from `spec/errors.haus` by `spec/scripts/errors.ts`.

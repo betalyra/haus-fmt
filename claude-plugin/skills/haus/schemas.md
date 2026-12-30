@@ -1,6 +1,6 @@
 # Designing haus schemas
 
-A schema file (`x.schema.haus`) is a list of imports and `type Name = …` definitions. A data file `x.haus` next to it is described by its type `Root`. Schemas describe **shape only**: there is no syntax for minimums, patterns or defaults. Write such rules in a comment, and enforce them in the application. Rules: [spec §13–§15](https://haus-fmt.org/docs/spec#14-schema-files).
+A schema file (`x.schema.haus`) is a list of imports and `type Name = …` definitions. A data file `x.haus` next to it is described by its type `Root`. A schema gives the **shape**, and a type may have a [rule](#rules) that says which values of the shape it takes. There are no attributes for minimums, patterns or defaults. The spec: [spec §13–§15](https://haus-fmt.org/docs/spec#14-schema-files).
 
 After writing or changing a schema, run `haus check x.schema.haus`, then check some data against it.
 
@@ -99,6 +99,29 @@ type Tree = { value: Int, children: Array Tree }
 - `...Name` copies the fields of a named record, or the tags of a named variant. Only named types without parameters can be spread. The result is open or closed by its own `closed` alone.
 - Recursion must pass through a record field, an array element or a variant payload: `type A = B` with `type B = A` is an error.
 
+## Rules
+
+A rule stands after a variant type written directly in its definition, in any schema file. Every binding checks it, and a value it rejects is `rule-rejected`:
+
+```haus-schema
+type Passengers = closed < Passengers UInt8 >
+  by "our booking rules"                              // required: where the rule comes from
+  where Passengers(n): n in 1..9                      otherwise "1 to 9 passengers"
+  ok  Passengers(1), Passengers(9)                    // at least one ok and one bad example
+  bad Passengers(0), Passengers(10)
+
+pattern sku = upper*3 "-" digit*2..6
+type Sku = closed < Sku String >
+  by "the warehouse's list"
+  where Sku(s): s is sku
+  ok  Sku("TEA-01")
+  bad Sku("tea-1")
+
+type Root = { passengers: Passengers, sku: Sku }
+```
+
+`haus check x.schema.haus` runs the examples. A rule sees only its own value: relations between fields, uniqueness, the clock and lookups belong in the application. Prefer a tighter type (`UInt8`, a closed variant, `Date`) where one fits, and don't add rules the user didn't ask for. The whole language: [rules](https://haus-fmt.org/docs/spec/rules).
+
 ## Attributes
 
 ```haus-schema
@@ -107,7 +130,7 @@ type Client = { id: Int, @deprecated("use email") mail?: String, email?: String 
 type Shape = < Circle { r: Float64 } | @deprecated Square { side: Float64 } >
 ```
 
-`@deprecated` (with or without a reason) is the only attribute. It never changes what data is valid; `haus check` shows a hint where data uses a deprecated field or tag. There is no `@min`, `@pattern` or `@default`.
+`@deprecated` (with or without a reason) is the only attribute. It never changes what data is valid; `haus check` shows a hint where data uses a deprecated field or tag. There is no `@min`, `@pattern` or `@default`: see [Rules](#rules).
 
 ## Secrets and unknown payloads
 

@@ -197,7 +197,7 @@ once per parse) one step.
 
 What this can't cover: the bindings' own code (S17 was in Rust's buffer
 handling, not in the design) and constant factors. Those are covered by the
-benchmarks ([`plans/benchmarks.md`](../../plans/benchmarks.md)), including a
+benchmarks ([`bench/`](../../bench)), including a
 doubling test in CI: twice the input must take about twice the time. The
 bindings' seeded hash tables are outside the model (their bound is
 probabilistic); they are covered by tests with many and with colliding

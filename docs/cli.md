@@ -21,7 +21,7 @@ cargo install haus-fmt-cli         # anywhere with Rust
 Prebuilt binaries for macOS, Linux and Windows, with shell and PowerShell
 installers, are on each [release](https://github.com/betalyra/haus-fmt/releases?q=haus-fmt-cli).
 `haus --version` prints the version and the spec version it implements:
-`haus 0.3.1 (spec draft 0.1)`.
+`haus 0.3.1 (spec draft of 1.0)`.
 
 ## Commands
 
@@ -111,6 +111,8 @@ loaded as every binding loads them (`rule-invalid`, `rule-too-large`), and
 their `ok` and `bad` examples are run: an example that doesn't hold is
 `rule-example`, at the example (rules.md §10).
 
+For example, `haus check --schema adjacent/order.schema.haus adjacent/order-bad.haus`:
+
 ```text
 error[type-mismatch]: expected Int, found the string "7"
  --> adjacent/order-bad.haus:3:7
@@ -153,7 +155,7 @@ nothing after it can be trusted.
 
 One JSON document on one line on standard output, whatever happened. It
 comes once every file is checked: standard input is read to its end, not
-value by value.
+value by value. The example above, without its hint and laid out for reading:
 
 ```json
 {

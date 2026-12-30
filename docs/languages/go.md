@@ -11,7 +11,7 @@ Parse haus into `haus.Value`s, and compile a schema at run time to decode and ch
 go get github.com/betalyra/haus-fmt/go
 ```
 
-Imported as `haus`; schemas are in the package `schema`, the codecs of the official packages in `ext/money` and `ext/geo`. No version is tagged yet: until the first release, use the module from the [repository](https://github.com/betalyra/haus-fmt/tree/main/go) with a `replace` directive.
+Imported as `haus`; schemas are in the package `schema`, the codecs of the official packages in `ext/money` and `ext/geo`. The tagged version, v0.1.0, is older than this page: until the next release, use the module from the [repository](https://github.com/betalyra/haus-fmt/tree/main/go) with a `replace` directive.
 
 ## Read and write
 

@@ -5,11 +5,11 @@ description: Parse, check and decode haus in Zig 0.17, and from C or any languag
 
 Parse haus into a `Value`, decode it with a schema into a `Decoded` tree that keeps every value exactly, and pick Zig types for haus types with codecs. The same library builds `libhaus` with a C header, `haus.h`, for C and every language that can call C. It needs no libc.
 
-The Zig binding is the newest. It was written from the specification and the conformance suite alone, without reading another binding's code, to check that the specification says enough. It implements haus 1.0 and packages 0.3, and passes the conformance suite and the rules suite. Rules, std/time's included, are checked by its rule engine, which is fuzzed against the Lean reference.
+The Zig binding is the newest. It was written from the specification and the conformance suite alone, without reading another binding's code, to check that the specification says enough. It implements haus 1.0 and packages 0.4, and passes the conformance suite and the rules suite. Rules, std/time's included, are checked by its rule engine, which is fuzzed against the Lean reference.
 
 ## Install
 
-There is no Zig package registry: each release is a tarball on GitHub. No release is tagged yet; this is the command for the first one:
+There is no Zig package registry: each release is a tarball on GitHub. Add it to your project with:
 
 ```sh
 zig fetch --save=haus https://github.com/betalyra/haus-fmt/releases/download/zig-v0.1.0/haus-zig-0.1.0.tar.gz
@@ -47,7 +47,7 @@ const compact = try haus.stringify(arena, parsed.value, .{ .layout = .compact })
 const hash = try haus.hash(arena, parsed.value, .{});   // SHA-256 of the canonical form
 ```
 
-Every function that allocates takes an allocator. Errors are `error.Haus`, described by the `Diagnostic` you pass (`boolean-literal at 1:7: …`), or `error.OutOfMemory`. `haus.parseAll` reads a file of several values (a stream).
+Every function that allocates takes an allocator. Errors are `error.Haus`, described by the `Diagnostic` you pass (`boolean-literal at 1:7: …`), or `error.OutOfMemory`; the writers also give `error.Configuration` for an indent above 16. `haus.parseAll` reads a file of several values (a stream).
 
 ## With a schema
 

@@ -77,7 +77,7 @@ Equality is defined exactly, and so is the canonical form: one byte sequence per
 
 ### Safe to parse untrusted input
 
-Parsers enforce limits while they read: nesting depth 256, 1000 characters per number, exponents up to ±6144, 16 Mi characters per string. All of them can be configured. Parsing takes time linear in the input, and so does decoding with any schema. Duplicate keys are an error, not "last one wins". Raw control characters (other than tabs and line breaks) and bidi controls are rejected, so a file can't display differently from what it contains. And a parser never repairs input: two parsers that repair differently disagree about what a file says. [§7](/docs/spec#7-limits), [§9](/docs/spec#9-security-considerations)
+Parsers enforce limits while they read: nesting depth 256, 1000 characters per number, exponents up to ±6144, 16 Mi characters per text (or per value of a stream). All of them can be configured. Parsing takes time linear in the input, and so does decoding with any schema. Duplicate keys are an error, not "last one wins". Raw control characters (other than tabs and line breaks) and bidi controls are rejected, so a file can't display differently from what it contains. And a parser never repairs input: two parsers that repair differently disagree about what a file says. [§7](/docs/spec#7-limits), [§9](/docs/spec#9-security-considerations)
 
 ### Never breaking
 
@@ -131,7 +131,7 @@ The writer may mean something by it: `19.90` is a price with cents, `1.0` a meas
 
 ### Why no min/max, regex or default values in schemas?
 
-Because "at most 100" is your application's rule, not part of what a number is, and attributes never change which data is valid. Your own schema can still say it, with a rule on a type of its own (`where Passengers(n): n <= 9` on `type Passengers = closed < Passengers UInt8 >`): see [the schema describes shape](#the-schema-describes-shape) above, and [What haus checks and what it doesn't](/docs/checks). Defaults have a second problem: what a missing field means depends on the reader. In a config, it may mean a default; in a partial update, "leave it as it is". So decoders keep the field missing and let the application decide. [§1](/docs/spec#1-data-model)
+Because "at most 100" is your application's rule, not part of what a number is, and attributes never change which data is valid. Your own schema can still say it, with a rule on a type of its own (`type Passengers = closed < Passengers UInt8 >` with `by "our booking rules"`, `where Passengers(n): n <= 9`, and an `ok` and a `bad` example): see [the schema describes shape](#the-schema-describes-shape) above, and [What haus checks and what it doesn't](/docs/checks). Defaults have a second problem: what a missing field means depends on the reader. In a config, it may mean a default; in a partial update, "leave it as it is". So decoders keep the field missing and let the application decide. [§1](/docs/spec#1-data-model)
 
 ### Why only one attribute, `@deprecated`?
 
@@ -157,7 +157,7 @@ Every 1.x version of haus reads every earlier 1.x text the same way, so there is
 
 ### Is the format stable?
 
-Not yet. The spec is draft 0.1, and anything may still change, so don't build on it in production yet. From 1.0 on, haus only gains things: new syntax, new standard modules, new attributes. The prelude, the canonical form, the hash, the JSON mappings and existing error codes stay as they are. [§10](/docs/spec#10-evolution-and-versions)
+Not yet. The spec is a draft of 1.0, and anything may still change, so don't build on it in production yet. From 1.0 on, haus only gains things: new syntax, new standard modules, new attributes. The prelude, the canonical form, the hash, the JSON mappings and existing error codes stay as they are. [§10](/docs/spec#10-evolution-and-versions)
 
 ### Can I use my own types for dates or money?
 

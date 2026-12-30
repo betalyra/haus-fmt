@@ -28,9 +28,9 @@ Every library reads and writes the same haus. They all run one [conformance suit
 
 ## Where they differ
 
-- **Rules.** Every library checks the rules of the rule language with its own engine, the same verdicts and messages in each ([What haus checks](/docs/checks)). Roc compiles a schema's rules when it generates code, with `haus-gen`; the others load them with the schema.
+- **Rules.** Every library checks the rules of the rule language with its own engine, the same verdicts and messages in each ([What haus checks](/docs/checks)). Roc (`haus-gen`) and Rust's generated code (`build.rs`) compile a schema's rules when they generate code; the others load them with the schema.
 - **Host-type codecs for the official packages** (`Money` as a currency amount, `LatLng` as a point): Effect, Rust, Go, Java and Kotlin.
 - **Every error of a file at once**, with positions, as an editor shows them: TypeScript (`checkText`), Rust (`haus-fmt-schema`), Go (`CheckText`), Zig (`decoding.check`), C (`haus_check_text`) and Blood (`check_data_text`). The others stop at the first error.
 - **Host types.** What `Int`, `Decimal`, `Maybe` and `Date` become in each language: [Host types in each language](/docs/types#host-types-in-each-language).
 
-The [examples](https://github.com/betalyra/haus-fmt/tree/main/examples) are the same in every language: `quickstart` reads a comment thread with its schema, `order` decodes an order with money, a location and codecs. Each page links to its language's copy.
+The [examples](https://github.com/betalyra/haus-fmt/tree/main/examples) are the same in every language but Blood (C has `quickstart` only): `quickstart` reads a comment thread with its schema, `order` decodes an order with money, a location and codecs. Each page links to its language's copy.

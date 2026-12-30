@@ -68,7 +68,7 @@ Every input goes through the Lean reference and every binding, and they must agr
 
 The same idea covers the rest of haus: canonical forms, rules in the rule language (`std/time`, `std/uuid`, the official packages and generated rules), decoding with a schema, both JSON mappings, schema-file checks, `--all-errors`, and the formatters. The value writers are compared byte for byte with Lean's layout writers, which are proven to read back.
 
-When the implementations disagree, the fuzzer cuts the input down to the smallest one that still disagrees. It runs in CI on every pull request with a new random seed, and much longer every night.
+When the implementations disagree, the fuzzer cuts the input down to the smallest one that still disagrees. It runs in CI on every pull request, with the same cases each time, so that a pull request only fails for what it changes, and much longer every night with a new random seed.
 
 Some of the bugs it found, all fixed:
 

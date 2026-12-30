@@ -12,7 +12,7 @@ cargo add haus-fmt                  # imported as haus
 cargo add --build haus-fmt-build    # imported as haus_build: Rust types from schema files
 ```
 
-`haus-fmt-schema` (imported as `haus_schema`) checks data against a schema at run time, without generated types.
+`haus-fmt-schema` (imported as `haus_schema`) checks data against a schema at run time, without generated types. The crates need Rust 1.99 or newer.
 
 ## Read and write
 
@@ -99,6 +99,8 @@ haus_build::Config::new()
     .compile("src/order.schema.haus")?;
 ```
 
+To compile one schema twice with different codecs, give the second a name: `.compile_as("src/order.schema.haus", "order_cents")` writes it to `order_cents.rs`, for `haus::include_schema!("order_cents")`.
+
 Their ids start with `./`, then the file's path from the build's root (by default the crate's directory) without `.schema.haus`, the same in every language: `./src/order#Order` for `Order` in `src/order.schema.haus` (`Order::ID`). So a file's id is never a package's (`@haus-fmt/money@1#Money`) or a standard module's (`std/uuid#Uuid`): a file of yours called `src/std/uuid.schema.haus` defines `./src/std/uuid#Uuid`, and a codec for the standard `Uuid` never runs on it. With `haus_schema`, `schema.definition("Order")` gives a type of the file by name, with its `id`; a schema from text has the ids `./schema#Order`. The entry file's name and the directories from the root to it must be names an import could spell (letters, digits, `_`, `-`, `.`, not `.` first): `My Schema.schema.haus` is [`import-not-found`](/docs/errors#import-not-found). A package's `schema.haus` loaded as the entry file is that package: its types have the package's ids.
 
 A rule that doesn't load (a third-party package's too) fails the build with [`rule-invalid`](/docs/errors#rule-invalid), at its place; a package whose manifest still has the field `rules` of packages 0.2 with [`package-manifest`](/docs/errors#package-manifest). A rule decides on the value the schema decoded: numbers in their decoded spelling (`1.50` as a `Float64` is `1.5`), also in `check_text`. A codec for a type that can't have one (a generic type, a `Stream`) fails the build too. [What haus checks](/docs/checks)
@@ -114,7 +116,7 @@ A rule that doesn't load (a third-party package's too) fails the build with [`ru
 - **Decimals, time and UUIDs.** `haus::Decimal` (`Decimal::new` / `Decimal::parse`, `scaled` / `from_scaled`), the `std/time` wrappers (`haus::time::Date::new`, `Instant::new`, …, with no text `Ord`) and `haus::uuid::Uuid` (`Uuid::new`, private field) are distinct types validated on construction without normalizing.
 - **Secrets.** `Secret a` is `haus::Secret<A>`: `Debug` and `Display` print `<redacted>`, `expose()` gives the value. Encoding refuses a secret (`cannot-encode`, at the secret) unless you ask for it: `haus::to_string_with(&config, haus::Encoder::default().reveal_secrets())`. Decoded at runtime with `haus_schema`, a value is a `Decoded` that hides its secrets the same way; `reveal()` makes it a `haus::Value`. [Config and secrets](/docs/tours/secrets)
 - **Limits.** `haus::Limits` holds the spec's limits; the `_with` functions take other ones. The depth is at most 256.
-- **Checking.** `Schema::check_bytes_report` checks a file's bytes, which may not be UTF-8: in a `Stream`, invalid UTF-8 is an error of the item it is in, after the errors of the items before it. `Schema::check_text_report` reports at most `MAX_ERRORS` (200) errors and, counted apart, `MAX_HINTS` (200) hints; `stopped` says it stopped at the errors' cap, and `hints_left_out` counts the hints past theirs, which don't stop the check. An issue's `path` is whole; `shown_path()` cuts each key at 40 characters, as `haus check` shows it.
+- **Checking.** `Schema::check_bytes_report` checks a file's bytes, which may not be UTF-8: in a `Stream`, invalid UTF-8 is an error of the item it is in, after the errors of the items before it. `Schema::check_text_report` reports at most `MAX_ERRORS` (200) errors and, counted apart, `MAX_HINTS` (200) hints; `stopped` says it stopped at the errors' cap, and `hints_left_out` counts the hints past theirs, which don't stop the check. An issue's `path` is whole; `path_string()` cuts each key at 40 characters, as `haus check` shows it.
 - **Files.** A relative import is walked on handles on Unix: each directory is opened in the one before it without following a link, and the file in the last one, so a directory swapped for a link while the schema loads is never followed. On Windows the walk is by path (each name checked for a reparse point) and Rust's standard library has no stable file identity: a file is compared with the one checked by its size, creation time and last write time, and a regular file swapped in between with all three the same isn't told apart.
 - **Official packages.** A crate whose `package.haus` says `@haus-fmt/money`, `@haus-fmt/geo` or `@haus-fmt/net` must be the official package byte for byte (else [`duplicate-package`](/docs/errors#duplicate-package)), and any other name in the scope `@haus-fmt/` is [`package-manifest`](/docs/errors#package-manifest).
 - **Errors.** Each has a `haus::ErrorCode` with `hint()` and `docs()`, and `to_json()` gives the JSON form. [Error codes](/docs/errors)

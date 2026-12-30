@@ -36,7 +36,7 @@ const program = Effect.gen(function* () {
 | haus | Effect |
 |---|---|
 | `Circle { radius: 5 }` | `TaggedStruct("Circle", { radius })` |
-| `Point(1, 2)` | `TaggedStruct("Point", { x, y })`, arguments fill fields in order |
+| `Point(1, 2)` | `Haus.Positional(TaggedStruct("Point", { x, y }))`: arguments fill fields in order |
 | `True` / `False` | `Boolean` |
 | `None` / `Some(x)` | `Option(X)`; a missing field is not `None` (`optionalKey` for `x?: T`) |
 | `19.90` | `Haus.Decimal`: the exact text, `"19.90"`; or `Number` (Float64), `Haus.Float32`, `BigInt` |
@@ -66,7 +66,7 @@ values, not re-encoded ones.
 
 ```ts
 const Payment = Schema.Struct({ amount: Haus.DecimalAsBigDecimal, at: Haus.InstantAsDateTime })
-const order = yield* Haus.decode(schemas.Order, Haus.decimalAsBigDecimal)(text)   // Decimals as BigDecimals
+const order = yield* Haus.decode(schemas.Order!, Haus.decimalAsBigDecimal)(text)   // Decimals as BigDecimals
 ```
 
 Every type of the prelude takes a codec too, by its id: `Haus.prelude("Int")`
@@ -258,7 +258,7 @@ place:
 
 ```ts
 const Order = Schema.Struct({ items: Schema.Array(Schema.Struct({ price: Schema.Finite })), note: Schema.Option(Schema.Struct({ weight: Haus.Float32 })) })
-const error = yield* Effect.flip(Haus.encode(Order)({ items: [{ price: 1 }, { price: "2" }], note: Option.none() }))
+const error = yield* Effect.flip(Haus.encode(Order)({ items: [{ price: 1 }, { price: "2" as never }], note: Option.none() }))
 error.message   // 'Expected number\n  at $.items[1].price'
 const big = yield* Effect.flip(Haus.encode(Order)({ items: [], note: Option.some({ weight: 1e39 }) }))
 big.message     // '1e+39 is too large for Float32\n  at $.note.value.weight'
@@ -300,7 +300,8 @@ const program = Effect.gen(function* () {
 sources from texts you have from anywhere, and `@haus-fmt/haus`'s
 `Sources.read(path, files)` reads them through any `Files` (`Files.fromMap`,
 one over `fetch`) for `Haus.compile`. `Haus.fromSchema` gives the Effect
-schemas of a schema `@haus-fmt/haus` compiled.
+schemas of a schema `@haus-fmt/haus` compiled. `schemas` has the types the
+entry file defines, not those it imports.
 
 **Packages.** The standard modules (`std/time`, `std/uuid`) and the official
 packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in. Nothing is looked
@@ -336,8 +337,8 @@ package whose manifest still has the field `rules` of packages draft 0.2
 (`package-manifest`, at the import that reaches it), an import of the former
 package `@haus-fmt/uuid` (`import-not-found`, saying to import `std/uuid`).
 
-`Int` → `bigint`, `Decimal` → `string` (the exact text), `Maybe` → `Option`,
-std/time types → `string` (the text as written), `Any` → `Haus.Value`,
+`Int` → `bigint`, `Decimal` → a branded `string` (the exact text), `Maybe` → `Option`,
+std/time types and `Uuid` → branded `string`s (the text as written), `Any` → `Haus.Value`,
 `Secret a` → `Redacted<A>`. A variant case whose record payload has a field
 named `_tag` (`< Odd { _tag: Int32 } >`) can't put its fields beside the tag:
 it decodes nested, `{ _tag: "Odd", value: { _tag: 1 } }`, and has no plain
@@ -379,25 +380,26 @@ Inside a `Secret` either is a `HausSchemaError` `invalid-secret`; a failing
 `encode` is `cannot-encode`. The JSON form (`Haus.errorJson`) has `type`,
 never the cause.
 
-See the [order example](../../examples/order) for a complete one.
+See the [order example](../../examples/order) for complete ones, with
+`@haus-fmt/haus`.
 
-The rules of the official packages and of std/uuid are checked without
+The rules of the official packages are checked without
 codecs. Their modules export codecs that choose host types and carry no
 rules, as groups (a schema that lacks some of their types takes them too),
-and the official packages' values:
+and the packages' values:
 
 ```ts
 import { currencyAsString, money } from "@haus-fmt/effect/money"   // a Currency as its tag, a string
 import { geo, geoTypes } from "@haus-fmt/effect/geo"               // LatLng and BBox typed as such
 import { netAsStrings } from "@haus-fmt/effect/net"               // Url, Email, Ipv4, Ipv6, Ip as their texts
-import { uuidAsString } from "@haus-fmt/effect/uuid"               // std/uuid: a Uuid as its text
 
-const order = yield* Haus.decode(Order, currencyAsString, geoTypes, uuidAsString)(text)
+const order = yield* Haus.decode(Order, currencyAsString, geoTypes, netAsStrings)(text)
 ```
 
 They keep the value: a `Money` is still `{ _tag: "Money", values: ["19.90", "EUR"] }`,
-its currency typed `string` (a tag, never a `Haus.Unknown`), a `LatLng` its
-two floats, `-0` included, and a `Uuid` its checked text, a `string`.
+its currency typed `string` (a tag, never a `Haus.Unknown`), and a `LatLng` its
+two floats, `-0` included. std/uuid's `Uuid` needs none: it is a branded
+`string` (`Haus.Uuid`), and `uuidAsString` is deprecated.
 
 ## Secrets
 

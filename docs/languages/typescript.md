@@ -79,6 +79,8 @@ const schema = Result.flatMap(await Sources.read("order.schema.haus", nodeFiles)
 const order = Result.flatMap(schema, (s) => Schema.decode(s, Root)(text))   // Result<Root, HausError>
 ```
 
+The examples below that decode with `schema` mean the `Schema` itself, taken out of this Result.
+
 `Sources.read` is the only step that reads files, and it reads them through the file access you give it: `@haus-fmt/haus` itself never touches a file system, so it runs on the web, Bun and Node alike. `nodeFiles` (from `@haus-fmt/haus/node`, for Node and Bun) reads from disk with every check of a real file system: no link followed, regular files only (opened without blocking, so a FIFO or a device never holds a read up), the file opened the one looked at. On Windows Node has no open that refuses a link: there `lstat` must see a regular file and the opened file must be that one (device and inode), which stands in. Node can't open a file in a directory it holds open (no `openat`), so a file is opened by the path the read checked name by name: on Linux the opened file's real path is read back from `/proc/self/fd` and must be that path, so a directory on it swapped for a link after the check is caught. On macOS and Windows there is no such check: the directory's real path is checked again just before the open, and a directory swapped for a link in the moment between the two can still be followed (the file opened is still a regular file). Anything else is a `Files`, two methods (`read` and `list`) that may answer at once or with a Promise:
 
 ```ts
@@ -160,7 +162,7 @@ if (Result.isFailure(r) && r.failure instanceof HausRuleRejectedError) {
 }
 ```
 
-Checking only, as tools do (`checkText(schema, "Root", text)`, from `@haus-fmt/haus/internal`), checks the same rules on the same values, on by default: checking and decoding accept the same values and reject the others with the same code, at the same place. Given a schema file alone, it checks the rules of that file and of what it imports. A check reports at most `MAX_ERRORS` (200) errors, then stops (`stopped`), and at most `MAX_HINTS` (200) hints, counting the rest (`moreHints`); each issue's `path` is the place whole, and `shownPath(issue)` gives it as a tool shows it, each key cut at 40 characters. `inferSchema` gives at most 100 problems and counts the rest (`more`). A schema's patterns have one load budget ([rules.md §7.8](/docs/spec/rules)), shared by every file it loads (the files it imports, the standard modules and packages it reaches, each once), each use costing its nodes + positions × (positions + ranges): past it, `rule-too-large`. Anything within it loads in well under a second.
+Checking only, as tools do (`checkText(schema, "Root", text)`, from `@haus-fmt/haus/internal`), checks the same rules on the same values, on by default: checking and decoding accept the same values and reject the others with the same code, at the same place. Given a schema file alone, it checks the rules of that file and of what it imports. A check reports at most `MAX_ERRORS` (200) errors, then stops (`stopped`), and at most `MAX_HINTS` (200) hints, counting the rest (`moreHints`); each issue's `path` is the place as a tool shows it, each key cut at 40 characters, and its `steps` are the place whole. `inferSchema` gives at most 100 problems and counts the rest (`more`). A schema has one load budget ([rules.md §7.1](/docs/spec/rules)), shared by every file it loads (the files it imports and the packages it reaches, each once; the standard modules cost nothing), each use of a pattern costing 32 × its nodes + positions × (positions + ranges): past it, [`schema-too-large`](/docs/errors#schema-too-large). Anything within it loads in well under a second.
 
 ## Codecs
 
@@ -173,8 +175,8 @@ const instantAsDate = Codec.make(StdTime.Instant, {
   decode: (s) => Result.succeed(new Date(s)),     // keeps the instant, drops the offset as written
   encode: (d) => (Number.isNaN(d.getTime()) ? Result.fail("an invalid Date") : Instant.make(d.toISOString())),
 })
-const withDates = Result.flatMap(schema, Schema.withCodec(instantAsDate))
-// Schema.decode(withDates, Root)(text): every Instant is a Date, in the types too
+const withDates = Schema.withCodec(schema, instantAsDate)   // a Result
+// Result.flatMap(withDates, (s) => Schema.decode(s, Root)(text)): every Instant is a Date, in the types too
 ```
 
 Codecs run after the type's schema, its rules included, and carry no rules of their own: they choose host types, and can reject more values, never fewer. What `decode` fails with is your own error, kept and typed: decoding with the codec fails with a [`codec-rejected`](/docs/errors#codec-rejected) `HausCodecRejectedError<E>`, its `type` the codec's type id and its `cause` your error, from which its message comes.
@@ -195,12 +197,10 @@ if (Result.isFailure(r) && r.failure instanceof HausCodecRejectedError) r.failur
 A codec for a type of your own files takes its handle by name from the compiled schema, so you never write its id: `schema.types.Sku` (its `id` is `./order#Sku`, `./` and the file's path from the build's root without `.schema.haus`), the stream types in `schema.streams`. With `@haus-fmt/import` the module's exports are the same handles, typed.
 
 ```ts
-const withSkus = Result.flatMap(schema, (s) =>
-  Schema.withCodec(s, Codec.make(s.types.Sku!, {      // s.types.Sku.id: "./order#Sku"
-    decode: (code) => Result.succeed(new Sku(code as string)),
-    encode: (sku) => Result.succeed(sku.code),
-  })),
-)
+const withSkus = Schema.withCodec(schema, Codec.make(schema.types.Sku!, {      // schema.types.Sku.id: "./order#Sku"
+  decode: (code) => Result.succeed(new Sku(code as string)),
+  encode: (sku) => Result.succeed(sku.code),
+}))
 ```
 
 A value a rule rejects is the rule's (`rule-rejected`), never a codec's. Inside a `Secret` either is `invalid-secret`; a failing `encode` is `cannot-encode`. The JSON form (`errorJson`) has `type`, never the cause. Two for one type, or one for a type that can't have one (a generic type, a `Stream`), are mistakes of your configuration; a codec for an id no type has gives the warning [`unused-codec`](/docs/errors#unused-codec).

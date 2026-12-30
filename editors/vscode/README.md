@@ -20,7 +20,7 @@ Editor support for `.haus` data files and `.schema.haus` schemas. Learn the form
 - 🧭 **Outline** of fields, items and variants (Cmd+Shift+O), and folding.
 - ✨ **Formatting:**
   - **Format Document** (Shift+Alt+F) or **haus: Pretty Print** writes the standard layout (short scalar arrays and positional payloads inline) and keeps comments.
-  - **haus: Compact** puts every item on one line and drops comments.
+  - **haus: Compact** puts every item on one line and drops comments; **haus: Minimised** also drops the spaces.
   - A file whose schema next to it has a `Stream` root is formatted as a stream: a comma after a single item too, so that the next can be appended.
 - 📝 **haus in Markdown:** ` ```haus ` and ` ```haus-schema ` code blocks are highlighted in the Markdown editor and the Markdown preview.
 - 📐 **haus: Infer Schema from This File** opens a `.schema.haus` draft (command palette or the editor title bar). Where no schema type fits the data (`[12, "12n"]`: a schema has no untagged unions; an array never seen with an element), it lists those places and offers a draft with `Any` there instead.

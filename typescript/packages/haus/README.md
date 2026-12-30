@@ -31,10 +31,11 @@ Result.isSuccess(r), Result.isFailure(r)
 ```
 
 The shape and the names are Effect 4's, and stay as they are. The failure of
-every fallible function is a `HausError`: `HausSyntaxError` (with
-``HausSchemaFileError` for schema files: `line`, `column`), `HausDecodeError`
+a fallible function is a `HausError`: `HausSyntaxError` (with
+`HausSchemaFileError` for schema files: `line`, `column`), `HausDecodeError`,
+`HausRuleRejectedError` and `HausCodecRejectedError`
 (a `path`, `$.items[2].price`, and the `line` and `column` of the value when
-it was read from text) and `HausEncodeError` (a `path`), `HausPackageError` (the
+it was read from text), `HausEncodeError` (a `path`), `HausPackageError` (the
 package layer, no place) and `HausConfigError` (a mistake of your
 configuration, without a code).
 
@@ -62,7 +63,7 @@ for other variants. `None` and `Some(x)` are tagged, `{ _tag: "None" }` and
 
 `parseWith(schema, text)` validates the plain view with any
 [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, Effect
-Schema), giving a Result.
+Schema), giving a Result; what the schema rejects is a `HausValidationError`.
 
 ## Values
 
@@ -168,6 +169,9 @@ Result.match(Result.flatMap(schema, (s) => Schema.declarations(s)), {
 })
 ```
 
+From here on, `schema` is the `Schema` itself, taken out of its Result (or
+imported with `@haus-fmt/import`):
+
 ```ts
 import { Order } from "./order.types.ts"
 Schema.decode(schema, Order)(text)          // Result<Order, HausError>, no cast
@@ -197,7 +201,8 @@ writes them each followed by a comma.
 
 Decoding follows the plain view above: `Int` is a `bigint`, `Int8` …
 `UInt32` and floats numbers, `Decimal` its exact text, std/time types their
-checked text, `Maybe a` `{ _tag: "None" } | { _tag: "Some", value }`, `Map v` a
+checked text (branded strings, built with `Decimal.make(text)`, `Date.make(text)`, …), `Maybe a` `{ _tag: "None" } | { _tag: "Some", value }`
+(built with `Maybe.none`, `Maybe.some(x)`, `Maybe.fromNullable(x)`), `Map v` a
 `ReadonlyMap`, `Any` the `Value`, `Secret a` a `Secret<A>`, variants tagged
 unions (`{ _tag, …fields }`, `{ _tag, values: [...] }`, `{ _tag, value }`),
 open variants with an `Unknown` for tags they don't list.
@@ -229,7 +234,7 @@ whatever a `LatLng` codec makes of them). A rejection is a
 `@haus-fmt/money@1#Currency`) as a field and JSON member, and the rule's
 message as its reason. A std/time string its type's rule rejects is
 `invalid-time` at the string instead (the types are built in). Checking only
-(`checkText(schema, type, text)`) checks the same rules on the same values,
+(`checkText(schema, "Order", text)`, from `@haus-fmt/haus/internal`) checks the same rules on the same values,
 on by default (given a schema file alone, those of the file and what it
 imports).
 
@@ -251,8 +256,8 @@ const instantAsDate = Codec.make(StdTime.Instant, {
   decode: (s) => Result.succeed(new Date(s)),     // lossy: the offset as written is dropped
   encode: (d) => (Number.isNaN(d.getTime()) ? Result.fail("an invalid Date") : Instant.make(d.toISOString())),
 })
-const withDates = Result.flatMap(schema, Schema.withCodec(instantAsDate))
-// Schema.decode(withDates, Order)(text): every Instant is a Date, in the types too
+const withDates = Schema.withCodec(schema, instantAsDate)   // a Result
+// Result.flatMap(withDates, (s) => Schema.decode(s, Order)(text)): every Instant is a Date, in the types too
 ```
 
 A codec runs after the type's schema, its rules included, and carries no rules
@@ -265,9 +270,13 @@ from which the message comes (the JSON form has no cause):
 ```ts
 class UnsupportedCurrency extends Error {}
 const shopCurrency = Codec.make(Currency, {
-  decode: (c) => (SHOP.has(c) ? Result.succeed(c) : Result.fail(new UnsupportedCurrency(`${c} is not sold here`))),
+  decode: (c) =>     // a string, or an Unknown for a tag with a payload
+    typeof c === "string" && SHOP.has(c)
+      ? Result.succeed(c)
+      : Result.fail(new UnsupportedCurrency(`${typeof c === "string" ? c : c.tag} is not sold here`)),
   encode: Result.succeed,
 })
+// with the Schema of Schema.withCodec(schema, shopCurrency) as withShop:
 // Schema.decode(withShop, Order)(text): Result<Order, HausError<UnsupportedCurrency>>
 // failure instanceof HausCodecRejectedError → failure.cause: UnsupportedCurrency
 ```
@@ -338,7 +347,7 @@ worker with a smaller stack works to fewer levels: deeper input fails with
 
 ## Errors
 
-Every error has a `code` (spec §17), the same in every haus binding and
+Every error but a `HausConfigError` has a `code` (spec §17), the same in every haus binding and
 documented at `https://haus-fmt.org/docs/errors#<code>`, and a `hint`.
 `errorJson(e)` (or `JSON.stringify(e)`) gives the JSON form, for tools and
 agents:
@@ -366,6 +375,6 @@ failure, and are not in the message. A value given as a value
 | `@haus-fmt/haus` | everything above |
 | `@haus-fmt/haus/node` | `nodeFiles`: file access for Node and Bun (`node:fs`), the only module that imports `node:*` |
 | `@haus-fmt/haus/money`, `/geo`, `/net`, `/uuid` | the official packages' values and handles, and std/uuid's handle |
-| `@haus-fmt/haus/internal` | the internals for first-party tools (Effect, the import tool, the editor); not a stable API |
+| `@haus-fmt/haus/internal`, `/codegen` | the internals for first-party tools (Effect, the import tool, the editor); not a stable API |
 
 Typed `.haus` imports: [`@haus-fmt/import`](../import). Effect: [`@haus-fmt/effect`](../effect).
