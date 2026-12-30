@@ -1,6 +1,6 @@
 ---
 title: std/time
-description: Dates, times, moments and durations, with an example of each and what is rejected.
+description: Dates, times, moments and durations. A standard module.
 ---
 
 ```haus-schema

@@ -1,6 +1,6 @@
 ---
-title: Money
-description: Exact amounts with their currency, from the official package @haus-fmt/money.
+title: "@haus-fmt/money"
+description: Exact amounts with their currency. An official package.
 ---
 
 ```haus-schema
