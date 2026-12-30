@@ -5,6 +5,7 @@ import haus.Encode
 import haus.Rules
 
 HausFmtNet := [].{
+
 	## An IPv4 address in dotted-decimal: Ipv4("192.0.2.1").
 	##
 	## haus type `@haus-fmt/net@1#Ipv4`.
