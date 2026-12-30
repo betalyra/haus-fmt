@@ -300,7 +300,8 @@ deleted) and cover the rule rows of `test-suite/schema/time.cases.haus`.
   first at 15 and 45 characters) and what the standards leave out
   (non-ASCII, quoted local parts, address literals). The expected lines are
   the verdicts and messages of references written from the standards (RFC
-  3986 Appendix A as a regular expression, `node:net`, WHATWG's expression
+  3986 Appendix A as a regular expression, RFC 9110's host for `http` and
+  `https`, `node:net`, WHATWG's expression
   with a dot-atom local part and RFC 5321's lengths), the same ones
   `typescript/packages/haus/test/net.test.ts` fuzzes the rules against; the
   generator is not in the repository, the cases are.

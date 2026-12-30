@@ -174,7 +174,7 @@ test "the load cost of the official schemas (rules.md §7.3)" {
         .{ .text = official.std_uuid.schema, .module = "std/uuid", .cost = .{ .entries = 52, .pairs = 3_744 } },
         .{ .text = official.money.schema, .module = "@haus-fmt/money@1", .cost = .{ .entries = 9, .pairs = 18 } },
         .{ .text = official.geo.schema, .module = "@haus-fmt/geo@1", .cost = .{ .entries = 19, .pairs = 0 } },
-        .{ .text = official.net.schema, .module = "@haus-fmt/net@1", .cost = .{ .entries = 3_944, .pairs = 1_739_609 } },
+        .{ .text = official.net.schema, .module = "@haus-fmt/net@1", .cost = .{ .entries = 3_960, .pairs = 1_739_609 } },
         // The standard modules don't count.
         .{ .text = "import std/time (Date)\nimport std/uuid (Uuid)\ntype T = { d: Date, u: Uuid }", .module = "./t", .cost = .{ .entries = 5, .pairs = 0 } },
     }) |w| {
