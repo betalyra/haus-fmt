@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -68,6 +69,9 @@ func TestEntryFileAgain(t *testing.T) {
 	})
 	want := map[string]haus.ErrorCode{"large": haus.CodeImportCycle, "broken": haus.CodeImportCycle,
 		"dir": haus.CodeImportNotFound, "x.haus": "", "dot.": haus.CodeImportNotFound}
+	if runtime.GOOS == "windows" {
+		want["dot."] = "" // Windows drops the dot: the file is named dot
+	}
 	if os.Symlink("x.schema.haus", filepath.Join(dir, "link.schema.haus")) == nil {
 		want["link"] = haus.CodeImportNotFound
 	}
