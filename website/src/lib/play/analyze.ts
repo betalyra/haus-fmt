@@ -49,7 +49,9 @@ export interface Analysis {
     /** Only where no schema type fits: the schema with `Any` at those positions ("Allow Any"). */
     readonly inferredWithAny?: string;
     readonly typescript: string;
+    /** The JSON that haus writes (spec §16.3), and what it follows: the schema, or the one inferred from the data. */
     readonly json: string;
+    readonly jsonCaption: string;
     readonly formatted: string;
   };
   /** One line on what happened: `3 values, checked against Root: 1 error`. */
@@ -67,17 +69,32 @@ export const syntaxProblem = (e: HausSyntaxError, text: string): Problem => ({
 const rootType = (file: SchemaFile) =>
   file.definition("Root")?.name ?? [...file.definitions].reverse().find((d) => d.params.length === 0)?.name;
 
-/** JSON for what a program gets: bigints, dates, maps and bytes written readably. */
-const json = (x: unknown) =>
-  JSON.stringify(
-    x,
-    (_, v: unknown) =>
-      typeof v === "bigint" ? `${v}n`
-      : v instanceof Map ? Object.fromEntries(v)
-      : v instanceof Uint8Array ? `x"${[...v].map((b) => b.toString(16).padStart(2, "0")).join("")}"`
-      : v,
-    2,
-  );
+const API_JSON = "The JSON for programs without haus. Decimals and big numbers are strings, so nothing gets rounded.";
+
+/**
+ * The JSON that haus writes for others (spec §16.3): by the schema; without one (`undefined`), by the schema inferred from
+ * the data; for data that doesn't fit its schema (`null`) there is none. A stream is JSON Lines.
+ */
+const asJson = (values: readonly Value[], schemaText: string | undefined | null): { json: string; jsonCaption: string } => {
+  if (schemaText === null) return { json: "// the data doesn't fit the schema: fix the errors to see this", jsonCaption: API_JSON };
+  if (values.length === 0) return { json: "", jsonCaption: API_JSON };
+  let text = schemaText;
+  if (text === undefined) {
+    const guess = inferSchema(values);
+    if (guess._tag === "Failure") return { json: "// no schema fits this data as it is (Infer a schema says where), so there is no JSON for it", jsonCaption: API_JSON };
+    text = guess.success;
+  }
+  const json = orReason(() => {
+    const options = schemaOptions(text);
+    const { schemas, streams } = compileSchemaFile(text, options);
+    const name = rootType(parseSchemaFile(text, options))!;
+    const root = schemas[name]!;
+    const written = values.map((v) => h.toJson(root, h.decode(root, v), { revealSecrets: true }));
+    // Laid out for reading: numbers that JSON could round are strings already.
+    return streams.has(name) ? written.join("\n") : JSON.stringify(JSON.parse(written[0]!), undefined, 2);
+  });
+  return { json, jsonCaption: schemaText === undefined ? `${API_JSON} It follows the types inferred from your data; your own schema decides.` : API_JSON };
+};
 
 /** The inferred schema; where no schema type fits, the places as a comment, and the schema with `Any` there. */
 const inferred = (values: Value[]): { inferred: string; inferredWithAny?: string } => {
@@ -147,7 +164,7 @@ export function analyze(data: string, schemaText: string): Analysis {
       dataProblems: [syntaxProblem(e, data)],
       schemaProblems,
       ...(schema ? { schema } : {}),
-      outputs: { inferred: empty, typescript: empty, json: empty, formatted: empty },
+      outputs: { inferred: empty, typescript: empty, json: empty, jsonCaption: "", formatted: empty },
       summary: `Syntax error at ${e.line}:${e.column}`,
     };
   }
@@ -217,7 +234,7 @@ export function analyze(data: string, schemaText: string): Analysis {
             prettyDeclarations(schemaDeclarations(schema.file)),
           ].join("\n")
         : `// data.haus\n${prettyDeclarations(plainDeclarations(data, "data.haus"))}`,
-      json: orReason(() => json(program) ?? "undefined"),
+      ...asJson(values, schema === undefined ? undefined : fits ? schemaText : null),
       formatted: orReason(() => format(values, { source: data, comments })),
     },
     summary: `${what}${checked}`,

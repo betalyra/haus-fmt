@@ -5,16 +5,16 @@ export interface FormatExample {
   readonly text: string;
 }
 
-/** A night on call: 30 entries, one per line, the way a log is written. */
+/** A night on call: eight entries, one per line, the way a log is written. */
 const nightLog = (() => {
   const people = ["Ada", "Alan", "Grace", "Edsger"];
   const at = (minute: number) => `Instant("2026-11-12T${String(2 + Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00Z")`;
   const lines: string[] = [];
-  for (let i = 0, minute = 3; lines.length < 30; i++, minute += 7) {
+  for (let i = 0, minute = 3; lines.length < 8; i++, minute += 7) {
     const who = people[i % people.length]!;
     const sev = `sev${(i % 3) + 1}`;
     lines.push(`Paged { to: "${who}", at: ${at(minute)}, alert: { name: "disk-${i + 1}", tags: ["night", "${sev}"] } },`);
-    if (lines.length < 30)
+    if (lines.length < 8)
       lines.push(
         i % 3 === 2
           ? `Escalated { to: "${people[(i + 1) % people.length]}", after: Duration("PT10M"), alert: "disk-${i + 1}" },`
@@ -33,7 +33,7 @@ note: "Happy birthday!" }
 `,
   },
   {
-    name: "A night of pages (30 entries)",
+    name: "A night of pages",
     text: nightLog,
   },
   {
@@ -54,12 +54,17 @@ export const formatDefault = formatExamples[0]!.text;
 export interface HashExample {
   readonly name: string;
   readonly text: string;
+  /** The hash to check it against, filled in. */
+  readonly check?: string;
 }
+
+/** The hash of "An order". "The same order" has it too, "One digit changed" doesn't. */
+const ORDER_HASH = "73bb1946b7db26856f676c947e66560c6710987a3e39b65213bcc61ec561ec8e";
 
 export const hashExamples: readonly HashExample[] = [
   {
     name: "An order",
-    text: `// Layout, comments, key order and spelling don't change the hash.
+    text: `// The hash below is of this order. Change the layout or a comment: still a match.
 Order {
   id: 1042,
   total: Money(19.90, EUR),
@@ -67,14 +72,27 @@ Order {
   tags: ["gift", "express"],
 }
 `,
+    check: ORDER_HASH,
   },
   {
     name: "The same order, other text",
     text: `Order{tags:["gift","express"],colour:16746496,total:Money(19.90,EUR),id:1042}
 `,
+    check: ORDER_HASH,
   },
   {
-    name: "A night of pages (30 entries)",
+    name: "One digit changed",
+    text: `Order {
+  id: 1042,
+  total: Money(19.80, EUR), // was 19.90
+  colour: 0xFF8800,
+  tags: ["gift", "express"],
+}
+`,
+    check: ORDER_HASH,
+  },
+  {
+    name: "A night of pages",
     text: nightLog,
   },
 ];
@@ -99,6 +117,20 @@ Order({ tags: [ "gift" ], total: 19.90, id: 0xFF })
 `,
   },
   {
+    name: "Same fields, other order",
+    a: `{ name: "Ada", born: 1815 }
+`,
+    b: `{ born: 1815, name: "Ada" }
+`,
+  },
+  {
+    name: "Same items, other order",
+    a: `{ tags: ["gift", "express"] }
+`,
+    b: `{ tags: ["express", "gift"] }
+`,
+  },
+  {
     name: "19.90 is not 19.9",
     a: `{ price: Money(19.90, EUR) }
 `,
@@ -113,14 +145,7 @@ Order({ tags: [ "gift" ], total: 19.90, id: 0xFF })
 `,
   },
   {
-    name: "Escapes are spelling",
-    a: `{ name: "\\u{41}da", note: "tab:\\there" }
-`,
-    b: `{ name: "Ada", note: "tab:\\u{9}here" }
-`,
-  },
-  {
-    name: "Two logs",
+    name: "One entry differs",
     a: `Paged { to: "Ada", at: Instant("2026-11-12T03:14:00Z") },
 Acknowledged { by: "Ada", at: Instant("2026-11-12T03:16:30Z") },
 `,

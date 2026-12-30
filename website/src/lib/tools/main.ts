@@ -106,7 +106,7 @@ interface State {
 
 async function loadState(): Promise<State> {
   const fallback: State = {
-    t: "hash",
+    t: "format",
     h: hashExamples[0]!.text,
     a: compareExamples[0]!.a,
     b: compareExamples[0]!.b,
@@ -119,7 +119,7 @@ async function loadState(): Promise<State> {
   if (!raw) return fallback;
   const str = (v: unknown, d: string) => (typeof v === "string" ? v : d);
   return {
-    t: raw.t === "compare" || raw.t === "format" ? raw.t : "hash",
+    t: raw.t === "compare" || raw.t === "hash" ? raw.t : "format",
     h: str(raw.h, fallback.h),
     a: str(raw.a, fallback.a),
     b: str(raw.b, fallback.b),
@@ -258,10 +258,14 @@ async function start() {
     void updateHash();
   });
   check.addEventListener("input", markMatches);
+  // An example at the start brings its hash to check.
+  check.value = hashExamples.find((e) => e.text === state.h)?.check ?? "";
   hashExamples.forEach((e, i) => hashExample.add(new Option(e.name, String(i))));
   hashExample.addEventListener("change", () => {
     const e = hashExamples[Number(hashExample.value)];
-    if (e) hashIn.set(e.text);
+    if (!e) return;
+    check.value = e.check ?? "";
+    hashIn.set(e.text);
   });
 
   // ── Compare ──

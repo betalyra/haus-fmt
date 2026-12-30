@@ -10,8 +10,8 @@ export interface Preset {
 
 const trim = (s: string) => s.trim() + "\n";
 
-/** Simple ones first, each showing one idea; then the bigger examples of the repo. */
-export const presets: readonly Preset[] = [
+/** One idea each, without a schema. */
+const basics: readonly Preset[] = [
   {
     name: "Hello, haus",
     data: trim(`
@@ -21,6 +21,19 @@ export const presets: readonly Preset[] = [
   name: "Ada",
   born: 1815,
   languages: ["English", "French"],
+}`),
+    schema: "",
+  },
+  {
+    name: "From JSON: fix the errors",
+    data: trim(`
+// This is JSON. Two values need to change:
+// true is True, and null is None (or leave the field out).
+{
+  "id": 1042,
+  "paid": true,
+  "note": null,
+  "tags": ["gift", "express"]
 }`),
     schema: "",
   },
@@ -63,22 +76,35 @@ UserRenamed { id: 1, to: "Ada Lovelace" },
 Heartbeat,`),
     schema: "",
   },
+];
+
+/** One idea each, with a schema. */
+const withSchema: readonly Preset[] = [
   {
-    name: "Checked by a schema",
+    name: "A config file",
     data: trim(`
-// The schema says age is an Int: fix it and the error goes away.
+// Closed: write prot instead of port, and the typo is caught.
 {
-  name: "Ada",
-  age: "36",
+  port: 8080,
+  logLevel: Info,
+  limits: { uploads: 100, "api-calls": 5_000 },
+  welcome: """
+    Hello!
+    Good to see you.
+    """,
 }`),
     schema: trim(`
-type Root = {
-  name: String,
-  age: Int,
+type Level = closed < Debug | Info | Warn | Error >
+
+type Root = closed {
+  port: UInt16,
+  logLevel: Level,
+  limits: Map UInt32,   // any names, each with a number
+  welcome?: String,
 }`),
   },
   {
-    name: "Missing values, with a schema",
+    name: "Missing values",
     data: trim(`
 // bio? may be left out. A Maybe is always written: None or Some(…).
 // Try leaving out email, or writing nickname: "Countess".
@@ -96,27 +122,61 @@ type Root = {
 }`),
   },
   {
-    name: "Variants: open and closed",
+    name: "Newer data, older schema",
     data: trim(`
-// Paused isn't in the schema: fine for the open Event,
-// but try it in status, which is closed.
+// This data is newer than its schema. It still passes:
+// a new field is ignored, a new tag is kept as unknown.
 {
-  status: Shipped { tracking: "DE-4711" },
-  events: [Login { user: "ada" }, Logout, Paused],
+  name: "Ada",
+  contact: Matrix("@ada:example.org"),
+  timezone: "Europe/London",
 }`),
     schema: trim(`
-// closed: exactly these cases
-type Status = closed <
-  | Pending
-  | Shipped { tracking: String }
-  | Cancelled
->
+type Person = {
+  @deprecated("use displayName") name?: String,
+  displayName?: String,
+  contact: < Email String | Phone String >,
+}
 
-// open: new cases can come later
-type Event = < Login { user: String } | Logout >
-
-type Root = { status: Status, events: Array Event }`),
+type Root = Person`),
   },
+  {
+    name: "A type you can reuse",
+    data: trim(`
+// One type for every list that comes in pages.
+{
+  items: [
+    { id: 1, name: "Ada" },
+    { id: 2, name: "Alan" },
+  ],
+  next: "cursor-2",
+}`),
+    schema: trim(`
+type Page a = { items: Array a, next?: String }
+
+type User = { id: Int, name: String }
+
+type Root = Page User`),
+  },
+  {
+    name: "A secret stays hidden",
+    data: trim(`
+// The schema marks the key as Secret. Here it stays a plain string.
+// Your code gets a Secret, which logs as <redacted>.
+{
+  port: 8080,
+  paymentsKey: "sk-example-4f9a2c7e1b",
+}`),
+    schema: trim(`
+type Root = {
+  port: UInt16,
+  paymentsKey: Secret String,
+}`),
+  },
+];
+
+/** Values that a rule judges. */
+const rulesAndPackages: readonly Preset[] = [
   {
     name: "A rule of your own",
     data: trim(`
@@ -144,7 +204,7 @@ type Ticket = closed < Ticket String >
 type Root = { to: String, severity: Severity, ticket: Ticket }`),
   },
   {
-    name: "Money and places, from packages",
+    name: "Money and places",
     data: trim(`
 // The official packages bring types and their rules.
 // Try the currency Eur, or a latitude of 91.
@@ -160,22 +220,21 @@ import @haus-fmt/net (Url)
 
 type Root = { total: Money, deliverTo: LatLng, receipt: Url }`),
   },
-  {
-    name: "A secret stays hidden",
-    data: trim(`
-// The schema marks the key as Secret. Here it stays a plain string.
-// Your code gets a Secret, which logs as <redacted>.
-{
-  port: 8080,
-  paymentsKey: "sk-example-4f9a2c7e1b",
-}`),
-    schema: trim(`
-type Root = {
-  port: UInt16,
-  paymentsKey: Secret String,
-}`),
-  },
-  { name: "An order", data: trim(heroHaus), schema: "" },
-  { name: "A comment thread, with a schema", data: trim(threadHaus), schema: trim(schemaHaus) },
-  { name: "A log stream, with a schema", data: trim(logsData), schema: trim(logsSchema) },
 ];
+
+/** The bigger examples of the repo. */
+const biggerFiles: readonly Preset[] = [
+  { name: "An order", data: trim(heroHaus), schema: "" },
+  { name: "A comment thread", data: trim(threadHaus), schema: trim(schemaHaus) },
+  { name: "A log stream", data: trim(logsData), schema: trim(logsSchema) },
+];
+
+/** The examples as the page lists them, by group. */
+export const presetGroups: readonly { readonly label: string; readonly presets: readonly Preset[] }[] = [
+  { label: "Basics", presets: basics },
+  { label: "With a schema", presets: withSchema },
+  { label: "Rules and packages", presets: rulesAndPackages },
+  { label: "Bigger files", presets: biggerFiles },
+];
+
+export const presets: readonly Preset[] = presetGroups.flatMap((g) => g.presets);
