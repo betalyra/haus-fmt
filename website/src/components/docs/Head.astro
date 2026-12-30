@@ -4,10 +4,12 @@ import Default from "@astrojs/starlight/components/Head.astro";
 import Analytics from "@/components/Analytics.astro";
 import { ogImageUrl } from "@/lib/og/routes";
 
-const ogImage = ogImageUrl(Astro.locals.starlightRoute.id, Astro.site);
+const { id } = Astro.locals.starlightRoute;
+const ogImage = ogImageUrl(id, Astro.site);
 ---
 
 <Default />
+{id !== "404" && <link rel="alternate" type="text/markdown" href={`/${id}.md`} />}
 <meta property="og:image" content={ogImage} />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />

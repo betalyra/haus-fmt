@@ -44,7 +44,8 @@ haus is not JSON. The traps:
 - A `Maybe` field is always written, `None` or `Some(x)`; an optional field (`x?: T`) is left out instead.
 - Integers have no fraction (`1`, not `1.0`); numbers keep their spelling (`19.90`); never quote numbers or dates (`Date("2026-11-08")`).
 
-Cheat sheet: https://haus-fmt.org/docs/cheat-sheet
+Cheat sheet: https://haus-fmt.org/docs/cheat-sheet.md
+All docs: https://haus-fmt.org/llms.txt
 
 After changing a `.haus` or `.schema.haus` file:
 
@@ -75,10 +76,13 @@ The exit code is 0 for valid, 1 for invalid, and 2 if the check itself couldn't 
 
 **Keep a schema next to your data.** It's the best help you can give an agent: with one, it learns about a misspelled field or a wrong type right away.
 
-## Give a model the docs
+## Let your agent read the docs
 
-| | What it holds |
+Point it to **[haus-fmt.org/llms.txt](https://haus-fmt.org/llms.txt)**. That is a short index: how to start, and a link to every page.
+
+| | For your agent |
 |---|---|
-| [Cheat sheet](/docs/cheat-sheet) | the best single page, under 3,000 tokens |
-| [llms.txt](https://haus-fmt.org/llms.txt) | an index of the docs |
-| [llms-full.txt](https://haus-fmt.org/llms-full.txt) | everything, with the specification |
+| [llms.txt](https://haus-fmt.org/llms.txt) | the index, to find the right page |
+| [cheat-sheet.md](https://haus-fmt.org/docs/cheat-sheet.md) | the best single page, under 3,000 tokens |
+| any page with `.md` at the end | that page as plain Markdown, such as [schemas.md](https://haus-fmt.org/docs/schemas.md) |
+| [llms-full.txt](https://haus-fmt.org/llms-full.txt) | every page in one file; large, so only for a search |
