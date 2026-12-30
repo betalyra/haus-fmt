@@ -1,5 +1,24 @@
 # @haus-fmt/import
 
+## 0.3.0
+
+### Patch Changes
+
+- Updated dependencies [23282e2]
+- Updated dependencies [fa7e010]
+- Updated dependencies [f48e1de]
+- Updated dependencies [bd0de3a]
+- Updated dependencies [f48e1de]
+- Updated dependencies [bd0de3a]
+- Updated dependencies [f59bcdc]
+- Updated dependencies [f48e1de]
+- Updated dependencies [477aa55]
+- Updated dependencies [0df3138]
+- Updated dependencies [3e9f571]
+- Updated dependencies [bd0de3a]
+  - @haus-fmt/haus@0.3.0
+  - @haus-fmt/effect@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes

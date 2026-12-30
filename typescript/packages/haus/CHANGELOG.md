@@ -1,5 +1,47 @@
 # @haus-fmt/haus
 
+## 0.3.0
+
+### Minor Changes
+
+- 23282e2: Stricter where 1.0 would otherwise fix it for good: a raw U+2028 or U+2029 is `control-character` in haus text and schema files (write `\u{2028}`; JSON may still have them), the imports of a schema file come before its definitions, `< | >` and an empty `by` are errors, and in the rule language a blank stands between the parts of a pattern and after a number that a word follows. A stream that starts with `#haus` is `version-directive` at once, and an import that reaches a file with the entry file's id is `import-cycle`.
+- fa7e010: `parsePlain`, `parseWith`, `parseWithAsync` and `formatText` take the limits of spec §7 as their last argument.
+  
+  The steps before decoding (`Schema.compile`, `Schema.withCodec`, reading files) fail with `HausError<never>`, so a chain of steps keeps the type of a codec's own error.
+  
+  A rule on something other than a variant says what to write instead: a type of its own for the value.
+  
+  `@haus-fmt/effect`: `Haus.Positional` refuses more arguments than the struct has fields, and fewer than it needs (`wrong-payload`); an extra one was dropped. A codec for a schema of `Haus.compile` type-checks without a cast. Mistakes with codecs throw a `HausConfigError` instead of an `Error`.
+- f48e1de: A web `ReadableStream` that isn't read to its end (an error, `break`) is cancelled, and `@haus-fmt/effect` closes every source with the stream, also when a client stalls and the reading is interrupted.
+  
+  `@haus-fmt/effect`, for data from strangers:
+  
+  - A recursive union of a record without a tag beside tagged records or an `Option` is refused when the decoder is built: Effect would try each member, in exponential time.
+  - A union of many literals is looked up, not tried one by one.
+  - An error never shows a value that `Schema.RedactedFromValue` makes secret, and a message shows keys of the data cut and escaped.
+  - A record of the data is never taken for one of Effect's own values (`{ "~effect/BigDecimal": 1 }`), and a field named `constructor` or `toString` is there only if the data has it.
+  - A web stream or async iterable that fails (a client gone) is a typed `HausSourceError` with the source's error as its `cause`, no longer a defect: `Haus.decodeStream` and `Haus.decodeJsonLines` of such a source have it in their error type.
+  - `Haus.decodeStream` and `Haus.decodeJsonLines` take `requireTerminator`: a stream cut off in its last value fails with `stream-truncated`.
+  - With a codec, an error of the type's own schema keeps its code (`out-of-range`, `missing-field`) instead of `codec-rejected`.
+- f48e1de: `Value.withLimits(limits)` gives the constructors of values with other limits than the default ones (spec §7.2).
+  
+  Integers in rules are exact in three places where they were rounded: a default beyond 2^53 (`x ?? 9007199254740993`), a sum that leaves ±2^53 and comes back, and arithmetic on the length of a text longer than 16 Mi characters, read with a raised `maxTextLength`.
+  
+  `@haus-fmt/effect` does work for the fields a record has, not for each field of its schema, in its own steps of decoding and encoding.
+  
+  Invalid UTF-8 in a stream is `invalid-utf8` in browsers and Deno too, a `package.json` that isn't UTF-8 is ignored like one that isn't JSON, and a message shows at most 256 characters of a path.
+  
+  `x mod m` is exact for every modulus up to 2^53, and so are integers just below it. A hex number is read with any `maxNumberLength`: a very large one threw a RangeError.
+- f59bcdc: `inferSchema` knows the official packages: where every value is a `Money`, a `LatLng`, a `Url` and so on, its rule included, the schema imports that type (`import @haus-fmt/money (Money)`) instead of describing its shape. Data with an empty array, or a `Maybe` only seen as `None`, gets a schema too, with `Any` and a comment at the place to fill in: only a real conflict (several kinds at one place, a tag in several forms) is a `HausInferenceError`. `inferenceProblems` still lists those places.
+- f48e1de: The depth limit counts `Some { … }`, a tag with one record, as one level in `h.decode`, `h.encode` and `h.fromJson` too, and a `Date("…")` as a level when it is encoded. An error writing schema-based JSON is at its place in the haus value (`$[0]`), not in the JSON (`$.value`).
+- 0df3138: Reading a schema package reads only its `package.haus` and `schema.haus`. The version of a `package.json` beside them is no longer compared (`haus package check` does that before a package is published), and the seven error codes about publishing are gone from the catalogue: `package-version`, `package-name`, `package-files`, `package-wrapper`, `package-install-script`, `package-crate` and `undeclared-package`. `node_modules` is an ordinary word in a package's name.
+
+### Patch Changes
+
+- bd0de3a: `...` before any lowercase word is `row-parameter`. A `root` option that names a file is `import-outside-root`. A package in a folder whose `schema.haus` is a link or a directory is `package-path` where an import reaches it, and no longer an unknown package. `@haus-fmt/effect`: `undefined` for a field of type `Any` can't be encoded.
+- 477aa55: Errors in JSON text are at the same line and column as in every other language: a bad `\u` escape at its backslash, a number that breaks off (`1.`, `1e`) at its first character, a second byte order mark in JSON Lines after the first.
+- 3e9f571: A definition of a schema file (`schema.file.definition("Url")`) has its rule's `ok` examples, `examples`, each as the schema writes it.
+
 ## 0.2.0
 
 ### Minor Changes
