@@ -607,6 +607,63 @@ expect {
 }
 expect Streaming.all([[0x31, 0x2C, 0x0A, 0x22], [0xFF, 0x22, 0x2C]]).map_ok(|_| {}).map_err(|e| (e.code, e.line, e.column)) == Err(("invalid-utf8", 2, 2))
 
+# CVE-2026-18401 / 68494: 1-byte chunked streaming numbers respect max_text_length and max_number_length.
+expect {
+	options = { ..Streaming.defaults, limits: { ..Value.default_limits, max_text_length: 32, max_number_length: 10 } }
+	var $r = Streaming.reader(options)
+	var $fed = 0.U64
+	var $code = ""
+	while $fed < 500 and $code == "" {
+		$fed = $fed + 1
+		match Streaming.push($r, ['9']) {
+			Ok((next, _)) => {
+				$r = next
+			}
+			Err(e) => {
+				$code = e.code
+			}
+		}
+	}
+	num_opts = { ..Streaming.defaults, limits: { ..Value.default_limits, max_text_length: 1000, max_number_length: 10 } }
+	one_byte = |text| {
+		var $sr = Streaming.reader(num_opts)
+		var $err = ""
+		for b in text.to_utf8() {
+			if $err == "" {
+				match Streaming.push($sr, [b]) {
+					Ok((next, _)) => {
+						$sr = next
+					}
+					Err(e) => {
+						$err = e.code
+					}
+				}
+			}
+		}
+		if $err == "" {
+			match Streaming.finish($sr) {
+				Ok(_) => "ok"
+				Err(e) => e.code
+			}
+		} else {
+			$err
+		}
+	}
+	$code == "text-too-long" and $fed <= 34
+		and one_byte("99999999999,") == "number-too-long"
+		and one_byte("99999999999") == "number-too-long"
+		and one_byte("0xfffffffffff,") == "number-too-long"
+}
+
+# CVE-2026-89425: a huge duplicate key produces a bounded error message.
+expect {
+	huge = "a".repeat(100_000)
+	match Value.parse("{ ${huge}: 1, ${huge}: 2 }") {
+		Err(e) => e.code == "duplicate-key" and e.reason.count_utf8_bytes() < 512
+		Ok(_) => False
+	}
+}
+
 ## What a consumer sees of a stream read in these chunks: the canonical text
 ## of every value given, and the error that ends the stream, if one does.
 seen : List(List(U8)), Streaming.Options -> (List(Str), Try({}, Str))

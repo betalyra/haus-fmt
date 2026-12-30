@@ -853,5 +853,35 @@ type G a = { x: a }|}
     && Result.is_error (Host.Uuid.make "{0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57}")
     && Result.is_error (Host.Uuid.make ""));
 
+  (* CVE-2026-18401 / 68494: 1-byte chunked streaming numbers respect limits *)
+  (let lim = Limits.make ~max_text_length:32 ~max_number_length:10 () in
+   let r = Stream.create ~limits:lim () in
+   let fed = ref 0 and err = ref "" in
+   (try
+      for _ = 1 to 500 do
+        incr fed;
+        Stream.push r "9" ignore
+      done
+    with Error.Haus_error e -> err := e.code);
+   ok "CVE-2026-18401: 1-byte chunked unterminated digits fail promptly" (!err = "text-too-long" && !fed <= 34);
+   let num_lim = Limits.make ~max_text_length:1000 ~max_number_length:10 () in
+   List.iter (fun text ->
+     let sr = Stream.create ~limits:num_lim () in
+     let c = code (fun () ->
+       String.iter (fun ch -> Stream.push sr (String.make 1 ch) ignore) text;
+       Stream.finish sr ignore) in
+     ok ("CVE-2026-68494: 1-byte chunked number " ^ text) (c = "number-too-long"))
+     ["99999999999,"; "99999999999"; "0xfffffffffff,"]);
+
+  (* CVE-2026-89425: 1 MiB duplicate key keeps error message bounded *)
+  (let huge = String.make 1_000_000 'a' in
+   let text = "{ " ^ huge ^ ": 1, " ^ huge ^ ": 2 }" in
+   let res =
+     match Parser.parse text with
+     | _ -> false
+     | exception Error.Haus_error e -> e.code = "duplicate-key" && String.length e.message < 512
+   in
+   ok "CVE-2026-89425: 1 MiB duplicate key error is bounded" res);
+
   Printf.printf "unit: %d passed, %d failed\n" !passed !failures;
   if !failures > 0 then exit 1

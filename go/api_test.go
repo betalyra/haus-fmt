@@ -2,6 +2,7 @@ package haus
 
 import (
 	"errors"
+	"io"
 	"math"
 	"math/big"
 	"strings"
@@ -615,6 +616,61 @@ func TestEqualsCompare(t *testing.T) {
 	if !Equals(parse(`{ a: [1, "x"], b: T(x"01") }`), Must(NewRecord(
 		Field{"b", vrt("T", Must(NewBytes([]byte{1})))}, Field{"a", arr(NumberFromInt(1), str("x"))}))) {
 		t.Error("built and parsed")
+	}
+}
+
+type oneByteReader struct {
+	data []byte
+	pos  int
+}
+
+func (r *oneByteReader) Read(p []byte) (int, error) {
+	if r.pos >= len(r.data) {
+		return 0, io.EOF
+	}
+	p[0] = r.data[r.pos]
+	r.pos++
+	return 1, nil
+}
+
+// CVE-2026-18401 / 68494: 1-byte chunked streaming numbers respect limits.
+func TestOsvChunkedStreamingNumbers(t *testing.T) {
+	src := &oneByteReader{data: []byte(strings.Repeat("9", 500))}
+	r := NewStreamReader(src, StreamOptions{Limits: Limits{MaxTextLength: 32, MaxNumberLength: 10}})
+	var err error
+	for _, e := range r.All() {
+		if e != nil {
+			err = e
+			break
+		}
+	}
+	if codeOf(err) != CodeTextTooLong || src.pos > 34 {
+		t.Fatalf("got code=%s fed=%d, want text-too-long <=34", codeOf(err), src.pos)
+	}
+	for _, text := range []string{"99999999999,", "99999999999", "0xfffffffffff,"} {
+		sr := NewStreamReader(&oneByteReader{data: []byte(text)}, StreamOptions{Limits: Limits{MaxTextLength: 1000, MaxNumberLength: 10}})
+		var serr error
+		for _, e := range sr.All() {
+			if e != nil {
+				serr = e
+				break
+			}
+		}
+		if codeOf(serr) != CodeNumberTooLong {
+			t.Fatalf("%q: got %v, want number-too-long", text, serr)
+		}
+	}
+}
+
+// CVE-2026-89425 / CVE-2025-49128: huge duplicate key produces a bounded error message.
+func TestOsvHugeInvalidTokenErrorBounded(t *testing.T) {
+	huge := strings.Repeat("a", 1_000_000)
+	_, err := Parse([]byte("{ " + huge + ": 1, " + huge + ": 2 }"))
+	if codeOf(err) != CodeDuplicateKey {
+		t.Fatalf("got %v, want duplicate-key", err)
+	}
+	if len(err.Error()) >= 512 {
+		t.Fatalf("error message too long: %d", len(err.Error()))
 	}
 }
 

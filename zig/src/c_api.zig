@@ -2199,3 +2199,20 @@ test "CVE-2026-120506 / 111186 / OSV-2021-955: C ABI deep array, string+number, 
     defer haus_free(canon.ptr, canon.len);
     try std.testing.expectEqual(src.items.len + 1, canon.len);
 }
+
+test "CVE-2026-89425: 1 MiB duplicate key error is bounded through the C ABI" {
+    const gpa = std.testing.allocator;
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(gpa);
+    try src.appendSlice(gpa, "{ ");
+    for (0..1_000_000) |_| try src.append(gpa, 'a');
+    try src.appendSlice(gpa, ": 1, ");
+    for (0..1_000_000) |_| try src.append(gpa, 'a');
+    try src.appendSlice(gpa, ": 2 }");
+    var err: haus_error = undefined;
+    var doc: ?*haus_doc = null;
+    var v: ?*const haus_value = null;
+    try std.testing.expectEqual(HAUS_ERROR, haus_parse(src.items.ptr, src.items.len, &doc, &v, &err));
+    try std.testing.expectEqualStrings("duplicate-key", std.mem.sliceTo(&err.code, 0));
+    try std.testing.expect(std.mem.sliceTo(&err.message, 0).len < 512);
+}

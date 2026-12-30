@@ -215,4 +215,45 @@ struct StreamTests {
             reader.push("1,")
         }
     }
+
+    /// CVE-2026-18401 / 68494: 1-byte chunked streaming numbers respect maxTextLength and maxNumberLength.
+    @Test func chunkedStreamingNumbersRespectLimits() {
+        var reader = StreamReader(limits: Limits(maxNumberLength: 10, maxTextLength: 32))
+        var fed = 0
+        var code: HausError.Code?
+        for _ in 0..<500 {
+            fed += 1
+            reader.push([UInt8(ascii: "9")])
+            do {
+                while try reader.next() != nil {}
+            } catch let e {
+                code = e.code
+                break
+            }
+        }
+        #expect(code == .textTooLong)
+        #expect(fed <= 34)
+
+        let numLimits = Limits(maxNumberLength: 10, maxTextLength: 1000)
+        for text in ["99999999999,", "99999999999", "0xfffffffffff,"] {
+            let chunks = text.utf8.map { [$0] }
+            let got = Self.read(chunks, limits: numLimits)
+            #expect(got.error?.code == .numberTooLong, "\(text)")
+        }
+    }
+
+    /// CVE-2026-89425 / CVE-2025-49128: huge invalid tokens keep error messages bounded and leak nothing inside Secret.
+    @Test func hugeInvalidTokenErrorIsBounded() throws {
+        let huge = String(repeating: "a", count: 1_000_000)
+        let dup = thrown(HausError.self) { try parse("{ \(huge): 1, \(huge): 2 }") }
+        #expect(dup?.code == .duplicateKey)
+        #expect((dup?.message.utf8.count ?? 9999) < 512)
+
+        let root = try HausSchema(parsing: "type R = { s: Secret Int }").type("R")
+        let secretTag = "SecretToken" + String(repeating: "x", count: 100_000)
+        let sec = thrown(HausError.self) { try root.decode(parse("{ s: \(secretTag) }")) }
+        #expect(sec?.code == .invalidSecret)
+        #expect(sec?.message.contains("SecretToken") == false)
+        #expect((sec?.message.utf8.count ?? 9999) < 512)
+    }
 }

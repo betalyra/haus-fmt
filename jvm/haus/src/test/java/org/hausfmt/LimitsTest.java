@@ -114,4 +114,75 @@ class LimitsTest {
     assertDoesNotThrow(() -> root.decode(v, two));
     assertEquals(1, calls[0]);
   }
+
+  /** CVE-2026-18401 / 68494: 1-byte chunked streaming numbers respect maxTextLength and maxNumberLength. */
+  @Test
+  void chunkedStreamingNumbersRespectLimits() {
+    Limits lim = Limits.DEFAULT.withMaxTextLength(32).withMaxNumberLength(10);
+    int[] fed = {0};
+    java.io.InputStream oneByteDigits = new java.io.InputStream() {
+      @Override public int read() {
+        if (fed[0] >= 500) {
+          return -1;
+        }
+        fed[0]++;
+        return '9';
+      }
+      @Override public int read(byte[] b, int off, int len) {
+        int v = read();
+        if (v < 0) {
+          return -1;
+        }
+        b[off] = (byte) v;
+        return 1;
+      }
+    };
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> {
+      try (StreamReader r = new StreamReader(oneByteDigits, new StreamOptions(lim, false))) {
+        while (r.hasNext()) {
+          r.next();
+        }
+      }
+    }));
+    assertTrue(fed[0] <= 34, () -> "fed " + fed[0]);
+
+    Limits numLim = Limits.DEFAULT.withMaxTextLength(1000).withMaxNumberLength(10);
+    for (String text : new String[] {"99999999999,", "99999999999", "0xfffffffffff,"}) {
+      byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+      int[] pos = {0};
+      java.io.InputStream oneByOne = new java.io.InputStream() {
+        @Override public int read() { return pos[0] < bytes.length ? bytes[pos[0]++] & 0xff : -1; }
+        @Override public int read(byte[] b, int off, int len) {
+          int v = read();
+          if (v < 0) {
+            return -1;
+          }
+          b[off] = (byte) v;
+          return 1;
+        }
+      };
+      assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> {
+        try (StreamReader r = new StreamReader(oneByOne, new StreamOptions(numLim, false))) {
+          while (r.hasNext()) {
+            r.next();
+          }
+        }
+      }), text);
+    }
+  }
+
+  /** CVE-2026-89425 / CVE-2025-49128: huge invalid tokens keep error messages bounded and leak nothing inside Secret. */
+  @Test
+  void hugeInvalidTokenErrorIsBoundedAndRedacted() {
+    String huge = "a".repeat(1_000_000);
+    HausException dup = assertThrows(HausException.class, () -> Haus.parse("{ " + huge + ": 1, " + huge + ": 2 }"));
+    assertEquals(ErrorCode.DUPLICATE_KEY, dup.code());
+    assertTrue(dup.getMessage().length() < 512, () -> "len " + dup.getMessage().length());
+
+    SchemaType root = Schema.parse("type R = { s: Secret Int }\n").type("R");
+    Value bad = Haus.parse("{ s: SecretToken" + "x".repeat(100_000) + " }");
+    HausException sec = assertThrows(HausException.class, () -> root.decode(bad));
+    assertEquals(ErrorCode.INVALID_SECRET, sec.code());
+    assertTrue(!sec.getMessage().contains("SecretToken") && sec.getMessage().length() < 512, sec.getMessage());
+  }
 }
