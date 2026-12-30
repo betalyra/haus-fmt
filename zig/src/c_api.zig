@@ -2170,3 +2170,32 @@ test "encoding a field that a closed record doesn't list, through the C ABI" {
     try std.testing.expectEqualStrings("unknown-field", std.mem.sliceTo(&err.code, 0));
     try std.testing.expectEqualStrings("$.extra", std.mem.sliceTo(&err.path, 0));
 }
+
+test "CVE-2026-120506 / 111186 / OSV-2021-955: C ABI deep array, string+number, and max-indent formatting" {
+    const gpa = std.testing.allocator;
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(gpa);
+    for (0..256) |_| try src.append(gpa, '[');
+    try src.append(gpa, '"');
+    for (0..4096) |_| try src.append(gpa, 'a');
+    try src.appendSlice(gpa, "\",");
+    for (0..1000) |_| try src.append(gpa, '9');
+    for (0..256) |_| try src.append(gpa, ']');
+
+    var err: haus_error = undefined;
+    var min_out: ?[*]u8 = null;
+    var min_len: usize = 0;
+    try std.testing.expectEqual(HAUS_OK, haus_format(src.items.ptr, src.items.len, HAUS_MINIMISED, 0, 0, &min_out, &min_len, &err));
+    defer haus_free(min_out, min_len);
+    try std.testing.expectEqual(src.items.len + 1, min_len); // trailing '\n'
+
+    var pretty_out: ?[*]u8 = null;
+    var pretty_len: usize = 0;
+    try std.testing.expectEqual(HAUS_OK, haus_format(src.items.ptr, src.items.len, HAUS_PRETTY, 16, 80, &pretty_out, &pretty_len, &err));
+    defer haus_free(pretty_out, pretty_len);
+    try std.testing.expect(pretty_len > src.items.len);
+
+    const canon = (try callCanonical(src.items, &err)).?;
+    defer haus_free(canon.ptr, canon.len);
+    try std.testing.expectEqual(src.items.len + 1, canon.len);
+}
