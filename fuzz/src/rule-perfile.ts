@@ -3,7 +3,7 @@
  *
  *   node fuzz/src/rule-perfile.ts OUT_DIR COUNT [--category pat-1024] [--seed 777] NAME=COMMAND…
  *
- * Writes each file to OUT_DIR/N (the batch format of spec/rules.md Appendix A,
+ * Writes each file to OUT_DIR/N (the batch format of test-suite/rules/formats.md, Appendix A,
  * one file), runs every runner on it alone and prints, per runner, the
  * slowest wall-clock time (process start included) and that file's number.
  */

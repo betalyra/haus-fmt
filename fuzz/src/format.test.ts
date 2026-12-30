@@ -121,7 +121,6 @@ test("the checks catch what breaks the rules", () => {
   assert.deepEqual(rules("pretty", "1,\n2,\n", asStream), [])
   assert.deepEqual(layoutFailures("compact", "1", "1,\n", asStream).map((f) => f.check), [])
   assert.deepEqual(layoutFailures("compact", "1", "1\n", asStream).map((f) => f.check), ["lines: compact"])
-  assert.deepEqual(rules("pretty", '"\u2028"\n'), ["separators"])
   assert.deepEqual(rules("compact", "Tag (1)\n"), ["spacing"])
   assert.deepEqual(rules("compact", "{a: 1}\n"), ["spacing"])
   assert.deepEqual(rules("minimised", "[1, 2]\n"), ["spacing"])

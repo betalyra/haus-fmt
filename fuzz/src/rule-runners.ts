@@ -1,5 +1,5 @@
 /**
- * The rule-language runners of the batch format (spec/rules.md Appendix A)
+ * The rule-language runners of the batch format (test-suite/rules/formats.md, Appendix A)
  * by name, where fuzz/build.sh puts them: each the command to run, without
  * its `DIR N`, for the repository at `root`. Used by rule-diff.ts and
  * rules.ts (`--runners`); TypeScript's (rule-runner-ts.ts) is always run.

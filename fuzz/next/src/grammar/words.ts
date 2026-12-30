@@ -26,8 +26,10 @@ export const WORDS: Words = {
   decnum: ["1"],
 }
 
+/** Where at least one blank stands, between two parts of a pattern. */
+export const NEEDED_BLANKS = "ws1"
 /** Where blanks may stand: no token. `[ \t]*` between a tag and its payload is the other place. */
-export const BLANKS = "ws"
+export const BLANKS: ReadonlyArray<string> = ["ws", NEEDED_BLANKS]
 
 /** Definitions that only a comment of the grammar uses: a package's name is read as a `module`, then checked against them. */
 export const IN_COMMENTS = ["package_module"]
@@ -52,7 +54,7 @@ export const CONDITIONS: ReadonlyArray<Condition> = [
   { of: "ident", before: WHOLE, rule: "grammar.lexical.ident-tag" },
   { of: "tag", before: WHOLE, rule: "grammar.lexical.ident-tag" },
   { of: "number", before: /^[A-Za-z0-9_.]/, rule: "grammar.lexical.number" },
-  // In a rule's pattern `"""a"` is two strings; in data three quotes always open a block string.
+  // In a rule `"""a"` starts with an empty string; in data three quotes always open a block string.
   { of: "basic_string", inside: "string", not: /^"""/, rule: "grammar.lexical.block-string" },
   { of: "basic_string", inside: "key", not: /^"""/, rule: "grammar.lexical.block-string" },
   // Half a surrogate pair, or above 10FFFF.
@@ -61,11 +63,11 @@ export const CONDITIONS: ReadonlyArray<Condition> = [
   { of: "text_char", inside: "block_comment", not: /^(?:\/\*|\*\/)/, rule: "grammar.lexical.comments" },
   { of: "line_comment", before: /^[^\r\n]/, rule: "grammar.lexical.comments" },
   { of: "type_name", before: WHOLE, rule: "rules.syntax.word-boundary" },
-  { of: "param", not: word(`import|closed|${RULE_WORDS}|${SETS}`), before: WHOLE, rule: "rules.syntax.words-not-parameters" },
+  { of: "param", not: word(`import|closed|open|${RULE_WORDS}|${SETS}`), before: WHOLE, rule: "rules.syntax.words-not-parameters" },
   { of: "name", not: word(`_|import|${RULE_WORDS}|${SETS}`), before: WHOLE, rule: "rules.syntax.names" },
   { of: "pname", not: word(`_|import|${RULE_WORDS}`), before: WHOLE, rule: "rules.syntax.names" },
-  { of: "decnum", before: /^(?:[0-9_]|\.(?!\.))/, rule: "rules.syntax.numbers" },
-  { of: "nat", inside: "prep", before: /^(?:[0-9_]|\.(?!\.))/, rule: "rules.syntax.numbers" },
+  { of: "decnum", before: /^(?:[A-Za-z0-9_]|\.(?!\.))/, rule: "rules.syntax.numbers" },
+  { of: "nat", inside: "prep", before: /^(?:[A-Za-z0-9_]|\.(?!\.))/, rule: "rules.syntax.numbers" },
 ]
 
 /** A keyword is a whole run of letters: `index` isn't `in` (rules.syntax.word-boundary). One letter alone is an escape's. */
@@ -80,7 +82,7 @@ const hasCharacters = (grammar: Grammar) => (name: string): boolean =>
 
 /** The definitions that this file says nothing about, though it must: a character outside words, or a name nothing uses. */
 export const unexplained = (grammar: Grammar): ReadonlyArray<string> => {
-  const words = [...Record.keys(WORDS), BLANKS]
+  const words = [...Record.keys(WORDS), ...BLANKS]
   const tokens = Array.flatMap(["file", "schema_file"], reached(grammar, words))
   const inWords = Array.flatMap([...words, ...IN_COMMENTS], reached(grammar, []))
   return [

@@ -57,8 +57,8 @@ it("limits have one text below, one at and one above", () => {
   assert.deepStrictEqual(Array.map(Array.filter(hausLimits, (c) => /^7+$/.test(c.text)), (c) => c.text.length), [999, 1000, 1001])
 })
 
-it("a tag clause takes no value with a payload, whatever the other clause says", () =>
-  assert.deepStrictEqual(Array.dedupe(Array.map(Array.filter(clauseFiles, (f) => String.includes("where tag")(f.text) && /\(/.test(f.cases[0]?.s ?? "")), (f) => Option.getOrThrow(f.expect)[1])), ["0 no 746167"]))
+it("a tag clause takes no value with a payload, and no clause for a case that has one", () =>
+  assert.deepStrictEqual(Array.dedupe(Array.map(Array.filter(clauseFiles, (f) => String.includes("where tag")(f.text) && /\(/.test(f.cases[0]?.s ?? "")), (f) => Array.join(Option.getOrThrow(f.expect), ", "))), ["load ok, 0 no 746167", "load err rule-invalid"]))
 
 it("all texts of up to n letters", () => assert.deepStrictEqual(textsOf(["a", "1"], 2), ["", "a", "1", "aa", "a1", "1a", "11"]))
 

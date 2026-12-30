@@ -26,7 +26,7 @@ export const tokensOf = (derivation: Derivation): Tokens => {
 
 /** The signs and keywords that a definition leads to, without those inside words. */
 export const signs = (grammar: Grammar, start: string): ReadonlyArray<string> => {
-  const words = [...Record.keys(WORDS), BLANKS]
+  const words = [...Record.keys(WORDS), ...BLANKS]
   return Array.dedupe(Array.flatMap(Array.difference(reached(grammar, words)(start), words), (name: string) =>
     Array.flatMap(partsOf(grammar, name), (e) => (e._tag === "Text" ? [e.text] : []))))
 }

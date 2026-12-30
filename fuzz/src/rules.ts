@@ -1,7 +1,7 @@
 /**
  * Differential testing of the official schemas' rules (spec/packages.md §6,
  * spec/rules.md): generated values and near misses of @haus-fmt/money,
- * @haus-fmt/geo, @haus-fmt/net and std/uuid, decoded as whole values (rules.md Appendix A,
+ * @haus-fmt/geo, @haus-fmt/net and std/uuid, decoded as whole values (test-suite/rules/formats.md, Appendix A,
  * `=TYPE HEX`) with their schemas (test-suite/rules/schemas/, byte for byte
  * the live files), and of fuzz/rules/costly.schema.haus, by every rule-language runner, compared line by line:
  * verdict, place and message, or the error code. The first runner is the one
@@ -55,7 +55,7 @@ const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
 const PER_FILE = 1000
 
 /**
- * Each runner's verdict for each case (rules.md Appendix A: `ok`, `no HEX`, `at PATH HEX`, `err CODE`), the
+ * Each runner's verdict for each case (test-suite/rules/formats.md, Appendix A: `ok`, `no HEX`, `at PATH HEX`, `err CODE`), the
  * schema in every file of the batch. A runner that leaves a case without a line (it crashed) has `crash` there.
  */
 function runAll(s: Suite, schema: string, cases: readonly Case[]): string[][] {

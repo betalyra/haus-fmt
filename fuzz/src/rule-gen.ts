@@ -119,13 +119,14 @@ interface State {
 }
 const fresh = (st: State, prefix: string) => `${prefix}${st.names++}`
 const message = (st: State) => `m${st.msg++}`
-/** Text a keyword may follow without a blank: a number (not the digits ending a name), a quote, a closing bracket. */
-const ENDS_IN_NUMBER_OR_CLOSE = /(?:^|[^A-Za-z0-9_])[0-9]+$|[")}\]]$/
+/** Text a keyword may follow without a blank: a quote, a closing bracket, but no number (rules.md §3.2). */
+const ENDS_IN_CLOSE = /[")}\]]$/
+const glued = (st: State, text: string): boolean => ENDS_IN_CLOSE.test(text) && st.r.chance(0.25)
 /** A message, or none (about one in seven): then the fixed texts are what the runners compare. */
 const maybeMessage = (st: State): string | undefined => (st.r.chance(0.15) ? undefined : message(st))
-/** `text otherwise "msg"`, with no blank before the keyword now and then where the grammar allows it (after a digit, a quote, a bracket). */
+/** `text otherwise "msg"`, with no blank before the keyword now and then where the grammar allows it (after a quote, a bracket). */
 const suffix = (st: State, text: string, msg: string | undefined): string =>
-  msg === undefined ? text : `${text}${ENDS_IN_NUMBER_OR_CLOSE.test(text) && st.r.chance(0.25) ? "" : " "}otherwise "${msg}"`
+  msg === undefined ? text : `${text}${glued(st, text) ? "" : " "}otherwise "${msg}"`
 /** As `suffix`, with a message of its own or none. */
 const withMessage = (st: State, text: string): string => suffix(st, text, maybeMessage(st))
 
@@ -245,8 +246,8 @@ function intExpr(st: State, v: Vars, depth: number): string {
   }
 }
 
-/** `left KEYWORD`, with no blank between them now and then where the grammar allows it (`2in`). */
-const keyword = (st: State, left: string, word: string) => `${left}${ENDS_IN_NUMBER_OR_CLOSE.test(left) && st.r.chance(0.25) ? "" : " "}${word}`
+/** `left KEYWORD`, with no blank between them now and then where the grammar allows it (`(2)in`). */
+const keyword = (st: State, left: string, word: string) => `${left}${glued(st, left) ? "" : " "}${word}`
 
 function boolExpr(st: State, v: Vars, depth: number): string {
   const { r } = st
@@ -673,7 +674,7 @@ function edge(st: State): void {
       `pattern ${name} = {${name}x: "a"* } where len(${name}x) > 0\n\nchars ${name}c = "a" | digit | "é"`,
       `type ${name}E = {}\n\ntype ${name}G a = { ...${name}E, x: a, ...${name}E }\n\ntype ${name}I = ${name}G Int`,
     ]))
-    // `import` ends a named pattern (its body or its conditions) and a type's examples: the file loads.
+    // An `import` after a definition: schema-syntax, the imports come first (rules.md §3.3).
     case 21: {
       const imp = r.pick(["import std/time (Date)", "import std/time (Date, Time)", "import @haus-fmt/money@1 (Currency)", "import ./common (Thing)"])
       return void st.lines.push(r.pick([

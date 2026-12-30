@@ -302,16 +302,15 @@ function roundabout(): Block[] {
   ]
 }
 
-/** Whether a set has a value: all the edges, all but one, and with integers beyond 64 bits, which match nothing. */
+/** Whether a set has a value: all the edges, all but one. */
 function sets(): Block[] {
-  const beyond = [2n ** 63n, -(2n ** 63n), 2n ** 64n, 10n ** 30n, -(10n ** 30n)]
   const next = (v: bigint) => SIGNED[(SIGNED.indexOf(v) + 1) % SIGNED.length]!
   const without = (e: Num, v: bigint) => among(e, SIGNED.filter((w) => w !== v))
   const inCapture = EDGES.filter((v) => v <= SAFE)
   const near = (e: Num, set: readonly bigint[]): Trial => ({ of: among(e, set), envs: [...new Set(ARGS.flatMap((v) => [v - 1n, v, v + 1n]))].filter((v) => v >= MIN && v <= MAX).map((v) => ({ a: v })) })
   return [
     // -2^63 can be written in a set only: it is within 64 bits, though its digits before the minus aren't.
-    ...pack("Set", INT64, [near(a, [MIN]), near(a, SIGNED), near(a, [...beyond, ...SIGNED]), near(a, SIGNED.filter((_, n) => n % 2 === 0)), ...SIGNED.map((v): Trial => ({ of: without(a, v), envs: [{ a: v }, { a: next(v) }] }))]),
+    ...pack("Set", INT64, [near(a, [MIN]), near(a, SIGNED), near(a, [MIN, ...SIGNED]), near(a, SIGNED.filter((_, n) => n % 2 === 0)), ...SIGNED.map((v): Trial => ({ of: without(a, v), envs: [{ a: v }, { a: next(v) }] }))]),
     ...pack("SetCapture", digits(0n, SAFE), [
       { of: among(x(0n, SAFE), SIGNED), envs: [...inCapture, ...WINDOW.filter((v) => v <= SAFE)].map((v) => ({ x: v })) },
       ...inCapture.map((v): Trial => ({ of: without(x(0n, SAFE), v), envs: [v, inCapture[0] === v ? 1n : 0n].map((w) => ({ x: w })) })),
@@ -597,7 +596,8 @@ function refused(): GenFile[] {
     ...(name === "Float64" ? [`p < ${P53 + 1n}`, `p in {${P53 + 1n}}`, `p in -${P53 + 1n}..0`] : name === "Float32" ? [`p < ${2n ** 24n + 1n}`, `p in {-${2n ** 24n + 1n}}`, `p in 0..${2n ** 24n + 1n}`] : []),
   ].map((c) => invalid(`${name} ${name}`, "p, q", c, "0, 0")))
   const mixed = pairs(COMPARED, [...COMPARED.map((c) => c.name), "Int64", "UInt32"], (c, other) => (c.name === other ? [] : [invalid(`${c.name} ${other}`, "p, q", "p == q", "0, 0")])).flat()
-  const integer = ["a div 0 == 0", "a mod 0 == 0", "a div -2 == 0", "a mod -2 == 0", "a mod (2) == 0", "a div b == 0", "a mod b == 0", "a * b == 0", "a * (1) == 0", "a == 1.0", "a == 0.5", "a in {0.5}", "a in 0..0.5", 'a == "1"', 'a in {1, "1"}', "len(a) == 1", "has(a)", "(a ?? 1) == 1", "a", "not a", "a and a == 1", "a or a == 1", "(if a then 1 else 2) == 1", 'a is "1"', "(if a == 1 then 1 else 1 < 2) == 1"]
+  // The literals of a set fit 64 bits too (rules.md §6.5).
+  const integer = [...[MAX + 1n, MIN - 1n, 2n ** 64n, 10n ** 30n].map((k) => `a in {0, ${k}}`), "a div 0 == 0", "a mod 0 == 0", "a div -2 == 0", "a mod -2 == 0", "a mod (2) == 0", "a div b == 0", "a mod b == 0", "a * b == 0", "a * (1) == 0", "a == 1.0", "a == 0.5", "a in {0.5}", "a in 0..0.5", 'a == "1"', 'a in {1, "1"}', "len(a) == 1", "has(a)", "(a ?? 1) == 1", "a", "not a", "a and a == 1", "a or a == 1", "(if a then 1 else 2) == 1", 'a is "1"', "(if a == 1 then 1 else 1 < 2) == 1"]
     .flatMap((c) => ["Int8", "UInt32", "Int64"].map((t) => invalid(`${t} ${t}`, "a, b", c, "0, 0")))
   const text = ['t < "a"', 't <= "a"', 't > "a"', 't >= "a"', 't in "a".."b"', "t == 1", "t in {1}", 't in {"a", 1}', 't + "a" == "a"', "-t == 1", "t div 2 == 1", "has(t)", '(t ?? "a") == "a"', "t", "len(t) == \"1\"", 'len("a") == "a"', "t == u"]
     .map((c) => invalid("String Bytes", "t, u", c, '"", x""'))

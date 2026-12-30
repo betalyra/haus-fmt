@@ -23,8 +23,8 @@ import { type Batch, Input, writeCases } from "../src/run/input.ts"
 
 /** SHA-256 of the old modes' cases at f12cb0c0, a line for each: 20,000 of `--build` and `--strings` as their runners get them, and 5000 trees of `--imports` as JSON. */
 const OLD = [
-  { seed: 7, build: "9a2a605ebc51aa0b3b24354df221900696ad974d1d1765299a337dc1370a119e", imports: "e5469bb5d1b9a10622678ec0b41688366ce9f8b9f1d8abf6fc07d9147471badf", strings: "bc3cba61d72a02ac184b170a1b07ce78128b52cf01407e46a3d786b982b42f2b" },
-  { seed: 536646, build: "19c4f0d77bb7f52f67a0ea337d3ab171ce8aa83b38cc4844773c1a186c638107", imports: "3abfce088fce8083b70d44d8f2337838f871c2f80c76a9da603d19c09b90b366", strings: "97ac0c91292bd6f6dec6d94b4dde23ae09df845a2f955ef3693f09236b0b6dc9" },
+  { seed: 7, build: "9a2a605ebc51aa0b3b24354df221900696ad974d1d1765299a337dc1370a119e", imports: "e5469bb5d1b9a10622678ec0b41688366ce9f8b9f1d8abf6fc07d9147471badf", strings: "276f5b337a59cd8735b6d15e2a0d7b9129895f5833058975ce9641722342e9dc" },
+  { seed: 536646, build: "19c4f0d77bb7f52f67a0ea337d3ab171ce8aa83b38cc4844773c1a186c638107", imports: "3abfce088fce8083b70d44d8f2337838f871c2f80c76a9da603d19c09b90b366", strings: "874d3b9ff1228909bfff9c1ea0ccc646b858828e0769652a4445a83b724e94f9" },
 ] as const
 
 const hash = Effect.fn("hash")(function* (lines: Iterable<string>) {
@@ -205,7 +205,7 @@ describe("imports", () => {
   it("the lists", () => {
     const counts = Record.map(Array.groupBy(importLists, (t) => t.kind), Array.length)
     assert.strictEqual(counts["every graph of three files"], 2192)
-    assert.strictEqual(counts["every short path"], 1110)
+    assert.strictEqual(counts["every short path"], 1463)
     assert.isEmpty(KNOWN_IMPORTS)
   })
 })

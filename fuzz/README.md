@@ -177,7 +177,7 @@ spec/rules.md): `Money` and `Currency` of `@haus-fmt/money`, `LatLng` and
 `BBox` of `@haus-fmt/geo`, `Url`, `Email`, `Ipv4`, `Ipv6` and `Ip` of
 `@haus-fmt/net`, and `Uuid` of `std/uuid`, their rules in the rule
 language in their schemas. Generated values and near misses of each type are
-decoded as whole values (rules.md Appendix A, `=TYPE HEX`) with the suite's
+decoded as whole values (test-suite/rules/formats.md, Appendix A, `=TYPE HEX`) with the suite's
 copies of the schemas (`test-suite/rules/schemas/`, byte for byte the live
 files) by every rule-language runner of the batch format, the ones
 [`rule-diff.ts`](src/rule-diff.ts) runs ([`src/rule-runners.ts`](src/rule-runners.ts)):

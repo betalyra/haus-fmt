@@ -38,8 +38,8 @@ const ROOT = `${import.meta.dirname}/../../..`
  * fuzz: then write the new ones here. When none of those has changed, a generator has.
  */
 const OLD = [
-  { seed: 7, schema: "ebc9db8e4f72afb158df93d48baf274a6199ec13eadd62add52fe6993a443004", allErrors: "007fda8a88916d380047599965eba08403a9b9748e4a07a0ede070ffd41d64fd", write: "2bbc2ca4f42cc273c19a0d7e0c1c878818545f8e5d0d4c7bd664052c09f5b376" },
-  { seed: 536646, schema: "238db93e40c331e94dcae83cae4a7b40508fc14486957f0b7c10c9cc7ca5bb5e", allErrors: "9126afddf4d6afbb6ce0f0ba4fdc611e473571ba7589b11a133a5c906bee217d", write: "c6a2a357390fec5bc1d922a54917e6c29711901a523c8e19c14b0ffb822b1e9d" },
+  { seed: 7, schema: "8aefd67579c2053e542a919de6f9b365f718e00907a36cdc63a2f6fd659991ec", allErrors: "42367a41671d0456be3b903bbf84ef6af438c65391bc0a55d58f4e925495a699", write: "13aab00ae1bd78101afbb66d9a2b06379f6bcb522e2db5b52b086caa511bf9ad" },
+  { seed: 536646, schema: "5f109e97c42d38b0ad0f1ea45892ee4411ba7cca12a694256a0bd139c801f6a5", allErrors: "69fa22f2ed0d8b2e390c6bd48fe02544eb430243c1781b24493826930379aefa", write: "c1c8b824dfe776cd8a9261d37cd652915a9fb3f179633faf90885537a74731ca" },
 ] as const
 
 const hash = Effect.fn("hash")(function* (lines: Iterable<string>) {
@@ -278,7 +278,7 @@ describe("known differences", () => {
 describe("lists", () => {
   it("every small type and value, each once", () => {
     const types = smallTypes(grammar)
-    assert.strictEqual(types.length, 193)
+    assert.strictEqual(types.length, 190)
     assert.strictEqual(Array.dedupe(Array.map(types, (t) => t.text)).length, types.length)
     assert.strictEqual(Array.dedupe(smallValues(grammar)).length, 158)
   })

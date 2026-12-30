@@ -1,5 +1,5 @@
 /**
- * The TypeScript binding's runner for the differential rule fuzz (spec/rules.md
+ * The TypeScript binding's runner for the differential rule fuzz (test-suite/rules/formats.md,
  * Appendix A, the batch format):
  *
  *   node fuzz/src/rule-runner-ts.ts DIR N

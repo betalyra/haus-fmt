@@ -98,7 +98,7 @@ const syntaxErrors = (tokens: Tokens, at: number, wanted: ReadonlyArray<string>)
   if (isAttribute(before) && found === "(") return ["attribute-space"]
   if (Array.countBy(tokens, (t) => isAttribute(t.text)) > 1) return ["schema-syntax", "attribute-twice"]
   if (/@\w+ \(/.test(joined(tokens))) return ["schema-syntax", "attribute-space"]
-  if (/closed < (?:\| )?>/.test(joined(tokens))) return ["schema-syntax", "closed-empty-variant"]
+  if (/closed < >/.test(joined(tokens))) return ["schema-syntax", "closed-empty-variant"]
   return found === "_" && Array.contains(wanted, "type_name") ? ["underscore-type"] : ["schema-syntax"]
 }
 
@@ -126,6 +126,8 @@ export const moreFiles: ReadonlyArray<TextCase> = Array.map([
   "// only a comment",
   "import ../../x_y.z/a-b (T_1, T_2,)",
   "import @a/b@12 (T)",
+  "import ./ab/cd (T)",
+  "import @ab/cd (T)",
   "import @a (T)",
   "type Pair a1 b_2 = { first?: a1, \"second\" ?: b_2, @deprecated(\"why\", ) @since(1, 2) @x third: Array (a1), }",
   'chars c = "a" fn f(x) = x pattern p = "a" type T = < T Int > by "x" where T(n): n > 0 ok T(1) bad T(0)',
@@ -135,7 +137,7 @@ export const moreFiles: ReadonlyArray<TextCase> = Array.map([
 /** Names and versions of packages. The grammar reads them as a `module` and says in a comment what else they must be, so what they are made of is read by itself. */
 export const packages = (grammar: Grammar): ReadonlyArray<TextCase> => {
   const reading = read(grammar, "package_module")
-  return Array.map(["@a/b", "@a/b@0", "@a/b@1", "@a-1/b_2.c@120"], (module) => ({
+  return Array.map(["@a/b", "@ab/cd", "@a/b@0", "@a/b@1", "@a-1/b_2.c@120"], (module) => ({
     text: `import ${module} (T)`,
     expected: Expected.Wrong({ codes: ["import-unavailable"] }),
     derivation: Option.none(),

@@ -57,7 +57,7 @@ export interface Input {
   readonly type?: string
   /** haus text; JSON for `literal/…/json`, build instructions (README, "Values built in code") for `hash`. */
   readonly data?: string
-  /** `data` is the string argument of a `closed < T String >`, not haus text (rules.md Appendix A, `TYPE HEX`). */
+  /** `data` is the string argument of a `closed < T String >`, not haus text (test-suite/rules/formats.md, Appendix A, `TYPE HEX`). */
   readonly argument?: boolean
 }
 
@@ -458,8 +458,8 @@ export const CELLS: readonly Cell[] = [
     gen: (n) => ({ schema: `pattern p = ${rep(n, (i) => `{x${i}: "a"}`, " ")} where ${rep(n, () => "1 < 2", ", ")}\n${stringRule("s is p")}` }),
   },
   {
-    construct: "pattern", shape: "deep", op: "rule-load", variant: "quotes", about: 'n parentheses after `""""`, which is two strings: a reader that takes `"""` for a block string doesn\'t see them', sizes: DEEP, refusable: true,
-    gen: (n) => ({ schema: `pattern p = """"\ntype R = ${nested(n, "(", ")", "Int")}\n` }),
+    construct: "pattern", shape: "deep", op: "rule-load", variant: "quotes", about: 'n parentheses after `"" ""`, two strings with one blank between them', sizes: DEEP, refusable: true,
+    gen: (n) => ({ schema: `pattern p = "" ""\ntype R = ${nested(n, "(", ")", "Int")}\n` }),
   },
 
   {
