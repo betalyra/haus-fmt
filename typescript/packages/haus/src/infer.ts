@@ -6,13 +6,11 @@
  * there. `Person { type: Engineer }` and `Person { type: Designer }` both feed
  * the shape of `Person.type`, which then prints as `< Engineer | Designer >`.
  */
-import { BARE_KEY, overBytes, quoteText } from "./chars.js"
+import { BARE_KEY, quoteText } from "./chars.js"
 import { formatShownPath } from "./errors.js"
 import { escaped } from "./format.js"
-import { Result } from "./result.js"
-import { MAX_SCHEMA_BYTES } from "./schema-file.js"
 import { checkStdTime, isStdTimeType, STD_TIME_TYPES, type StdTimeType } from "./std-time.js"
-import type { HRecord, Value } from "./value.js"
+import type { HRecord, HVariant, Value } from "./value.js"
 
 export class Shape {
   /**
@@ -50,8 +48,8 @@ export class VariantShape {
   readonly arities = new Set<number>()
   /** Some occurrence had no payload. */
   bare = false
-  /** For a std/time or std/uuid tag, whether every occurrence had one valid string argument. */
-  validStd = true
+  /** For the tag of a type that a module or an official package defines, whether every occurrence was a value of that type. */
+  known = true
 }
 
 /** The shape that currently holds `shape`'s information (after merges). */
@@ -107,7 +105,7 @@ const union = (x: Shape, y: Shape): Shape => {
       }
       va.count += vb.count
       va.bare ||= vb.bare
-      va.validStd &&= vb.validStd
+      va.known &&= vb.known
       for (const n of vb.arities) va.arities.add(n)
       if (vb.record) {
         if (va.record) mergeRecords(va.record, vb.record, pending)
@@ -153,6 +151,32 @@ const isStdTag = (tag: string): boolean => tag === "Uuid" || isStdTimeType(tag)
 const isValidStd = (tag: string, text: string): boolean =>
   tag === "Uuid" ? UUID_PATTERN.test(text) : checkStdTime(tag as StdTimeType, text) === undefined
 
+/** The official packages' types whose tag is their own name, by package, in the order an import lists them. */
+export const PACKAGE_TYPES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["@haus-fmt/money", ["Money"]],
+  ["@haus-fmt/geo", ["LatLng", "BBox"]],
+  ["@haus-fmt/net", ["Url", "Email", "Ipv4", "Ipv6", "Ip"]],
+])
+export const PACKAGE_TYPE_NAMES: ReadonlySet<string> = new Set([...PACKAGE_TYPES.values()].flat())
+const isPackageTag = (tag: string): boolean => PACKAGE_TYPE_NAMES.has(tag)
+
+/** Whether a tag is the name of a type that can be imported: a standard module's or an official package's. */
+const isKnownTag = (tag: string): boolean => isStdTag(tag) || isPackageTag(tag)
+/** Whether a value with such a tag is a value of that type, its rule included. */
+const isOfKnownType = (v: HVariant, isOfPackageType: ((v: HVariant) => boolean) | undefined): boolean => {
+  if (isPackageTag(v.tag)) return isOfPackageType !== undefined && isOfPackageType(v)
+  const [first] = v.args
+  return v.args.length === 1 && first?.kind === "string" && isValidStd(v.tag, first.value)
+}
+/** The name of the type to import for a position that only holds its values, if there is one. */
+const knownType = (s: Shape): string | undefined => {
+  if (s.variants.size !== 1) return undefined
+  const [[tag, v]] = s.variants as unknown as [[string, VariantShape]]
+  if (!isKnownTag(tag) || !v.known || v.bare || v.record) return undefined
+  // An excluded argument was not seen: a string type needs its string.
+  return isStdTag(tag) && !(v.positional.length === 1 && onlyStrings(v.positional[0])) ? undefined : tag
+}
+
 const matchesKind = (s: Shape, kind: Value["kind"]): boolean => {
   switch (kind) {
     case "string": return s.strings > 0
@@ -181,7 +205,18 @@ const recordCompatible = (outer: Shape, position: Shape, r: HRecord): boolean =>
   return true
 }
 
-export function infer(values: readonly Value[], options: { readonly exclude?: ReadonlySet<Value> } = {}): Inference {
+export interface ShapeOptions {
+  /** Values left out, with all they hold. */
+  readonly exclude?: ReadonlySet<Value>
+  /**
+   * Whether a value whose tag names an official package's type is a value of it. Without it, none is: the plain view
+   * (plain.ts), which the schema code uses, doesn't need the packages.
+   */
+  readonly isOfPackageType?: (v: HVariant) => boolean
+}
+
+/** The shapes of the values. `infer` (infer-schema.ts) also tells the official packages' types. */
+export function inferShapes(values: readonly Value[], options: ShapeOptions = {}): Inference {
   const exclude = options.exclude
   const shapeOf = new WeakMap<Value, Shape>()
   const root = new Shape()
@@ -248,9 +283,7 @@ export function infer(values: readonly Value[], options: { readonly exclude?: Re
         vs.count++
         push(openTags, v.tag, shape)
         const [first] = v.args
-        if (isStdTag(v.tag)) {
-          vs.validStd &&= v.args.length === 1 && first?.kind === "string" && isValidStd(v.tag, first.value)
-        }
+        if (isKnownTag(v.tag)) vs.known &&= isOfKnownType(v, options.isOfPackageType)
         if (v.args.length === 0) vs.bare = true
         // `Some({ … })` wraps a value (a record here), it has no fields of its own.
         else if (v.args.length === 1 && first?.kind === "record" && v.tag !== "Some") {
@@ -303,8 +336,8 @@ export function printShape(shape: Shape, options: PrintOptions = {}): string {
   return [body, ...definitions.map(([name, text]) => `type ${name} = ${text}`)].join("\n\n")
 }
 
-/** The type of `shape`, plus one definition per recursive type it uses (`type Comment = …`), and any standard modules it references. */
-function printWithDefinitions(shape: Shape, options: PrintOptions) {
+/** The type of `shape`, plus one definition per recursive type it uses (`type Comment = …`), and the types it needs from modules and packages. */
+export function printWithDefinitions(shape: Shape, options: PrintOptions) {
   const width = options.width ?? 80
   const s = resolve(shape)
   const names = recursiveNames(resolve(options.context ?? s))
@@ -313,7 +346,7 @@ function printWithDefinitions(shape: Shape, options: PrintOptions) {
   // Definitions of the recursive types `s` uses, in the order they are reached.
   const used = [...reachable(s)].filter((x) => names.has(x))
   const definitions = used.map((def) => [names.get(def)!, placeNotes(printer.definition(def, ""))] as const)
-  return { body, definitions, stdTime: printer.stdTime, usesUuid: printer.usesUuid }
+  return { body, definitions, imported: printer.imported }
 }
 
 /**
@@ -487,12 +520,12 @@ export const isMaybeShape = (shape: Shape): boolean =>
   [...shape.variants].every(([tag, v]) =>
     PRELUDE_MAYBE.has(tag) && !v.record && (tag === "None" ? v.positional.length === 0 : !v.bare && v.positional.length === 1))
 
-/** Prelude and standard-module type names a recursive type must not take (spec §13, §14). */
+/** Names of the prelude's, the standard modules' and the official packages' types, which a recursive type must not take (spec §13, §14). */
 const PRELUDE_NAMES = [
   "String", "Bytes", "Int", "Int8", "Int16", "Int32", "Int64",
   "UInt8", "UInt16", "UInt32", "UInt64", "Float32", "Float64", "Decimal",
   "Bool", "Maybe", "Result", "Array", "Map", "Any", "Secret", "Stream",
-  ...STD_TIME_TYPES, "Uuid", "Root", "Item",
+  ...STD_TIME_TYPES, "Uuid", ...[...PACKAGE_TYPES.values()].flat(), "Root", "Item",
 ] as const
 
 const reserved = (extra?: Iterable<string>) => new Set<string>([...PRELUDE_NAMES, ...(extra ?? [])])
@@ -516,8 +549,8 @@ const onlyStrings = (shape: Shape | undefined) => {
  */
 class ShapePrinter {
   private readonly flatCache = new Map<object, string | null>()
-  readonly stdTime = new Set<StdTimeType>()
-  usesUuid = false
+  /** The types printed by name that a module or a package defines. */
+  readonly imported = new Set<string>()
 
   constructor(
     private readonly width: number,
@@ -643,15 +676,10 @@ class ShapePrinter {
         : this.shape(some, ind, depth)
       return inner === null ? null : `Maybe ${paren(inner)}`
     }
-    if (tags.length === 1) {
-      const [tag] = tags as [string]
-      const v = variants.get(tag)!
-      const positionalOnly = !v.bare && !v.record
-      if (positionalOnly && isStdTag(tag) && v.positional.length === 1 && onlyStrings(v.positional[0]) && v.validStd) {
-        if (tag === "Uuid") this.usesUuid = true
-        else this.stdTime.add(tag as StdTimeType)
-        return tag
-      }
+    const known = knownType(s)
+    if (known !== undefined) {
+      this.imported.add(known)
+      return known
     }
     if (depth >= MAX_TYPE_NESTING) return unseen(TOO_DEEP)
     const innerDepth = depth + 1
@@ -740,6 +768,9 @@ export interface InferenceProblem {
   readonly message: string
 }
 
+/** The problems where no value was seen: a schema can be written, with `Any` and a comment at the place to fill in. */
+const GAPS: ReadonlySet<InferenceProblem["kind"]> = new Set(["no-element", "only-none", "no-value"])
+
 /** At most this many problems are given (`inferenceProblems`, `HausInferenceError`); the others are counted. */
 export const MAX_INFERENCE_PROBLEMS = 100
 
@@ -771,10 +802,11 @@ const pathText = (at: At | undefined): string => {
  * first path that reaches it (breadth first, so the shortest), and how many
  * there are past MAX_INFERENCE_PROBLEMS. Recursive shapes are visited once.
  */
-const problemsOf = (inference: Inference): { readonly problems: InferenceProblem[]; readonly more: number } => {
+export const problemsOf = (inference: Inference, gaps = true): { readonly problems: InferenceProblem[]; readonly more: number } => {
   const problems: InferenceProblem[] = []
   let more = 0
   const problem = (kind: InferenceProblem["kind"], at: At | undefined, message: () => string): void => {
+    if (!gaps && GAPS.has(kind)) return
     if (problems.length >= MAX_INFERENCE_PROBLEMS) more++
     else problems.push({ kind, path: pathText(at), message: message() })
   }
@@ -843,14 +875,7 @@ const problemsOf = (inference: Inference): { readonly problems: InferenceProblem
       }
       continue
     }
-    const tags = [...s.variants.keys()]
-    if (tags.length === 1) {
-      const [tag] = tags as [string]
-      const v = s.variants.get(tag)!
-      if (!v.bare && !v.record && isStdTag(tag) && v.positional.length === 1 && onlyStrings(v.positional[0]) && v.validStd) {
-        continue
-      }
-    }
+    if (knownType(s) !== undefined) continue
     if (depth >= MAX_TYPE_NESTING) {
       problem("too-deep", at, () => "types nested deeper than 128 levels: name an inner type, or use Any")
       continue
@@ -889,59 +914,4 @@ const problemsOf = (inference: Inference): { readonly problems: InferenceProblem
  */
 export function inferenceProblems(inference: Inference): InferenceProblem[] {
   return problemsOf(inference).problems
-}
-
-export interface InferOptions extends PrintOptions {
-  /**
-   * Infer a schema even where the data has none: a position holding several
-   * kinds, or where nothing was seen, becomes `Any`, and a tag seen in several
-   * forms is left out of its (open) variant, each with a comment saying why.
-   */
-  readonly allowAny?: boolean
-}
-
-/**
- * A `.schema.haus` document describing the given values, or the positions
- * where no schema type fits them (`HausInferenceError`): several kinds at one
- * place, a tag in several forms, an empty array or a `Maybe` only seen as
- * `None`. With `allowAny`, those become `Any`, with a comment.
- */
-export function inferSchema(values: readonly Value[], options: InferOptions = {}): Result<string, HausInferenceError> {
-  const inference = infer(values)
-  if (!options.allowAny) {
-    const { problems, more } = problemsOf(inference)
-    if (problems.length > 0) return Result.fail(new HausInferenceError(problems, more))
-  }
-  const text = printSchema(inference, options)
-  if (overBytes(text, MAX_SCHEMA_BYTES)) {
-    if (!options.allowAny) {
-      return Result.fail(new HausInferenceError([{ kind: "too-large", path: "$", message: "the inferred schema is larger than 1 MiB: split it into smaller types or use a Map" }]))
-    }
-    return Result.succeed(tooLargeSchema(inference.documents))
-  }
-  return Result.succeed(text)
-}
-
-const schemaHeader = (documents: number): string =>
-  `// Inferred from ${documents} value${documents === 1 ? "" : "s"}. Review before use:\n// optional fields, Int vs Decimal and open vs closed variants are guesses.\n\n`
-
-const tooLargeSchema = (documents: number): string => {
-  const note = "Any  // inferred schema is larger than 1 MiB: split it into smaller types or use a Map"
-  return documents !== 1
-    ? `${schemaHeader(documents)}type Item =\n  ${note}\n\ntype Root = Stream Item\n`
-    : `${schemaHeader(documents)}type Root =\n  ${note}\n`
-}
-
-const printSchema = ({ root, documents }: Inference, options: PrintOptions): string => {
-  const { body, definitions, stdTime, usesUuid } = printWithDefinitions(root, options)
-  const imports: string[] = []
-  const times = STD_TIME_TYPES.filter((t) => stdTime.has(t))
-  if (times.length > 0) imports.push(`import std/time (${times.join(", ")})`)
-  if (usesUuid) imports.push("import std/uuid (Uuid)")
-  const header = schemaHeader(documents) + (imports.length > 0 ? `${imports.join("\n")}\n\n` : "")
-  const type = (name: string, text: string) => `type ${name} =\n  ${text.replaceAll("\n", "\n  ")}\n`
-  const defs = definitions.map(([name, text]) => "\n" + type(name, text)).join("")
-  return documents !== 1
-    ? `${header}${type("Item", body)}${defs}\ntype Root = Stream Item\n`
-    : `${header}${type("Root", body)}${defs}`
 }

@@ -382,7 +382,7 @@ describe("inferring recursive types", () => {
       "< Screen { route: String, root: Node } >",
       "children: Array Node",
       "| When { condition: < FeatureFlag String >, then: Node, else: Node }",
-      "onClick: < Reset | Open < Url String > | Navigate String >",
+      "onClick: < Reset | Open Url | Navigate String >",
       "style?: { padding: Int, font: { size: Decimal, weight: < Bold | Regular > } }",
     ]) expect(schema).toContain(part)
   })
