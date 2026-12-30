@@ -703,6 +703,9 @@ function hasPayload(value: unknown, { cases, copied }: Pick<TypeItem, "cases" | 
   return copied?.has(v._tag) === true || (cases.get(v._tag)?.length ?? Object.keys(v).length - 1) > 0
 }
 
+/** Why a rule can't stand on a record, an array, another type's name …, and what to write instead. */
+export const NOT_DIRECT = "is not a variant written directly; put it on a type of its own, such as `type Email = closed < Email String >`"
+
 /** The place step of a type with a rule (rules.md §8.2, step 1): the definition as a whole first, then its clauses in source order. */
 function checkPlace(item: TypeItem, rule: Rule): void {
   const { name, cases } = item

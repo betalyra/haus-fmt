@@ -75,6 +75,18 @@ def test_a_codec_set_is_one_per_id_and_for_a_type_that_can_have_one() -> None:
     unused = s.with_codec(Codec("@haus-fmt/money@2#Money", lambda x: x, lambda x: x))
     assert [(w.code, w.line) for w in unused.warnings] == [("unused-codec", 0)]
     assert "@haus-fmt/money@2#Money" in unused.warnings[0].message
+    # Every schema has the types of the prelude and the standard modules, whether it uses them or not.
+    plain = compile_schema("type T = { a: String }")
+    uuid = Codec("std/uuid#Uuid", lambda x: x, lambda x: x)
+    assert plain.with_codec(decimal_as_decimal, date_as_date, instant_as_datetime, uuid).warnings == ()
+    assert [w.code for w in plain.with_codec(Codec("std/time#Dat", lambda x: x, lambda x: x)).warnings] == [
+        "unused-codec"
+    ]
+    # So is a type of an imported file that the schema only spreads, or doesn't use.
+    files = {"o.schema.haus": "type A = { a: Int }\ntype B = { ...A }\ntype C = { c: Int }"}
+    s = haus.compile(haus.Sources.make("import ./o (B)\ntype T = { b: B }", files))
+    for id, codes in {"./o#A": [], "./o#B": [], "./o#C": [], "./o#D": ["unused-codec"]}.items():
+        assert [w.code for w in s.with_codec(Codec(id, lambda x: x, lambda x: x)).warnings] == codes
 
 
 def test_a_codec_applies_to_a_record_case_by_name() -> None:

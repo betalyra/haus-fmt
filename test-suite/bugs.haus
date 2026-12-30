@@ -909,3 +909,17 @@
   own: ["rust/haus-build/tests/errors.rs#type Tag a = Int"],
   why: "Only Rust refuses an unused type parameter.",
 },
+{
+  bug: "`Haus.Positional` dropped the arguments a struct has no field for: `Point(1, 2, 3)` was read as `Point(1, 2)`",
+  in: [Effect],
+  kind: HostTypes,
+  own: ["typescript/packages/effect/test/effect.test.ts#Point(1, 2, 3)"],
+  why: "Only Effect has it: the other bindings take the arguments from the schema file.",
+},
+{
+  bug: "A codec for a type of the prelude, or for one the schema imports and doesn't use, had the warning `unused-codec`",
+  in: [Python],
+  kind: HostTypes,
+  own: ["python/tests/test_codecs.py#./o#A"],
+  why: "Codecs are set in code, so no shared case has one.",
+},

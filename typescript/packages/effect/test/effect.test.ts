@@ -177,6 +177,21 @@ describe("design rules", () => {
       expect(yield* Haus.decode(Haus.Positional(Point))("Point(1, 2)")).toEqual({ _tag: "Point", x: 1, y: 2 })
     }))
 
+  it.effect("Haus.Positional takes as many arguments as the struct has fields", () =>
+    Effect.gen(function* () {
+      const Point = Haus.Positional(Schema.TaggedStruct("Point", { x: Schema.Number, y: Schema.Number }))
+      for (const text of ["Point(1, 2, 3)", "Point(1)"]) {
+        const e = yield* Effect.flip(Haus.decode(Point)(text))
+        expect(e.code, text).toBe("wrong-payload")
+        expect(e.hint).toContain("Point takes 2 arguments")
+      }
+      // A last field that is optional may be left out, never one more given.
+      const Pin = Haus.Positional(Schema.TaggedStruct("Pin", { x: Schema.Number, label: Schema.optionalKey(Schema.String) }))
+      expect(yield* Haus.decode(Pin)("Pin(1)")).toEqual({ _tag: "Pin", x: 1 })
+      expect(yield* Haus.decode(Pin)('Pin(1, "a")')).toEqual({ _tag: "Pin", x: 1, label: "a" })
+      expect((yield* Effect.flip(Haus.decode(Pin)('Pin(1, "a", 2)'))).code).toBe("wrong-payload")
+    }))
+
   it.effect("partial updates: optionalKey(Option(X)) keeps not given, None and Some apart", () =>
     Effect.gen(function* () {
       const UserUpdate = Schema.Struct({ nickname: Schema.optionalKey(Schema.Option(Schema.String)) })

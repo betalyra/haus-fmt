@@ -24,7 +24,7 @@
  * after it was built is a programming error, `value-changed`).
  */
 import { quotePath, quoteText } from "./chars.js"
-import { HausConfigError, HausPackageError, isHausError, isValueDecodeError, placed, type ErrorCode, type HausError } from "./errors.js"
+import { HausConfigError, HausPackageError, isHausError, isPlainHausError, isValueDecodeError, placed, type ErrorCode, type HausError } from "./errors.js"
 import { wholeOptionIssue, type FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
 import { checkSchemaText, Package, rulesFieldProblem, sameTexts, shownPackage, utf8Length } from "./package.js"
@@ -512,7 +512,7 @@ const schemaOf = <H, E>(parts: Omit<Schema<H, E>, "_tag" | "engine" | "~hosts" |
  * package layer's (HausPackageError: `duplicate-package`,
  * `package-manifest`), never with an exception.
  */
-const compile = (sources: Sources): Result<Schema, HausError> =>
+const compile = (sources: Sources): Result<Schema, HausError<never>> =>
   attempt(() => {
     const collected = collect(sources)
     const reached = new Map<string, Package>()
@@ -522,7 +522,7 @@ const compile = (sources: Sources): Result<Schema, HausError> =>
     const { instances, definitions } = reach(file)
     const packages = new Map([...reached.values()].sort((a, b) => (a.name < b.name ? -1 : 1)).map((p) => [p.name, p]))
     return schemaOf<{}, never>({ file, ...handlesOf(file), packages, warnings: file.warnings, codecs: new Map(), instances, definitions })
-  }, isHausError)
+  }, isPlainHausError)
 
 /** Why the type `id` can't have a codec (packages.md §7), or undefined. */
 const noCodecReason = (schema: Schema<unknown, unknown>, id: string): string | undefined => {
@@ -546,7 +546,7 @@ type CodecFor<Id extends string, B, E> = Codec<Id, any, B, E>
 /** The schema `Schema<H, E>` with a codec for `Id` to `B` failing with `E2`. */
 type WithCodec<H, E, Id extends string, B, E2> = Schema<Omit<H, Id> & { readonly [K in Id]: B }, E | E2>
 
-const withCodecOn = <H, E, Id extends string, B, E2>(schema: Schema<H, E>, codec: CodecFor<Id, B, E2>): Result<WithCodec<H, E, Id, B, E2>, HausError> =>
+const withCodecOn = <H, E, Id extends string, B, E2>(schema: Schema<H, E>, codec: CodecFor<Id, B, E2>): Result<WithCodec<H, E, Id, B, E2>, HausError<never>> =>
   attempt(() => {
     const c = codec as unknown as Codec<string, unknown, unknown, unknown>
     if (c?._tag !== "Codec") throw new HausConfigError("withCodec takes a codec (Codec.make)")
@@ -559,11 +559,11 @@ const withCodecOn = <H, E, Id extends string, B, E2>(schema: Schema<H, E>, codec
     // Built now: a codec that can't apply somewhere is reported here (`codec-unreachable`).
     next.engine()
     return next
-  }, isHausError)
+  }, isPlainHausError)
 
 const withCodec: {
-  <Id extends string, B, E2>(codec: CodecFor<Id, B, E2>): <H, E>(schema: Schema<H, E>) => Result<WithCodec<H, E, Id, B, E2>, HausError>
-  <H, E, Id extends string, B, E2>(schema: Schema<H, E>, codec: CodecFor<Id, B, E2>): Result<WithCodec<H, E, Id, B, E2>, HausError>
+  <Id extends string, B, E2>(codec: CodecFor<Id, B, E2>): <H, E>(schema: Schema<H, E>) => Result<WithCodec<H, E, Id, B, E2>, HausError<never>>
+  <H, E, Id extends string, B, E2>(schema: Schema<H, E>, codec: CodecFor<Id, B, E2>): Result<WithCodec<H, E, Id, B, E2>, HausError<never>>
 } = ((...args: unknown[]) =>
   isSchema(args[0]) ? withCodecOn(args[0], args[1] as CodecFor<string, unknown, unknown>) : (s: Schema<unknown, unknown>) => withCodecOn(s, args[0] as CodecFor<string, unknown, unknown>)) as never
 
@@ -783,7 +783,7 @@ const declarations = (schema: Schema<unknown, unknown>, options: DeclarationOpti
 /**
  * Compiled schemas (spec §14, §15, packages.md §7):
  *
- * - `Schema.compile(sources)`: `Result<Schema, HausError>`.
+ * - `Schema.compile(sources)`: `Result<Schema, HausError<never>>`.
  * - `Schema.withCodec(codec)` (or `Schema.withCodec(schema, codec)`): the
  *   schema with a codec; two for one id, or one for a type that can't have
  *   one, is a HausConfigError.

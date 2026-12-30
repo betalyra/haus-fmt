@@ -18,7 +18,7 @@
 import { causeMessage, MAX_SUPPORTED_DEPTH } from "@haus-fmt/haus/internal"
 import { Effect, Result, Schema, SchemaIssue, SchemaTransformation } from "effect"
 import { checkEncodable, ConversionError } from "./convert.js"
-import { CAUSE, CODE, CODEC_TYPE, issueMessage, type HausCodecRejected } from "./errors.js"
+import { CAUSE, CODE, CODEC_TYPE, HausConfigError, issueMessage, type HausCodecRejected } from "./errors.js"
 
 // ── type-level plumbing ──────────────────────────────────────
 
@@ -200,7 +200,7 @@ export function codec<S extends Schema.Top, T extends Schema.Codec<any, S["Encod
 export function codec(target: Schema.Top, how: ((base: Schema.Top) => Schema.Top) | CodecPair<unknown, unknown, unknown>): AnyCodec {
   const id = idOf(target)
   if (id === undefined) {
-    throw new Error("Haus.codec: the target must be a named type's schema (from a .schema.haus file, or Haus.Date & co.)")
+    throw new HausConfigError({ message: "Haus.codec: the target must be a named type's schema (from a .schema.haus file, or Haus.Date & co.); an imported type is one under a name of the file's own: type Price = Money" })
   }
   return { [CodecTypeId]: [{ id, apply: typeof how === "function" ? how : fromPair(id, how) }] }
 }
@@ -234,7 +234,7 @@ export const entries = (list: ReadonlyArray<AnyCodec>): ReadonlyMap<string, Code
   const byId = new Map<string, CodecEntry>()
   for (const c of list) {
     for (const e of c[CodecTypeId]) {
-      if (byId.has(e.id)) throw new Error(`Haus: two codecs for ${e.id}`)
+      if (byId.has(e.id)) throw new HausConfigError({ message: `Haus: two codecs for ${e.id}` })
       byId.set(e.id, e)
     }
   }

@@ -7,6 +7,7 @@ import { describe, expect, expectTypeOf, it } from "vitest"
 import {
   Codec, Decimal, Instant, Package, pipe, Prelude, Result, Schema, Secret, Sources, StdTime, Type, type Const, type HausError, type Host, type TypeLambda,
 } from "../src/haus.js"
+import * as haus from "../src/haus.js"
 import { Currency, money, Money } from "../src/money.js"
 import { LatLng } from "../src/geo.js"
 import { Uuid } from "../src/uuid.js"
@@ -247,6 +248,11 @@ describe("codecs: typed pairs (spec §13.4, packages.md §7)", () => {
     expect(e.toJSON()).toEqual({ code: "codec-rejected", message: "CHF is not sold here", line: 1, column: 10, path: "$[1]", type: "@haus-fmt/money@1#Currency", hint: e.hint, docs: e.docs })
     // A currency the rule rejects is the rule's, never the codec's.
     expect(failure(Schema.decode(s, Money)(`Money(1, Chf)`)).code).toBe("rule-rejected")
+    // The steps before it run no codec: chained, only the codec's own error is left.
+    const chained = pipe(Schema.compile(sources()), Result.flatMap(Schema.withCodec(shopCurrency)), Result.flatMap((s) => Schema.decode(s, Money)(`Money(1, CHF)`)))
+    const rejected = failure(chained)
+    if (!(rejected instanceof HausCodecRejectedError)) throw new Error(`expected codec-rejected, got ${rejected.code}`)
+    expectTypeOf(rejected.cause).toEqualTypeOf<UnsupportedCurrency>()
     // Without codecs, no codec can reject: the cause is never.
     expectTypeOf(Schema.decode(schema, Money)).returns.toEqualTypeOf<Result<Money, HausError<never>>>()
   })
@@ -298,5 +304,21 @@ describe("secrets (spec §15)", () => {
     expect(ok(Schema.stringify(schema, Order)(order, { style: "compact", revealSecrets: true }))).toBe(keyed)
     expect(failure(Schema.toJson(schema, Order)(order)).code).toBe("cannot-encode")
     expect(ok(Schema.toJson(schema, Order)(order, { revealSecrets: true }))).toContain(`"key":"sk-1"`)
+  })
+})
+
+describe("limits of the readers without a schema", () => {
+  const anything: haus.StandardSchemaV1<unknown, unknown> = { "~standard": { version: 1, vendor: "test", validate: (value) => ({ value }) } }
+  const long = `"${"a".repeat(50)}"`
+  const small = { maxTextLength: 20 }
+
+  it("parsePlain, parseWith, parseWithAsync and formatText take them", async () => {
+    for (const read of [haus.parsePlain, (t: string, l?: object) => haus.parseWith(anything, t, l), (t: string, l?: object) => haus.formatText(t, undefined, l)]) {
+      expect(read(long)._tag).toBe("Success")
+      expect(failure(read(long, small) as Result<unknown, HausError>).code).toBe("text-too-long")
+    }
+    expect((await haus.parseWithAsync(anything, long))._tag).toBe("Success")
+    expect(failure((await haus.parseWithAsync(anything, long, small)) as Result<unknown, HausError>).code).toBe("text-too-long")
+    expect(failure(haus.parsePlain("[[1]]", { maxDepth: 1 })).code).toBe("nesting-too-deep")
   })
 })

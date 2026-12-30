@@ -9,6 +9,7 @@
  * recommends, so haus needs no dependency for them.
  */
 import { HausSyntaxError } from "./errors.js"
+import type { Limits } from "./parser.js"
 import { parsePlain } from "./plain.js"
 
 /** The Standard Schema interface, version 1. */
@@ -66,21 +67,21 @@ const settle = <A>(result: StandardSchemaV1.Result<A>): A => {
 /**
  * Parse haus text and validate it with any Standard Schema (Zod, Valibot,
  * ArkType, Effect Schema, …). The schema sees the plain JS view of the data
- * (see plain.ts): strings, numbers, booleans, `null` for `None`, decimals as
- * exact strings, `{ _tag, … }` objects for variants; a stream of several
+ * (see plain.ts): strings, numbers, booleans, decimals as exact strings,
+ * `{ _tag, … }` objects for variants (`{ _tag: "None" }` for `None`); a stream of several
  * values is an array. Throws HausSyntaxError for bad syntax and
  * HausValidationError when the schema rejects the data. For schemas that
  * validate asynchronously, use `parseWithAsync`.
  */
-export function parseWith<S extends StandardSchemaV1>(schema: S, text: string): StandardSchemaV1.InferOutput<S> {
-  const result = schema["~standard"].validate(parsePlain(text))
+export function parseWith<S extends StandardSchemaV1>(schema: S, text: string, limits: Partial<Limits> = {}): StandardSchemaV1.InferOutput<S> {
+  const result = schema["~standard"].validate(parsePlain(text, limits))
   if (result instanceof Promise) throw new TypeError("this schema validates asynchronously: use parseWithAsync")
   return settle(result) as StandardSchemaV1.InferOutput<S>
 }
 
 /** `parseWith` for schemas that may validate asynchronously. */
-export async function parseWithAsync<S extends StandardSchemaV1>(schema: S, text: string): Promise<StandardSchemaV1.InferOutput<S>> {
-  return settle(await schema["~standard"].validate(parsePlain(text))) as StandardSchemaV1.InferOutput<S>
+export async function parseWithAsync<S extends StandardSchemaV1>(schema: S, text: string, limits: Partial<Limits> = {}): Promise<StandardSchemaV1.InferOutput<S>> {
+  return settle(await schema["~standard"].validate(parsePlain(text, limits))) as StandardSchemaV1.InferOutput<S>
 }
 
 /** Turn a thrown haus error into Standard Schema issues (for `~standard.validate`). */

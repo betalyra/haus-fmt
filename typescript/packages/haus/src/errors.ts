@@ -499,6 +499,9 @@ export type HausError<E = unknown> = HausSyntaxError | HausDecodeError | HausRul
 export const isHausError = (e: unknown): e is HausError =>
   e instanceof HausSyntaxError || isValueDecodeError(e) || e instanceof HausEncodeError || e instanceof HausPackageError || e instanceof HausConfigError
 
+/** `isHausError`, for the steps that run no codec's code: their errors hold none of a codec's own (`E` is `never`). */
+export const isPlainHausError = isHausError as (e: unknown) => e is HausError<never>
+
 /**
  * Whether `e` is the engine's stack overflow: V8's and JavaScriptCore's
  * RangeError "Maximum call stack size exceeded", SpiderMonkey's InternalError

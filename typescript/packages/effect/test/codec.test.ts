@@ -123,6 +123,17 @@ describe("codecs", () => {
     // @ts-expect-error the schema contains no std/time#Time
     void (() => Haus.decode(Order, time))
     expect(() => Haus.decode(Order, cents, cents)).toThrow("two codecs for @haus-fmt/money@1#Money")
+    expect(() => Haus.decode(Order, cents, cents)).toThrow(Haus.HausConfigError)
+    expect(() => Haus.codec(Schema.String, (base) => base)).toThrow(Haus.HausConfigError)
+    expect(() => Haus.decode(Schema.String as Schema.Top, cents as never)).toThrow(Haus.HausConfigError)
+  })
+
+  it("a codec for a schema whose types are known at run time only needs no cast", () => {
+    // As the README writes it: the target and the schema from `schemas`, of `Haus.compile`.
+    const upper = Haus.codec(moneyModule.Currency!, (base) => base.pipe(Schema.check(Schema.makeFilter(() => true))))
+    expect(Effect.runSync(Haus.decode(order.Order!, upper)(text))).toBeDefined()
+    const typed = Haus.codec(moneyModule.Currency!, { decode: () => Result.succeed("x"), encode: () => Result.succeed("EUR") })
+    expect(Effect.runSync(Haus.decode(order.Order!, typed)(text))).toMatchObject({ total: { values: ["19.90", "x"] } })
   })
 
   it("the lossy Effect types are codecs: Decimal as BigDecimal", () => {

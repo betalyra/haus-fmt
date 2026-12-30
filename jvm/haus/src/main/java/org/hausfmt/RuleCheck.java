@@ -598,7 +598,8 @@ final class RuleCheck {
     // Step 1: the place.
     Instance type = shapes.direct(shapes.of(d));
     if (type == null) {
-      throw RuleKinds.invalid(d.pos, "a rule stands only on a variant written directly as the type's definition, without parameters");
+      throw RuleKinds.invalid(d.pos, "a rule stands only on a variant written directly as the type's definition, without parameters"
+          + "; put it on a type of its own, such as `type Email = closed < Email String >`");
     }
     if (rule.clauses().isEmpty()) {
       throw RuleKinds.invalid(rule.pos(), "by without a clause");

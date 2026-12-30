@@ -229,7 +229,8 @@ func Parse(src []byte, opts ...Option) (*Schema, error) {
 }
 
 // Load reads the schema file at file with [ReadSources] and compiles it
-// with [Compile].
+// with [Compile]. To read with a [ReadOption], such as [Root], call the two
+// yourself.
 func Load(file string, opts ...Option) (*Schema, error) {
 	sources, err := ReadSources(file)
 	if err != nil {

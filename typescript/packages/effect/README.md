@@ -210,7 +210,8 @@ or can't be encoded; with the `line` and `column` of the value from
 `Haus.decode` and `Haus.fromJson`, which have the text) and `HausLimitsError`; reading and compiling a schema
 fail with `HausCompileError` (with `line` and `column` for a schema file's
 error) and, for a mistake in the program's configuration, `HausConfigError`
-(without a code). Each but the last has a `code` (spec §17), the
+(without a code). A mistake with codecs, such as two for one type, throws a
+`HausConfigError` when the decoder is built, before any data is read. Each but the last has a `code` (spec §17), the
 same in every haus binding, a `hint` and a `docs` link
 (`https://haus-fmt.org/docs/errors#<code>`). `Haus.errorJson(e)` (or
 `JSON.stringify(e)`) is the core's JSON form, for tools and agents:

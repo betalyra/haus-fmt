@@ -46,7 +46,7 @@ import { overBytes, quoteNames, quoteText, SHOWN_PATH, unpairedSurrogate } from 
 import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, locator, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
 import { LoadCost } from "./load-cost.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
-import { checkNested, compileRules, PlacedRuleError, stepsOf, textProblem, type Arg, type Item as RuleItem, type RuleCheck, type RuleCost, type Rules, type SingleCase, type TypeItem } from "./rules/compile.js"
+import { checkNested, compileRules, NOT_DIRECT, PlacedRuleError, stepsOf, textProblem, type Arg, type Item as RuleItem, type RuleCheck, type RuleCost, type Rules, type SingleCase, type TypeItem } from "./rules/compile.js"
 import { CLASS_NAMES, DEFINITION_WORDS, definedNames, ruleReader, WORDS, type Definition as RuleDefinition, type Rule } from "./rules/syntax.js"
 import * as h from "./schema.js"
 import { builder, type Builder } from "./schema-build.js"
@@ -1186,7 +1186,7 @@ const definitionsOf = (all: readonly FileDef[]): ByDefinition => {
 const typeItem = (def: FileDef, entries: number, all: ByDefinition, shapeOf: (inst: Instance) => h.AnySchema, cost: LoadCost): TypeItem => {
   const { decl, definition } = def
   const { template: inst } = definition
-  const misplaced = decl.params.length > 0 ? "has type parameters" : inst.stream ? "is a Stream" : !decl.direct ? "is not a variant written directly" : undefined
+  const misplaced = decl.params.length > 0 ? "has type parameters" : inst.stream ? "is a Stream" : !decl.direct ? NOT_DIRECT : undefined
   const body = decl.rule === undefined ? undefined : inst.body
   cost.step(1 + (body?.kind === "variant" ? body.cases.length : 0))
   const byTag = new Map(body?.kind === "variant" ? body.cases.map((c) => [c.tag, c] as const) : [])

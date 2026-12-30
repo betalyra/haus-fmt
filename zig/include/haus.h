@@ -153,7 +153,7 @@ int haus_format(const char *text, size_t len, int layout, int indent, int width,
 /* Releases text the library returned, with the length it was returned with. */
 void haus_free(char *ptr, size_t len);
 
-/* The version of the specification implemented ("0.1"); not to be freed. */
+/* The version of the specification implemented ("draft of 1.0"); not to be freed. */
 const char *haus_spec_version(void);
 
 /* ── docs ────────────────────────────────────────────────── */

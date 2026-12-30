@@ -441,7 +441,10 @@ final class RuleChecker {
         _ d: Int, _ def: TypeDef, _ rule: RuleText, _ clauses: [ClauseCheck]
     ) throws(SchemaFailure) {
         guard def.type.form == .variant, !def.parenthesized else {
-            throw invalid(rule.pos, "a rule stands only on a variant written directly as the type's definition")
+            throw invalid(
+                rule.pos,
+                "a rule stands only on a variant written directly as the type's definition; put it on a type of its own, such as `type Email = closed < Email String >`"
+            )
         }
         guard def.params.isEmpty else { throw invalid(rule.pos, "a rule can't stand on a type with parameters") }
         guard !(def.type.closed && def.type.cases.isEmpty && def.type.spreads.isEmpty) else {

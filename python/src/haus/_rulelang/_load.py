@@ -713,7 +713,11 @@ class _Loader:
         if t.undefined is not None:
             self.invalid(f"{quote(t.name)}'s shape reaches {quote(t.undefined)}, which this file doesn't define", t.pos)
         if not t.direct_variant:
-            self.invalid("a rule stands only on a variant written directly as the type's definition", rule.pos)
+            self.invalid(
+                "a rule stands only on a variant written directly as the type's definition"
+                "; put it on a type of its own, such as `type Email = closed < Email String >`",
+                rule.pos,
+            )
         if t.params:
             self.invalid("a rule can't stand on a type with parameters", rule.pos)
         if not rule.clauses:

@@ -79,7 +79,7 @@ pub const stringifyAllTo = write.stringifyAllTo;
 pub const formatTo = format_source.formatTo;
 
 /// The version of the specification this binding implements.
-pub const spec_version = "0.1";
+pub const spec_version = "draft of 1.0";
 
 pub const ParseOptions = struct {
     limits: Limits = .{},

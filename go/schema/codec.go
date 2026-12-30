@@ -412,7 +412,7 @@ func (l *loader) checkCodecs(codecs []Codec, ids map[string]bool) (map[string]Co
 		}
 		if !ids[id] && !standardID(id) {
 			warnings = append(warnings, &haus.Error{Code: haus.CodeUnusedCodec, Message: fmt.Sprintf(
-				"a codec is set for %s, but no type has that id: it never runs, and its values are checked for their shape only", id)})
+				"a codec is set for %s, but no type has that id: it never runs", id)})
 		}
 	}
 	return byID, warnings, nil

@@ -206,7 +206,7 @@ public struct HausSchema: Sendable {
             s.warnings.append(
                 HausError(
                     .unusedCodec,
-                    "a codec is set for \(id), but no type has that id: it never runs, and its values are checked for their shape only"
+                    "a codec is set for \(id), but no type has that id: it never runs"
                 ))
         }
         return s

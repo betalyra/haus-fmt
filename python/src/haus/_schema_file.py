@@ -460,6 +460,7 @@ class _Checker:
             {u.id or "": w for u, w in zip(imported, others, strict=False) if w},
             left_out,
             self.cost.again(_Place("").fail),
+            frozenset(d.definition.id for u in units for d in u.own.values()),
         )
 
     def definitions(self, unit: Unit, types: CompiledTypes, shapes: _Shapes) -> list[TypeInfo | RuleDef]:

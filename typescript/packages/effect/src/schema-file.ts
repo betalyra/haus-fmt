@@ -39,7 +39,7 @@ import {
 import { Schema } from "effect"
 import { applyCodec, entries, idOf, listedOnly, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
 import { BARE_TAG, CLOSED, EMPTY_RECORD, NESTED, NUMBER, RULE, SECRET, STRICT, UUID, VALUES, type RuleCheck } from "./convert.js"
-import { CODE, schemaErrorOf } from "./errors.js"
+import { CODE, HausConfigError, schemaErrorOf } from "./errors.js"
 import { unwrapUuid, UUID_ID } from "./uuid.js"
 
 // Circular import: only used when a schema file is compiled, after both modules have loaded.
@@ -47,8 +47,8 @@ import * as Haus from "./index.js"
 
 export interface CompiledSchemaFile {
   readonly file: SchemaFile
-  /** Effect schemas of the file's non-generic types, by name. */
-  readonly schemas: Readonly<Record<string, Schema.Codec<unknown>>>
+  /** Effect schemas of the file's non-generic types, by name. Which types each holds is only known at run time, so any codec is accepted. */
+  readonly schemas: Readonly<Record<string, Schema.Codec<unknown> & { readonly "~haus.ids"?: string }>>
   /** Types that describe a whole file as a stream of values (`type Events = Stream Event`). */
   readonly streams: ReadonlySet<string>
 }
@@ -172,7 +172,7 @@ export const withCodecs = (schema: Schema.Top, codecs: ReadonlyArray<AnyCodec>):
   if (!source) {
     const own = byId.get(idOf(schema) ?? "")
     if (own) return applyCodec(own, schema)
-    throw new Error("Haus: codecs apply to schemas of .schema.haus files (and Haus.Date & co.); this schema has no schema file")
+    throw new HausConfigError({ message: "Haus: codecs apply to schemas of .schema.haus files (and Haus.Date & co.); this schema has no schema file" })
   }
   const key = [...byId.values()].map((e) => {
     let n = entryIds.get(e)

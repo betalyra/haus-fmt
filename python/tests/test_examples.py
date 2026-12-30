@@ -4,9 +4,12 @@ errors are each binding's own: spec §17 fixes codes, not messages)."""
 from __future__ import annotations
 
 import runpy
+import tomllib
 from pathlib import Path
 
 import pytest
+
+import haus
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -14,6 +17,11 @@ EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 def run(name: str, capsys: pytest.CaptureFixture[str]) -> list[str]:
     runpy.run_path(str(EXAMPLES / f"{name}.py"), run_name="__main__")
     return capsys.readouterr().out.splitlines()
+
+
+def test_the_version_is_the_packages() -> None:
+    project = tomllib.loads((EXAMPLES.parent / "pyproject.toml").read_text("utf-8"))["project"]
+    assert haus.__version__ == project["version"]
 
 
 def test_quickstart(capsys: pytest.CaptureFixture[str]) -> None:

@@ -9,7 +9,8 @@
  *   encoding with `Type` handles, `Codec`s, package rules.
  *
  * Every step that can fail gives a `Result` (`Result.match`, `pipe`); none
- * throws. A `Value` is valid and within its limits once it exists, so what
+ * throws, but for limits that can't be used (`unsupported-depth`: a `maxDepth`
+ * over `MAX_SUPPORTED_DEPTH`). A `Value` is valid and within its limits once it exists, so what
  * takes one (`canonical`, `hash`, `equals`, `compare`) is total; the writers
  * fail only where a pretty text would be over the text limit.
  * Values are read-only: one changed after it was built throws `value-changed`
@@ -165,11 +166,11 @@ export const format = (values: readonly Value[], options?: WriteOptions | Layout
  * Reformat haus text in a layout (spec §11), keeping comments and blank
  * lines (pretty), numbers' spellings and the comma after each value of a
  * stream. It fails for text that doesn't parse, and in every layout for a
- * result longer than `maxTextLength`.
+ * result longer than `maxTextLength`. The text is read within `limits`.
  */
-export const formatText = (text: string, options?: WriteOptions | Layout): Result<string, HausSyntaxError | HausEncodeError> =>
+export const formatText = (text: string, options?: WriteOptions | Layout, limits: Partial<Limits> = {}): Result<string, HausSyntaxError | HausEncodeError> =>
   attempt(() => {
-    const { values, comments } = internal.parseDocument(text)
+    const { values, comments } = internal.parseDocument(text, limits)
     return formatValues(values, { ...formatOptions(options), source: text, comments })
   }, (e): e is HausSyntaxError | HausEncodeError => isSyntaxError(e) || isTooLong(e))
 
@@ -186,20 +187,20 @@ export const parseJson = (text: string, limits: Partial<Limits> = {}): Result<js
 
 // ── without a schema ─────────────────────────────────────────
 
-/** The plain JS view of haus text (strings, numbers, `null` for `None`, `{ _tag }` objects), for any validator. */
-export const parsePlain = (text: string): Result<unknown, HausSyntaxError> => attempt(() => plain.parsePlain(text), isSyntaxError)
+/** The plain JS view of haus text (strings, numbers, `{ _tag }` objects for variants, `None` too), for any validator. */
+export const parsePlain = (text: string, limits: Partial<Limits> = {}): Result<unknown, HausSyntaxError> => attempt(() => plain.parsePlain(text, limits), isSyntaxError)
 
 /**
  * Parse haus text and validate its plain view with any Standard Schema
  * (Zod, Valibot, ArkType, Effect Schema, …).
  */
-export const parseWith = <S extends StandardSchemaV1>(schema: S, text: string): Result<StandardSchemaV1.InferOutput<S>, HausSyntaxError | standard.HausValidationError> =>
-  attempt(() => standard.parseWith(schema, text), (e): e is HausSyntaxError | standard.HausValidationError => isSyntaxError(e) || e instanceof standard.HausValidationError)
+export const parseWith = <S extends StandardSchemaV1>(schema: S, text: string, limits: Partial<Limits> = {}): Result<StandardSchemaV1.InferOutput<S>, HausSyntaxError | standard.HausValidationError> =>
+  attempt(() => standard.parseWith(schema, text, limits), (e): e is HausSyntaxError | standard.HausValidationError => isSyntaxError(e) || e instanceof standard.HausValidationError)
 
 /** `parseWith` for schemas that may validate asynchronously; the Promise never rejects for haus or validation errors. */
-export const parseWithAsync = async <S extends StandardSchemaV1>(schema: S, text: string): Promise<Result<StandardSchemaV1.InferOutput<S>, HausSyntaxError | standard.HausValidationError>> => {
+export const parseWithAsync = async <S extends StandardSchemaV1>(schema: S, text: string, limits: Partial<Limits> = {}): Promise<Result<StandardSchemaV1.InferOutput<S>, HausSyntaxError | standard.HausValidationError>> => {
   try {
-    return Result.succeed(await standard.parseWithAsync(schema, text))
+    return Result.succeed(await standard.parseWithAsync(schema, text, limits))
   } catch (e) {
     if (isSyntaxError(e) || e instanceof standard.HausValidationError) return Result.fail(e)
     throw e

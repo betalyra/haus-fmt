@@ -56,7 +56,7 @@ from ._value import Array, Bytes, Number, Record, String, Value, Variant
 from ._writers import Style, stringify, stringify_all, write, write_all
 from .schema import Codec, Package, Schema, SchemaType, Sources, compile, read_package, read_sources
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 NATIVE: Final[bool] = _accel.native is not None
 """Whether the native core is in use: a native wheel is installed and `HAUS_PURE=1` wasn't set when haus was
