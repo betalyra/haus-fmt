@@ -67,6 +67,11 @@ final class SchemaText {
         || c >= 0x2066 && c <= 0x2069 || c == 0x2028 || c == 0x2029).findFirst().orElse(-1);
   }
 
+  /** Whether such a text says nothing: it is empty or holds only spaces, which it may not. */
+  static boolean isBlank(String text) {
+    return text.chars().allMatch(c -> c == ' ');
+  }
+
   /** Whether such a text has more characters than messages show. */
   static boolean tooLong(String text) {
     return text.length() > AUTHORS_TEXT && text.codePointCount(0, text.length()) > AUTHORS_TEXT;

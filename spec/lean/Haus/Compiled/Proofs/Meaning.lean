@@ -192,6 +192,15 @@ def ELit.Fits : ELit → Prop
   | .num d => d.Fits
   | .str _ => True
 
+/--
+The check of `x in { ls }` (§6.5), `i` the interval of `x`: when there is
+one, `x` is an integer, and every whole number among the literals must fit
+64 bits, as one beside it in a comparison must. (The literals an integer is
+looked up among are whole numbers: `setKindOk`.)
+-/
+def SetFits (i : Option Iv) (ls : List ELit) : Prop :=
+  i.isSome = true → ∀ d n, .num d ∈ ls → d.dnum.int? = some n → (Iv.point n).fits = true
+
 /-- A number of kind compared-only: nothing is computed with it, so a literal it is compared with has any size (§6.6). -/
 def Inl.Compared (κ : String → Kind) (x : Inl) : Prop := ∃ t, x.kind κ = .cmp t
 
@@ -209,7 +218,7 @@ def Inl.Fits (κ : String → Kind) (ι : String → Option Iv) : Inl → Prop
   | .not a => a.Fits κ ι
   | .bin op a b => a.Fits κ ι ∧ b.Fits κ ι ∧ IvFits (binIv op a.lit? b.lit? (a.iv ι) (b.iv ι))
   | .cmp _ a b => (a.Fits κ ι ∨ a.isNum ∧ b.Compared κ) ∧ (b.Fits κ ι ∨ b.isNum ∧ a.Compared κ)
-  | .set a _ => a.Fits κ ι
+  | .set a ls => a.Fits κ ι ∧ SetFits (a.iv ι) ls
   | .range a lo hi => a.Fits κ ι ∧ (lo.Fits κ ι ∨ lo.isNum ∧ a.Compared κ) ∧ (hi.Fits κ ι ∨ hi.isNum ∧ a.Compared κ)
   | .and a b | .or a b => a.Fits κ ι ∧ b.Fits κ ι
   | .ite c a b => c.Fits κ ι ∧ a.Fits κ ι ∧ b.Fits κ ι ∧ IvFits (hull? (a.iv ι) (b.iv ι))

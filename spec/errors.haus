@@ -173,8 +173,8 @@ Code {
 Code {
   code: "string-line-break",
   category: Syntax,
-  means: "A raw line break inside a `\"…\"` string.",
-  at: "The line break.",
+  means: "A raw line feed inside a `\"…\"` string. A raw carriage return there, also one directly before a line feed, is `control-character` (§4).",
+  at: "The line feed.",
   example: Data("""
     "a
     b"
@@ -184,7 +184,7 @@ Code {
 Code {
   code: "control-character",
   category: Syntax,
-  means: "A raw control character (C0, DEL, C1) in a string, block string or comment, where it could change what a terminal shows. A raw tab is allowed in block strings and comments, not in `\"…\"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16).",
+  means: "A raw control character (C0, DEL, C1), or a raw line or paragraph separator (U+2028, U+2029), in a string, block string or comment, where it could change what a terminal or an editor shows. A raw tab is allowed in block strings and comments, not in `\"…\"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16).",
   at: "The character.",
   example: Text("\"a⟨U+0007⟩b\": a string with a raw BEL character"),
   fix: "Write the character as an escape, `\\u{…}`.",
@@ -364,7 +364,7 @@ Code {
 Code {
   code: "stream-truncated",
   category: Streams,
-  means: "In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6).",
+  means: "In strict mode, a stream ended without a comma after its last value, so the last value may be cut off (§6).",
   at: "The end of the stream. A source that fails is reported with its own error, not this one (§6).",
   example: Text("1, 2, 3 (strict mode: the last value has no comma)"),
   fix: "End every value with a comma, or check that the stream wasn't cut off.",
@@ -540,7 +540,7 @@ Code {
 Code {
   code: "attribute-arguments",
   category: SchemaFiles,
-  means: "An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute.",
+  means: "An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters, not empty or only spaces, and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute.",
   at: "The attribute's `@`.",
   example: Schema("@deprecated(1)\ntype A = Int"),
   fix: "Give the attribute only the arguments it takes: `@deprecated` takes none, or one short string.",
@@ -611,9 +611,9 @@ Code {
   code: "unknown-import",
   category: Imports,
   means: "An import names a type the module doesn't have, or no type at all.",
-  at: "The type's name in the import.",
+  at: "The type's name in the import, or the closing `)` when it names none.",
   example: Schema("import std/time (Data)\ntype A = Int"),
-  fix: "Import a type the module defines; the message lists them.",
+  fix: "Import a type the module defines; the message lists the first of them.",
 },
 Code {
   code: "duplicate-import",
@@ -637,7 +637,7 @@ Code {
   means: "An imported package or file can't be found: no package of that name was given to the build, the path is wrong, the file is not a regular file (a directory, a FIFO, a device) or is spelled otherwise than its directory lists it, a directory on its way can't be listed, a name on a relative import's path is a symbolic link (which a relative import never follows), whether the file is in a package's directory can't be checked (a directory between it and the build's root can't be listed), the package's directory lists no `schema.haus` spelled so (`Schema.haus` is none), or the package given names another package in its manifest (§13.3).",
   at: "The import, at its `import`.",
   example: Text("import @acme/geo (LatLng), with no package @acme/geo given to the build"),
-  fix: "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).",
+  fix: "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (packages.md §2).",
 },
 Code {
   code: "import-outside-root",
@@ -658,10 +658,10 @@ Code {
 Code {
   code: "import-cycle",
   category: Imports,
-  means: "Schema files import each other in a cycle.",
+  means: "Schema files import each other in a cycle, or an import reaches a file with the entry file's id: `./order` from an entry file `order` (§13.3).",
   at: "The import that closes the cycle, at its `import`.",
   example: Text("a.schema.haus imports ./b, and b.schema.haus imports ./a"),
-  fix: "Move the shared types to a file both import.",
+  fix: "Move the shared types to a file both import, or give the entry file a name that ends in `.schema.haus`.",
 },
 Code {
   code: "duplicate-package",
@@ -674,7 +674,7 @@ Code {
 Code {
   code: "package-manifest",
   category: Imports,
-  means: "A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).",
+  means: "A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or, in the package layer 0.x, a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4).",
   at: "The import that reaches the package; the message names the manifest. A package given by its directory: no place.",
   example: Text("a package.haus with { name: \"@Acme/Orders\", version: \"1\" }"),
   fix: "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version.",
@@ -706,7 +706,7 @@ Code {
 Code {
   code: "too-many-files",
   category: Imports,
-  means: "A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together.",
+  means: "A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries (packages.md §2), or directories to look names up in with more than 1,048,576 entries together.",
   at: "The import that reaches one file or byte too many, or the folder.",
   example: Text("a schema whose imports reach 300 files"),
   fix: "Import fewer or smaller files, or raise the limit if you trust them.",
@@ -717,7 +717,7 @@ Code {
 Code {
   code: "type-mismatch",
   category: Decoding,
-  means: "A value of another kind than the type accepts: a string for an `Int`, an array for a record, a tag that isn't `True` or `False` for a `Bool`. Decoders never convert between kinds (§15).",
+  means: "A value of another kind than the type accepts: a string for an `Int`, an array for a record. (`Bool`, `Maybe` and `Result` are closed variants: another tag is `unknown-tag`, and another payload `wrong-payload`.) Decoders never convert between kinds (§15).",
   at: "The value (§15): `$.items[2]`. For a std/time type, any value that isn't its tag around one string, at the value (`Date(1)` at `$`).",
   example: Decode { schema: "type Root = { qty: Int }", data: "{ qty: \"2\" }" },
   fix: "Write a value of the expected type; the message says which.",
@@ -781,7 +781,7 @@ Code {
 Code {
   code: "invalid-secret",
   category: Decoding,
-  means: "A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only.",
+  means: "A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place, and its message at most the secret's own type, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only.",
   at: "The secret itself, never a place inside it.",
   example: Decode { schema: "type Root = { key: Secret String }", data: "{ key: 42 }" },
   fix: "Write a value of the secret's type; the value isn't shown, so check it where it comes from.",
@@ -848,8 +848,8 @@ Code {
 Code {
   code: "unpaired-surrogate",
   category: Json,
-  means: "A JSON string with half of a UTF-16 surrogate pair, raw or as `\\uD800`. I-JSON forbids them, and they are no Unicode characters (§16).",
-  at: "`$`, with the line and column of the escape's backslash, or of the raw character.",
+  means: "A JSON string with a `\\u` escape for half of a UTF-16 surrogate pair (`\\uD800`). I-JSON forbids them, and they are no Unicode characters (§16). A raw one, in a host string, is `invalid-utf8` (§4).",
+  at: "`$`, with the line and column of the escape's backslash.",
   example: HausJson("{\"_haus\": 1, \"_value\": \"\\uD800\"}"),
   fix: "Write both halves of the surrogate pair, or the character itself.",
 },
@@ -920,7 +920,7 @@ Code {
 Code {
   code: "no-json-form",
   category: Json,
-  means: "A value or type that has no JSON form: a string with an unpaired surrogate, a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form.",
+  means: "A value or type that has no JSON form: a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form.",
   at: "The value's place when writing or reading; in a schema file, a warning at the case's tag (§14).",
   example: Text("toJson of Odd { _tag: 1 }, for the case `Odd { _tag: Int32 }`"),
   fix: "Rename the field, or use self-describing JSON.",

@@ -220,7 +220,15 @@ public final class StreamReader extends ValueReader<Value> {
     }
     boolean[] stops = STOPS[mode.ordinal()];
     Found found = Found.NOTHING;
-    while (true) {
+    if (first) {
+      int hash = start + (Scan.isBom(b, start, end) ? Scan.BOM_BYTES.length : 0);
+      if (Scan.startsWith(b, hash, end, VERSION_DIRECTIVE)) {
+        // A stream of a later version (spec §6, §10): nothing after its `#haus` is looked at.
+        i = hash + VERSION_DIRECTIVE.length() - 1;
+        found = Found.EARLY_END;
+      }
+    }
+    while (found == Found.NOTHING) {
       while (i < end && !stops[b[i] & 0xFF]) {
         i++;
       }
@@ -359,6 +367,8 @@ public final class StreamReader extends ValueReader<Value> {
     pos = i;
     return found;
   }
+
+  private static final String VERSION_DIRECTIVE = "#haus";
 
   private void open(byte closer) {
     if (depth == closers.length) {

@@ -6,8 +6,8 @@ only what decides that: the open brackets, strings, byte strings, block
 strings and comments. Everything else is left to the parser, which parses each
 item as exactly one value, and what is left at the end as zero or one value.
 Where the scan can't go on (a line break in a string, a closing bracket that
-doesn't fit, text after an opening `\"\"\"`), the item ends early, and the parser
-says what is wrong with it.
+doesn't fit, text after an opening `\"\"\"`, a `#haus` that starts the stream), the
+item ends early, and the parser says what is wrong with it.
 
 What is common is skipped whole, by one regular expression: strings, comments
 and brackets a few levels deep. Elsewhere the scanner looks at most three
@@ -290,6 +290,9 @@ class StreamReader:
         n = len(buf)
         start = 0
         i = self._scanned
+        # A stream of a later version (spec §6, §10): nothing after its `#haus` is looked at.
+        if self._first and not self._done_length and buf.startswith("#haus", self._bom):
+            self._ends_early(buf[: self._bom + 5])
 
         def has(k: int) -> bool:
             """Is the character `k` places ahead there (or will it never come)?"""

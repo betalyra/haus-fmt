@@ -216,7 +216,7 @@ describe("what a loaded schema says", () => {
     expect(file.files.map((f) => [f.warnings.length, f.warningCount])).toEqual([[150, 150], [50, 100]])
   })
 
-  it("the compile report, in lines sorted (rules.md Appendix B)", () => {
+  it("the compile report, in lines sorted (test-suite/rules/formats.md, Appendix B)", () => {
     const report = compileReport(parseSchemaFile(`import ./a (A)\ntype Root = { a: A }\n`, { resolver }))
     expect(report).toBe("cost 384 12 0\ntype ./a#A 5 0\ntype ./b#Loop 3 0\ntype ./b#Old 1 0\ntype ./schema#Root 3 0")
     expect(() => compileReport({} as never)).toThrow(TypeError)

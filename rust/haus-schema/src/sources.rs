@@ -216,6 +216,7 @@ impl Sources {
         files::entry_names(&root, &entry)?;
         let text = files::read_root(path, &entry, &mut cache)?;
         cache.set_root(root.clone());
+        cache.set_entry(entry.clone());
         // A package's schema.haus as the entry file is that package, its manifest read and checked: it imports no files.
         let entry_package =
             files::package_of(&entry, &mut cache).map_err(|e| e.in_file(&files::relative(&root, &entry)))?;
@@ -268,7 +269,8 @@ impl Sources {
 
     /// The text of the file a relative import `module` of the file at `from`
     /// names, compiled without reading files: resolved on the paths, inside
-    /// the root (`import-outside-root`), or `import-not-found`.
+    /// the root (`import-outside-root`), or `import-not-found`; one with the
+    /// entry file's id is `import-cycle`.
     pub(crate) fn file(&self, module: &str, from: &Path) -> Result<(PathBuf, &str)> {
         let dir = from.parent().unwrap_or(&self.root);
         let path = normal(dir, &format!("{module}{}", files::EXTENSION))
@@ -278,7 +280,10 @@ impl Sources {
                 Error::new(Code::ImportOutsideRoot, reason)
             })?;
         match self.files.get(&path) {
-            Some(text) => Ok((path, text)),
+            Some(text) => match files::same_id(&self.root, &self.entry, &path) {
+                Some(cycle) => Err(cycle),
+                None => Ok((path, text)),
+            },
             None => Err(Error::new(
                 Code::ImportNotFound,
                 format!("file not found: {}", shown(&files::relative(&self.root, &path))),

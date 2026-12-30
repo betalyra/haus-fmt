@@ -177,6 +177,11 @@ import "../../test-suite/invalid/leading-comma-array.haus" as invalid_leading_co
 import "../../test-suite/invalid/leading-comma-file.haus" as invalid_leading_comma_file : List(U8)
 import "../../test-suite/invalid/leading-dot.haus" as invalid_leading_dot : List(U8)
 import "../../test-suite/invalid/leading-zero.haus" as invalid_leading_zero : List(U8)
+import "../../test-suite/invalid/line-separator-in-block-string.haus" as invalid_line_separator_in_block_string : List(U8)
+import "../../test-suite/invalid/line-separator-in-line-comment.haus" as invalid_line_separator_in_line_comment : List(U8)
+import "../../test-suite/invalid/line-separator-in-quoted-key.haus" as invalid_line_separator_in_quoted_key : List(U8)
+import "../../test-suite/invalid/line-separator-in-string.haus" as invalid_line_separator_in_string : List(U8)
+import "../../test-suite/invalid/line-separator-outside-string.haus" as invalid_line_separator_outside_string : List(U8)
 import "../../test-suite/invalid/lone-carriage-return-in-block-comment.haus" as invalid_lone_carriage_return_in_block_comment : List(U8)
 import "../../test-suite/invalid/lone-carriage-return-in-line-comment.haus" as invalid_lone_carriage_return_in_line_comment : List(U8)
 import "../../test-suite/invalid/lone-carriage-return-in-record.haus" as invalid_lone_carriage_return_in_record : List(U8)
@@ -198,6 +203,8 @@ import "../../test-suite/invalid/number-separators-too-long.haus" as invalid_num
 import "../../test-suite/invalid/number-sign-too-long.haus" as invalid_number_sign_too_long : List(U8)
 import "../../test-suite/invalid/number-then-ident.haus" as invalid_number_then_ident : List(U8)
 import "../../test-suite/invalid/number-too-long.haus" as invalid_number_too_long : List(U8)
+import "../../test-suite/invalid/paragraph-separator-in-block-comment.haus" as invalid_paragraph_separator_in_block_comment : List(U8)
+import "../../test-suite/invalid/paragraph-separator-in-string.haus" as invalid_paragraph_separator_in_string : List(U8)
 import "../../test-suite/invalid/payload-after-comment.haus" as invalid_payload_after_comment : List(U8)
 import "../../test-suite/invalid/payload-on-next-line-paren.haus" as invalid_payload_on_next_line_paren : List(U8)
 import "../../test-suite/invalid/payload-on-next-line.haus" as invalid_payload_on_next_line : List(U8)
@@ -1315,6 +1322,36 @@ expect ConformanceTest.rejects(invalid_leading_zero, "invalid-number")
 # invalid/leading-zero.haus, streamed
 expect ConformanceTest.stream_rejects(invalid_leading_zero, "invalid-number")
 
+# invalid/line-separator-in-block-string.haus
+expect ConformanceTest.rejects(invalid_line_separator_in_block_string, "control-character")
+
+# invalid/line-separator-in-block-string.haus, streamed
+expect ConformanceTest.stream_rejects(invalid_line_separator_in_block_string, "control-character")
+
+# invalid/line-separator-in-line-comment.haus
+expect ConformanceTest.rejects(invalid_line_separator_in_line_comment, "control-character")
+
+# invalid/line-separator-in-line-comment.haus, streamed
+expect ConformanceTest.stream_rejects(invalid_line_separator_in_line_comment, "control-character")
+
+# invalid/line-separator-in-quoted-key.haus
+expect ConformanceTest.rejects(invalid_line_separator_in_quoted_key, "control-character")
+
+# invalid/line-separator-in-quoted-key.haus, streamed
+expect ConformanceTest.stream_rejects(invalid_line_separator_in_quoted_key, "control-character")
+
+# invalid/line-separator-in-string.haus
+expect ConformanceTest.rejects(invalid_line_separator_in_string, "control-character")
+
+# invalid/line-separator-in-string.haus, streamed
+expect ConformanceTest.stream_rejects(invalid_line_separator_in_string, "control-character")
+
+# invalid/line-separator-outside-string.haus
+expect ConformanceTest.rejects(invalid_line_separator_outside_string, "missing-comma")
+
+# invalid/line-separator-outside-string.haus, streamed
+expect ConformanceTest.stream_rejects(invalid_line_separator_outside_string, "missing-comma")
+
 # invalid/lone-carriage-return-in-block-comment.haus
 expect ConformanceTest.rejects(invalid_lone_carriage_return_in_block_comment, "lone-carriage-return")
 
@@ -1440,6 +1477,18 @@ expect ConformanceTest.rejects(invalid_number_too_long, "number-too-long")
 
 # invalid/number-too-long.haus, streamed
 expect ConformanceTest.stream_rejects(invalid_number_too_long, "number-too-long")
+
+# invalid/paragraph-separator-in-block-comment.haus
+expect ConformanceTest.rejects(invalid_paragraph_separator_in_block_comment, "control-character")
+
+# invalid/paragraph-separator-in-block-comment.haus, streamed
+expect ConformanceTest.stream_rejects(invalid_paragraph_separator_in_block_comment, "control-character")
+
+# invalid/paragraph-separator-in-string.haus
+expect ConformanceTest.rejects(invalid_paragraph_separator_in_string, "control-character")
+
+# invalid/paragraph-separator-in-string.haus, streamed
+expect ConformanceTest.stream_rejects(invalid_paragraph_separator_in_string, "control-character")
 
 # invalid/payload-after-comment.haus
 expect ConformanceTest.rejects(invalid_payload_after_comment, "payload-newline")

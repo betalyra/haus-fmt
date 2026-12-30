@@ -150,6 +150,9 @@ extension SchemaParser {
         var i = start + 1
         if byte(start) != ASCII.zero { i = digits(i) }
         if byte(i) == ASCII.dot && isDigitAt(i + 1) { i = digits(i + 2) }
+        if let c = byte(i), isLower(c | 0x20) {
+            throw syntax(i, "a blank stands between a number and the word after it")
+        }
         if isDigitAt(i) || byte(i) == ASCII.underscore {
             throw syntax(i, "a number is 0, or digits that don't start with 0, with single _ between digits")
         }
@@ -486,9 +489,13 @@ extension SchemaParser {
             // The part is read: its suffix, then what follows it.
             while true {
                 node = try suffix(&r, node, at)
+                let end = pos
                 try ws()
                 frames[frames.count - 1].seq.append(node)
-                if atPatternPart() { break }
+                if atPatternPart() {
+                    guard pos > end else { throw syntax(pos, "a blank stands between two parts of a pattern") }
+                    break
+                }
                 if byte(pos) == UInt8(ascii: "|") {
                     pos += 1
                     try ws()

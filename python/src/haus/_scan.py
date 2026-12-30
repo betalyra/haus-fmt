@@ -25,7 +25,9 @@ COMMENT_CONTROLS: Final = r"\x00-\x08\x0b-\x1f\x7f-\x9f"
 BIDI: Final = r"\u202a-\u202e\u2066-\u2069"
 """Bidirectional controls: never raw, outside escapes ("Trojan Source", spec §4)."""
 LINE_SEPARATORS: Final = r"\u2028\u2029"
-"""U+2028 and U+2029, at which some software splits lines: writers escape them (spec §11)."""
+"""U+2028 and U+2029, at which some software splits lines: never raw either (spec §4)."""
+HIDDEN: Final = LINE_SEPARATORS + BIDI
+"""What no string and no comment holds raw besides controls."""
 IDENT_CHARS: Final = r"A-Za-z0-9_"
 
 # ── trivia ───────────────────────────────────────────────────
@@ -37,7 +39,7 @@ SEPARATOR: Final = re.compile(r"[ \t\n]*+(,?)[ \t\n]*+")
 """What follows an item: whitespace, maybe a comma (group 1), whitespace."""
 TRIVIA_START: Final = frozenset("\r/")
 """What can follow whitespace and still be trivia (or a trivia error): CR LF and comments."""
-COMMENT_SUSPECT: Final = re.compile(f"[{COMMENT_CONTROLS}{BIDI}]")
+COMMENT_SUSPECT: Final = re.compile(f"[{COMMENT_CONTROLS}{HIDDEN}]")
 COMMENT_DELIMITER: Final = re.compile(r"/\*|\*/")
 
 # ── words ────────────────────────────────────────────────────
@@ -66,9 +68,10 @@ LITERAL_EXPONENT: Final = re.compile(r"[eE][+-]?([0-9_]++)$")
 
 # ── strings ──────────────────────────────────────────────────
 
-STRING_RUN: Final = re.compile(f'[^"\\\\{CONTROLS}{BIDI}]*+')
-"""Characters a `"…"` string may hold raw: no quote, backslash, control or bidi character."""
-BLOCK_RUN: Final = re.compile(f"[^\\\\{CONTROLS_BUT_TAB}{BIDI}]*+")
+STRING_RUN: Final = re.compile(f'[^"\\\\{CONTROLS}{HIDDEN}]*+')
+"""Characters a `"…"` string may hold raw: no quote, backslash, control, line separator or
+bidi character."""
+BLOCK_RUN: Final = re.compile(f"[^\\\\{CONTROLS_BUT_TAB}{HIDDEN}]*+")
 """Block string lines also hold tabs and quotes raw."""
 BLOCK_BODY: Final = re.compile(r'(?:[^\\"]++|\\.|"(?!""))*+', re.DOTALL)
 """Everything up to the closing `\"\"\"`, skipping escaped characters."""
@@ -81,7 +84,7 @@ SIMPLE_ESCAPES: Final = {'"': '"', "\\": "\\", "n": "\n", "r": "\r", "t": "\t"}
 # Plain strings (no escapes), plain decimals (no separators or exponent: their own normalized
 # form, spec §2), bare and plain quoted keys, tags without a payload.
 
-_PLAIN_STRING: Final = f'"(?!"")([^"\\\\{CONTROLS}{BIDI}]*+)"'
+_PLAIN_STRING: Final = f'"(?!"")([^"\\\\{CONTROLS}{HIDDEN}]*+)"'
 _DECIMAL: Final = r"-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?"
 _NOT_A_WORD: Final = f"(?![{IDENT_CHARS}.])"
 _KEY: Final = f"(?:([a-z_][{IDENT_CHARS}]*+)|{_PLAIN_STRING})"

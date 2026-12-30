@@ -60,8 +60,8 @@ export { HausSchemaFileError, quoteText, type MissingImport, type SchemaErrorDet
 export * from "./schema-names.js"
 export * from "./schema-types.js"
 
-/** A word of the rule language or a built-in character set: no type parameter (rules.md §3.1). */
-const isRuleWord = (name: string): boolean => WORDS.has(name) || CLASS_NAMES.has(name)
+/** Words that can't be type parameters: those of the rule language, its built-in character sets (rules.md §3.1), and `open`, kept for later versions (grammar `param`). */
+const isReserved = (name: string): boolean => WORDS.has(name) || CLASS_NAMES.has(name) || name === "open"
 
 // ── resolved types ───────────────────────────────────────────
 
@@ -139,7 +139,7 @@ const PUNCT = ["...", "{", "}", "<", ">", "(", ")", "|", ":", "?", ",", "=", "/"
 const MAJOR = /^(?:0|[1-9][0-9]*)$/
 
 /** A file path (grammar `path`): `./` or `../`s, then names, `..` only at the start (spec §13.3). */
-const PATH = /^(?:\.\/|(?:\.\.\/)+)[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/
+const PATH = /^(?:\.\/|(?:\.\.\/)+)[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?(?:\/[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?)*$/
 
 /** `@haus-fmt/money@1.1`, `@01`, `@x`: an import names only a major version (code `import-version`). */
 const importVersionError = (fail: Fail, name: string, version: string, pos: number): never => {
@@ -367,7 +367,10 @@ class SchemaParser {
       const t = this.tok
       if (kw === "type") types.push(this.parseType(attributes, from))
       else if (attributes.length > 0) this.unexpected("a type definition after the attribute (attributes go before a type, a field or a tag)")
-      else if (kw === "import") imports.push(this.parseImport())
+      else if (kw === "import") {
+        if (types.length > 0 || definitions.length > 0) this.fail("schema-syntax", "an import after a definition (the imports come first in a schema file)", t.pos)
+        imports.push(this.parseImport())
+      }
       else if (t.t === "lower" && DEFINITION_WORDS.has(t.value)) definitions.push(this.ruleLanguage((reader, pos) => reader.definition(pos)).definition)
       else this.unexpected("'type', 'import', 'chars', 'fn' or 'pattern'")
     }
@@ -465,8 +468,8 @@ class SchemaParser {
    * version (`import-version`); a file path has none, nor `@` (grammar
    * `path`), so `./a~b` and `./a@1` end before it. A module that starts with
    * `./` or `../` must then be a path: `..` names only at its start, names
-   * starting with a letter, digit, `_` or `-`, no empty name and no `/` at
-   * its end (`./a/../b`, `./a/`, `./a//b`, `./.x`, `./` are schema-syntax).
+   * starting with a letter, digit, `_` or `-`, no empty name, no name with a
+   * dot at its end and no `/` at its end (`./a/../b`, `./a/`, `./a//b`, `./.x`, `./` are schema-syntax).
    */
   private parseModule(): string {
     const lexer = this.lexer
@@ -482,7 +485,7 @@ class SchemaParser {
     if ((m[0].startsWith("./") || m[0].startsWith("../")) && !PATH.test(m[0])) {
       this.fail(
         "schema-syntax",
-        `${quoteText(m[0])} is not a file path: a path is ./ or ../ (only at its start, repeated), then names separated by single slashes, each starting with a letter, digit, _ or -`,
+        `${quoteText(m[0])} is not a file path: a path is ./ or ../ (only at its start, repeated), then names separated by single slashes, each starting with a letter, digit, _ or - and not ending in a dot`,
         start,
       )
     }
@@ -519,7 +522,7 @@ class SchemaParser {
     const { value: name, pos: namePos } = this.advance()
     const params: { name: string; pos: number }[] = []
     // The rule language's words can't be parameters (rules.md §3.1): `type T in = …` stops at `in`.
-    while (this.cur().t === "lower" && !this.keyword() && !isRuleWord(this.cur().value)) {
+    while (this.cur().t === "lower" && !this.keyword() && !isReserved(this.cur().value)) {
       if (this.cur().value.startsWith("_")) this.unexpected("a type parameter (starting with a lowercase letter)", "invalid-parameter")
       const t = this.advance()
       params.push({ name: t.value, pos: t.pos })
@@ -557,7 +560,7 @@ class SchemaParser {
   private startsAtom(): boolean {
     const t = this.tok
     if (t.t === "upper") return true
-    if (t.t === "lower") return (this.keyword() === undefined && !isRuleWord(t.value)) || t.value === "closed"
+    if (t.t === "lower") return (this.keyword() === undefined && !isReserved(t.value)) || t.value === "closed"
     return t.t === "punct" && (t.value === "(" || t.value === "{" || t.value === "<")
   }
 
@@ -573,7 +576,7 @@ class SchemaParser {
       if (this.is("<")) return this.nested(t.pos, () => this.parseVariant(true))
       return this.unexpected("a record { … } or a variant < … > after 'closed'")
     }
-    if (t.t === "lower" && !this.keyword() && !isRuleWord(t.value)) {
+    if (t.t === "lower" && !this.keyword() && !isReserved(t.value)) {
       if (t.value === "_") this.fail("underscore-type", "types are open by default, so there is no _: write < > for any tag, or use a type parameter", t.pos)
       this.advance()
       return { t: "var", name: t.value, pos: t.pos }
@@ -637,7 +640,10 @@ class SchemaParser {
     const pos = this.advance().pos
     const cases: CaseNode[] = []
     const spreads: SpreadNode[] = []
-    if (this.is("|")) this.advance()
+    if (this.is("|")) {
+      this.advance()
+      if (this.is(">")) this.unexpected("a tag or ...Name after '|'")
+    }
     while (!this.is(">")) {
       const attributes = this.parseAttributes()
       if (this.cur().t === "upper") {
@@ -841,7 +847,7 @@ interface Unit extends Scope {
   readonly definitions: readonly RuleDefinition[]
 }
 
-const PACKAGE_NAME = /^@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/
+const PACKAGE_NAME = /^@[a-z0-9](?:[a-z0-9._-]*[a-z0-9_-])?\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9_-])?$/
 
 /** A package name (spec §13.3): `@org/name` in lowercase, each part starting with a letter or digit. The length is checked separately. */
 export const isPackageName = (name: string): boolean => PACKAGE_NAME.test(name)
@@ -867,6 +873,7 @@ function loadFiles(text: string, options: ParseSchemaOptions): readonly Unit[] {
   const units = new Map<string, Unit>()
   const loaded: Unit[] = []
   const loading = new Set<string>()
+  const entryId = options.id ?? TEXT_SCHEMA_ID
   /** The file that has each id: two files with one id would give their types the same ids. */
   const ids = new Map<string, string | undefined>()
   /** The package reached for each name: one per name (spec §13.3). */
@@ -997,6 +1004,10 @@ function loadFiles(text: string, options: ParseSchemaOptions): readonly Unit[] {
       }
     }
     if (loading.has(key)) fail("import-cycle", `import cycle: ${quoteText(imp.module)} imports this file again`, imp.pos)
+    // `order.schema.haus` beside an entry file `order`: one id for two files, so it counts as the entry file (spec §13.3).
+    if (r.package === undefined && r.id === entryId) {
+      fail("import-cycle", `${quoteText(imp.module)} has the id of the schema's own file, ${quoteText(entryId, SHOWN_PATH)}: give one of the two files another name`, imp.pos)
+    }
     if (copy && !copies.has(r.key)) {
       // Copies are one package only if their imports reach the same packages too: resolve this
       // copy's imports from where it is, as if it were loaded (whichever copy came first).
@@ -1018,7 +1029,7 @@ function loadFiles(text: string, options: ParseSchemaOptions): readonly Unit[] {
     return yield* sub(load(r.text, r.key, r.id, nested, {}))
   }
 
-  run(load(text, options.key, options.id ?? TEXT_SCHEMA_ID, failIn(text), { root: true }))
+  run(load(text, options.key, entryId, failIn(text), { root: true }))
   return loaded
 }
 
@@ -1059,7 +1070,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
   return file
 }
 
-/** @internal The load cost of a schema file's types alone, its imports not looked at, or the error of one over the budget; undefined when they don't resolve: for the batch format (rules.md Appendix A). */
+/** @internal The load cost of a schema file's types alone, its imports not looked at, or the error of one over the budget; undefined when they don't resolve: for the batch format (test-suite/rules/formats.md, Appendix A). */
 export function typeCost(text: string): LoadCost | HausSchemaFileError | undefined {
   try {
     const [unit, ...more] = loadFiles(text, {})
@@ -1221,12 +1232,12 @@ const singleCase = (inst: Instance, all: ByDefinition): SingleCase | undefined =
   return { id: inst.definition.id, tag: only!.tag, args: payloadArgs(only!.payload, all) }
 }
 
-/** @internal A schema file's syntax alone, nothing resolved: for the rule language's batch format (rules.md Appendix A). */
+/** @internal A schema file's syntax alone, nothing resolved: for the rule language's batch format (test-suite/rules/formats.md, Appendix A). */
 export const parseSchemaSyntax = (text: string): ParsedFile => parseText(text, failIn(text)).parsed
 
 export type { Node as SyntaxNode, ParsedFile, TypeDecl as SyntaxType }
 
-// ── the compile report (rules.md Appendix B) ─────────────────
+// ── the compile report (test-suite/rules/formats.md, Appendix B) ─────────────────
 
 /** What the report of a schema file is made from. */
 interface Counted {
@@ -1246,7 +1257,7 @@ export const buildingCost = (file: SchemaFile): LoadCost => {
 
 /**
  * What a schema costs to load and to check (spec §14, "The compile report"), in the format that all implementations
- * share (rules.md Appendix B): lines sorted, without a line break at the end. An interface for tests.
+ * share (test-suite/rules/formats.md, Appendix B): lines sorted, without a line break at the end. An interface for tests.
  */
 export function compileReport(file: SchemaFile): string {
   const counted = reports.get(file)

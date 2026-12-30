@@ -29,7 +29,7 @@ class HausSchemaFileError(HausSyntaxError):
     """A schema file that can't be used (spec §14): a syntax error, or a rule it breaks.
 
     `line` is 1-based, and 0 for an error at no place in a file (a batch runner's file whose types don't
-    compile, rules.md Appendix A): its message then has no position, and `to_json()` leaves out `line` and
+    compile, rules/formats.md, Appendix A): its message then has no position, and `to_json()` leaves out `line` and
     `column`."""
 
     def __init__(
@@ -101,7 +101,7 @@ _MODULE = re.compile(r"std/[a-z_][A-Za-z0-9_]*|@[A-Za-z0-9_.\-/@~]+|\.[A-Za-z0-9
 A package (`@org/name@1`) is read to the end of its version, so `@a/b@1~x` names the version `1~x`
 (`import-version`); a file path (`./name`) has only A-Z, a-z, 0-9, `_`, `.`, `/` and `-` (grammar `path`),
 so `./a~b` and `./a@1` end before the `~` and the `@`."""
-_PATH_NAME = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+_PATH_NAME = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*+(?<!\.)"
 FILE_PATH = re.compile(rf"(?:\./|(?:\.\./)+){_PATH_NAME}(?:/{_PATH_NAME})*")
 PATH_NAME = re.compile(_PATH_NAME)
 """A name of a path as an import spells it (grammar `path_name`): also every name from the root to the entry file
@@ -321,7 +321,8 @@ class ImportDecl:
 
 _MAX_NESTING = 128
 """How deep type expressions nest (spec §14)."""
-_KEYWORDS = frozenset({"type", "import", "closed"})
+_KEYWORDS = frozenset({"type", "import", "closed", "open"})
+"""What can't be a type parameter; `open` is kept for a later version."""
 
 
 def _unknown_attribute(name: str) -> str:
@@ -338,7 +339,7 @@ class SchemaParser:
         self.text = text
         self.fail = fail
         self.runner = runner
-        """A batch runner's reading (rules.md Appendix A): `closed < >` is left to the rule checks."""
+        """A batch runner's reading (rules/formats.md, Appendix A): `closed < >` is left to the rule checks."""
         self.closed_empty: int | None = None
         self.items: list[TypeDecl | RuleDef] = []
         """The type definitions and the rule language's definitions, in source order."""
@@ -399,6 +400,10 @@ class SchemaParser:
             elif attributes:
                 self.unexpected("a type definition after the attribute (attributes go before a type, a field or a tag)")
             elif kw == "import":
+                if self.items:
+                    self.fail(
+                        "schema-syntax", "an import after a definition: imports come first in a file", self.tok.pos
+                    )
                 imports.append(self.parse_import())
             elif self.kind() == "lower" and self.tok.value in RULE_DEFINITIONS:
                 parser = self.rule_parser()
@@ -521,7 +526,8 @@ class SchemaParser:
             self.fail(
                 "schema-syntax",
                 f"{escape(module)} is not a file path: it goes up with .. only at its start, then names files and"
-                " directories; a name starts with a letter, a digit, _ or -, and the path doesn't end in /",
+                " directories; a name starts with a letter, a digit, _ or - and doesn't end in a dot, and the path"
+                " doesn't end in /",
                 start,
             )
         lexer.pos = m.end()
@@ -712,6 +718,8 @@ class SchemaParser:
         spreads: list[Spread] = []
         if self.is_("|"):
             self.advance()
+            if self.is_(">"):
+                self.unexpected("a tag or ...Name after '|'")
         while not self.is_(">"):
             attributes = self.parse_attributes()
             if self.kind() == "upper":

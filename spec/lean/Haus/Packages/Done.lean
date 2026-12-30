@@ -56,7 +56,7 @@ def ImpOk (V : View) (P : Target → Prop) (importer : Importer) (imp : Import) 
     | .pkg .. => False
     | .app p => ∃ real, fileTarget V.tree V.base p path = .ok real ∧
         inPackage V.tree V.base real = none ∧ (real.getLast?.any (·.endsWith ".schema.haus")) = true ∧
-        V.tree.kindAt? real = some .file ∧ P (.file real) ∧ ∃ ts, typesV V (.file real) = some ts ∧ namesOk imp ts
+        V.tree.kindAt? real = some .file ∧ isEntry V.base V.entry real = false ∧ P (.file real) ∧ ∃ ts, typesV V (.file real) = some ts ∧ namesOk imp ts
   | .pkg name major => ∃ cands, candV V name = some cands ∧ ∀ c ∈ cands, CandOk V P imp name major c.1
 
 theorem CandOk.mono {V : View} {P P' : Target → Prop} {imp : Import} {name : String} {major : Option String}
@@ -85,8 +85,8 @@ theorem ImpOk.mono {V : View} {P P' : Target → Prop} {importer : Importer} {im
   · trivial
   · split at h
     · exact h
-    · obtain ⟨real, h1, h2, h3, h4, h5, h6⟩ := h
-      exact ⟨real, h1, h2, h3, h4, hP _ h5, h6⟩
+    · obtain ⟨real, h1, h2, h3, h4, h7, h5, h6⟩ := h
+      exact ⟨real, h1, h2, h3, h4, h7, hP _ h5, h6⟩
   · obtain ⟨cands, hc, h⟩ := h
     exact ⟨cands, hc, fun c hc => (h c hc).mono hP⟩
 
@@ -610,12 +610,16 @@ theorem resolveImport_good {loadFn : Target → M Loaded} {importer : Importer} 
     split
     · exact Triple.bind_fail fun _ _ => True.intro
     rename_i hkind
+    apply Triple.bind_ask
+    split
+    · exact Triple.bind_fail fun _ _ => True.intro
+    rename_i hentry
     refine Triple.bind (hload _ κ₀) fun r => Triple.byG fun κ hg hgr hret => ?_
     refine Triple.bind (Pure.atA Pure.checkNames) fun _ => Triple.pre_and fun hn => ?_
     refine Triple.pure fun s hs => ⟨G.at hs hg hgr, ?_⟩
     unfold ImpOk; rw [heq]
     rw [hs.2]
-    refine ⟨real, hreal, ?_, by simpa using hend, by simpa [Env.view_tree] using hkind, hret.1, r.types, hret.2.1,
+    refine ⟨real, hreal, ?_, by simpa using hend, by simpa [Env.view_tree] using hkind, Bool.eq_false_iff.mpr hentry, hret.1, r.types, hret.2.1,
       namesOk_of hn⟩
     show inPackage env.tree env.base real = none
     cases h : inPackage env.tree env.base real

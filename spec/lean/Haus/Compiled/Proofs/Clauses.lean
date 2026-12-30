@@ -256,6 +256,10 @@ theorem nodeValue_caps {psets : Array PSet} {strs : Array (String × Nat)} {P P'
     cases d with
     | num d => exact num_caps hl
     | str s => exact str_caps hl
+  | set a ls s =>
+    simp only [nodeValue] at h
+    have := op_caps h
+    unfold NoCaps at this ⊢; rw [(checkSet_same P vals[a]! psets[s]?).1] at this; exact this
   | _ => exact op_caps h
 
 theorem valueLoop_caps {unit off : Nat} {counted : Bool} : ∀ (m : Nat) {frs : List VFrame} {P P' : Prog} {calls calls' : Calls} {r : Nat}

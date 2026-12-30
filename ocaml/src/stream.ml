@@ -34,17 +34,19 @@ type scanner = {
   mutable quotes : int;  (** in a block string: the quotes just read *)
   closers : Buffer.t;  (** of the open brackets, a byte each *)
   mutable chars : int;  (** characters of the item so far *)
+  mutable directive : int;  (** of `#haus` at the start of the stream, the characters just read; -1 once it isn't one *)
 }
 
 let scanner limits =
-  { limits; mode = Code; word = false; x = false; last = ' '; comments = 0; quotes = 0; closers = Buffer.create 16; chars = 0 }
+  { limits; mode = Code; word = false; x = false; last = ' '; comments = 0; quotes = 0; closers = Buffer.create 16; chars = 0; directive = 0 }
 
 let next_item sc =
   sc.mode <- Code;
   sc.word <- false;
   sc.x <- false;
   Buffer.clear sc.closers;
-  sc.chars <- 0
+  sc.chars <- 0;
+  sc.directive <- -1
 
 (* What a scan of a piece ends with: a comma at a place, the place where the
    item ends early, more characters than the limit, or the end of the piece. *)
@@ -93,6 +95,17 @@ let scan sc s from upto =
     one Code
   in
   try
+    (* a version directive ends the item at its `s`: a later version wrote the rest (spec §6) *)
+    while sc.directive >= 0 && !i < upto do
+      let c = s.[!i] in
+      if c <> "#haus".[sc.directive] then sc.directive <- -1
+      else if sc.directive = 4 then early 1
+      else begin
+        sc.directive <- sc.directive + 1;
+        sc.word <- c <> '#';
+        one Code
+      end
+    done;
     while !i < upto do
       let next = Escape.run_end (stops_of sc.mode) s !i upto in
       if next > !i then begin

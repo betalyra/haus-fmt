@@ -74,9 +74,10 @@ private let timeSchema = #"""
     // The same model as JavaScript's Temporal and java.time, and no more than
     // that. Payloads are RFC 3339 / RFC 9557 strings in the ISO (Gregorian)
     // calendar; each type's rule below fixes exactly which strings are valid
-    // (spec/rules.md; spec/std/time.md gives the reasons). Bindings
-    // map them to native types (Temporal.PlainDate, LocalDate, …); a parser, which
-    // knows no schema, reads them as ordinary tagged strings.
+    // (spec/rules.md; spec/std/time.md gives the reasons). A
+    // binding keeps the text by default and may offer native types
+    // (Temporal.PlainDate, LocalDate, …) as codecs; a parser, which knows no
+    // schema, reads them as ordinary tagged strings.
 
     // ── The calendar ─────────────────────────────────────────────────────────────
 

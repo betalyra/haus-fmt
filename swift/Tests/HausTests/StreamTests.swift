@@ -86,7 +86,7 @@ struct StreamTests {
             "\"", "\"\"\"", "\\", "\n", "\r", "\r\n", ",", ", ", "1", "x", "x\"", "X", "[", "]", "{", "}", "(", ")",
             "/",
             "*", "//", "/*", "*/", " ", "\t", "a: ", "é", "ab", "T", "\"a\"", "[1]", "1,", "\"\"\"\n  a\n  \"\"\"",
-            "\u{FEFF}",
+            "\u{FEFF}", "#haus", "#hau", "s",
         ].map { Array($0.utf8) } + [[0xFF], [0xC3]]
 
     /// A reader gives the same values and the same error however its input is
@@ -120,6 +120,7 @@ struct StreamTests {
     @Test(arguments: [
         ("[1}", HausError.Code.unexpectedCloser, 3), ("]", .expectedValue, 1), ("\"a\n", .stringLineBreak, 3),
         ("\"\"\"a", .blockStringOpening, 4), ("x\"0a\n", .bytesNotHex, 5), ("\"\"\"\r ", .blockStringOpening, 4),
+        ("#haus", .versionDirective, 1), ("\u{FEFF}#haus", .versionDirective, 2),
     ])
     func endsEarly(_ text: String, _ code: HausError.Code, _ column: Int) {
         var reader = StreamReader()

@@ -248,6 +248,8 @@ final class SchemaFiles {
   private String root;
   /** The entry file as messages show it. */
   private String entry;
+  /** The entry file, once it is read. */
+  private Source entrySource;
   /**
    * What reading the sources found, which a compile replays without reading ({@link Sources}):
    * the result of each relative import, by {@link #relKey}, a {@link Source} or a {@link
@@ -603,10 +605,16 @@ final class SchemaFiles {
 
   /**
    * The schema file at path, the end of a relative import's walk: checked to be in no package's
-   * directory, then opened by {@code read}, once for all its imports.
+   * directory, then opened by {@code read}, once for all its imports. {@code isFile}: it is a
+   * regular file.
    */
-  private Source schemaAt(String path, Supplier<Opened> read) {
+  private Source schemaAt(String path, boolean isFile, Supplier<Opened> read) {
     checkOutsidePackages(path);
+    // A file with the entry file's id is the entry file itself (§13.3, "Identity"), whatever their
+    // names: order.schema.haus beside an entry file order, which is not read.
+    if (isFile && entrySource != null && relativeID(root, path).equals(relativeID(root, entrySource.path))) {
+      return entrySource;
+    }
     Object r = schemas.get(path);
     if (r == null) {
       if (schemas.size() >= MAX_FILES) {
@@ -697,7 +705,7 @@ final class SchemaFiles {
               + " is a symbolic link: a relative import follows no link, and nothing behind it is read");
         }
         if (i == names.size() - 1) {
-          return schemaAt(p.toString(), () -> readIn(here, rel, a));
+          return schemaAt(p.toString(), a.isRegularFile(), () -> readIn(here, rel, a));
         }
         if (!a.isDirectory()) {
           throw notFound("file not found: " + target + " (" + show(p.toString()) + " is not a directory)");
@@ -795,7 +803,7 @@ final class SchemaFiles {
       at = p;
     }
     Path file = at;
-    return schemaAt(file.toString(), () -> {
+    return schemaAt(file.toString(), Files.isRegularFile(file, NOFOLLOW), () -> {
       Opened read = readFile(file.toString(), Kind.SCHEMA.limit);
       // A directory swapped for a link since it was looked at: what was read isn't given out.
       return isRealPath(file) ? read : Opened.NOT_REGULAR;
@@ -969,7 +977,8 @@ final class SchemaFiles {
     Kind kind = isPackageSchema(resolved) ? Kind.PACKAGE_SCHEMA : Kind.SCHEMA;
     try {
       String text = schemaText(resolved, kind, () -> "file not found: " + show(resolved));
-      schemas.put(resolved, new Source(resolved, text, null));
+      entrySource = new Source(resolved, text, null);
+      schemas.put(resolved, entrySource);
       return new String[] {resolved, text};
     } catch (HausException e) {
       throw inFile(e);

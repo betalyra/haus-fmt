@@ -21,8 +21,7 @@ grammar's derivation of each value of the input (which holds the limits:
 nesting, unique keys, tags), the formatted tree is derived too. A leaf's
 spelling is derived for its value because `read` checked it (`Node.ok`: the
 spelling read again alone by the parser's reader for its kind), and the
-reader for it is sound (`Haus.Sound`); a `"…"` string with a raw U+2028 or
-U+2029, written with them escaped (`escapeSeps`), is still that string; and
+reader for it is sound (`Haus.Sound`); and
 every comment in a gap is derived as `WS` because `read` checked `File.gapsOk`
 (each LF-cleaned line comment satisfies `LineBody`, each nested block comment
 is accepted by `Parser.blockComment`, and no line comment is followed by
@@ -95,58 +94,6 @@ theorem readsAs_ok {p : P Value} {s : Text} {v : Value} (h : readsAs p s v = tru
   · rename_i w heq; rw [heq, valueEq_sound w v h]
   · simp at h
 
-/-- No character of an escape is a line or paragraph separator: they are ASCII. -/
-theorem escape_noSep {e : Text} {c : Char} (h : Escape e c) : ∀ x ∈ e, isLineSep x = false := by
-  cases h with
-  | unicode ds _ _ hds _ =>
-    intro x hx
-    simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hx
-    rcases hx with ((rfl | rfl | rfl) | hx) | rfl
-    · decide
-    · decide
-    · decide
-    · have hx := hds x hx
-      have hle : x.toNat ≤ 102 := by
-        simp only [isHexDigit, isDigit, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hx
-        rcases hx with (⟨-, h⟩ | ⟨-, h⟩) | ⟨-, h⟩ <;>
-          (have := Char.le_def.mp h; simp [UInt32.le_iff_toNat_le] at this; omega)
-      simp only [isLineSep, Bool.and_eq_false_iff, decide_eq_false_iff_not]
-      omega
-    · decide
-  | _ => decide
-
-theorem escapeSeps_append (a b : Text) : escapeSeps (a ++ b) = escapeSeps a ++ escapeSeps b := by
-  simp [escapeSeps]
-
-theorem escapeSeps_id {t : Text} (h : ∀ x ∈ t, isLineSep x = false) : escapeSeps t = t := by
-  induction t with
-  | nil => rfl
-  | cons c t ih =>
-    simp only [escapeSeps, List.flatMap_cons] at ih ⊢
-    rw [ih fun x hx => h x (by simp [hx]), ite_eq_right_iff.mpr (by simp [h c (by simp)])]
-    rfl
-
-/-- Escaping the separators of a `"…"` string's text keeps what it denotes. -/
-theorem chars_escapeSeps {raw s : Text} (h : Chars BasicChar raw s) : Chars BasicChar (escapeSeps raw) s := by
-  induction h with
-  | nil => exact .nil
-  | char c raw s hc _ ih =>
-    rw [show c :: raw = [c] ++ raw from rfl, escapeSeps_append]
-    by_cases hsep : isLineSep c = true
-    · simpa [escapeSeps, hsep] using Chars.escape _ c _ _ (Pretty.unicode_escape c) ih
-    · simpa [escapeSeps, hsep] using Chars.char c _ _ hc ih
-  | escape e c raw s he _ ih =>
-    rw [escapeSeps_append, escapeSeps_id (escape_noSep he)]
-    exact .escape e c _ _ he ih
-
-theorem basicString_escapeSeps {s : Text} {x : String} (h : BasicString L s x) : BasicString L (escapeSeps s) x := by
-  cases h with
-  | mk raw s' hc hl =>
-    have : escapeSeps ('"' :: raw ++ ['"']) = '"' :: escapeSeps raw ++ ['"'] := by
-      simp [escapeSeps, isLineSep]
-    rw [this]
-    exact .mk _ _ (chars_escapeSeps hc) hl
-
 /-- A `"…"` string doesn't start with three quotes. -/
 theorem basicString_take3 {s : Text} {x : String} (h : BasicString L s x) : s.take 3 ≠ ['"', '"', '"'] := by
   cases h with
@@ -185,10 +132,10 @@ theorem leafOk_val {s : Text} {v : Value} (h : leafOk L s v = true) (n : Nat) : 
       obtain ⟨raw, hs, hb⟩ := basicString_sound L t0 [] _ heq
       simp only [List.append_nil] at hs
       rw [← hs] at hb
-      have : leafLine ('"' :: t0) (.str x) = escapeSeps ('"' :: t0) := by
+      have : leafLine ('"' :: t0) (.str x) = '"' :: t0 := by
         simp only [leafLine, basic, basicString_take3 hb, ite_false]
       rw [this]
-      exact .string n _ _ (basicString_escapeSeps hb)
+      exact .string n _ _ hb
     · simp at h
   | bytes bs =>
     simp only [leafOk] at h

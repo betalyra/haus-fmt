@@ -1,0 +1,2 @@
+// note type A = Int
+type A = String

@@ -10,7 +10,7 @@ import (
 )
 
 // TestRulesSuite runs the rule language's conformance suite
-// (test-suite/rules, spec/rules.md Appendix A) in process: each section of
+// (test-suite/rules, test-suite/rules/formats.md, Appendix A) in process: each section of
 // each file of cases/ through the batch runner's code, its output compared
 // with the expected output. node test-suite/rules/check.ts runs the same
 // files through go/internal/cmd/haus-rule-runner.

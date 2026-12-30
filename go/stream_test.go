@@ -322,6 +322,27 @@ func TestStreamOverAPipe(t *testing.T) {
 	}
 }
 
+// TestStreamDirective: a stream of a later version is refused at the s of
+// #haus, with no byte after it read (spec §6).
+func TestStreamDirective(t *testing.T) {
+	for _, start := range []string{"#haus", "\uFEFF#haus"} {
+		left := strings.NewReader(start + " 2 aaaa")
+		_, err := NewStreamReader(iotest.OneByteReader(left), StreamOptions{Limits: Limits{MaxTextLength: 4}}).Next()
+		if errorCode(err) != CodeVersionDirective {
+			t.Errorf("%q: %v", start, err)
+		}
+		if left.Len() != len(" 2 aaaa") {
+			t.Errorf("%q: %d bytes left", start, left.Len())
+		}
+	}
+	// What only starts like it goes on as any text: x"" after a letter is no byte string.
+	for _, text := range []string{"#h, 1", "#haux\"zz\", 1", "#x\"zz\", 1", "1, #haus"} {
+		if _, err := readStream([]byte(text), StreamOptions{}, iotest.OneByteReader); errorCode(err) != CodeExpectedValue {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+}
+
 // TestStreamReadError: the values completed in the input read before an
 // error of the reader, or with it, come first; then the error, every time.
 func TestStreamReadError(t *testing.T) {

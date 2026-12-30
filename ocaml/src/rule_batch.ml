@@ -1,4 +1,4 @@
-(* The batch format of differential runners (rules.md Appendix A): one rules
+(* The batch format of differential runners (test-suite/rules/formats.md, Appendix A): one rules
    file and its case lines give the runner's output lines. No files are read
    here: the caller hands over their bytes. *)
 

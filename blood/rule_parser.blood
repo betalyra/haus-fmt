@@ -143,8 +143,8 @@ priv fn rp_nat(mut c: Cursor, data: [u8], allow_fraction: bool) -> RuleLit fails
     }
     if !cursor_eof(c) {
         let b = cursor_peek(c, data)
-        if is_digit_byte(b) || b == '_' || (b == '.' && rp_byte(c, data, 1) != 46) {
-            rp_syntax(c, "a number can't be followed by ${describe_at(c, data)}")?
+        if is_word_byte(b) || (b == '.' && rp_byte(c, data, 1) != 46) {
+            rp_syntax(c, "a number can't be directly followed by ${describe_at(c, data)}")?
         }
     }
     RuleLit { digits: move whole, fraction: move frac }
@@ -575,6 +575,9 @@ priv fn rp_pseq(mut c: Cursor, data: [u8], depth: u64) -> RulePat fails { Error 
         let sc = c.col
         skip_ws(mut c, data)?
         if rp_part_starts(c, data) {
+            if c.pos == sp {
+                rp_syntax(c, "a blank stands between two parts of a pattern")?
+            }
             if !has_more {
                 items.push(first.clone())
                 has_more = true

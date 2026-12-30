@@ -36,7 +36,7 @@ def escape : Char → Text
   | '\r' => ['\\', 'r']
   | '\t' => ['\\', 't']
   | c =>
-    if isRawControl c || isBidi c || isLineSep c then
+    if isRawControl c || isBidi c then
       ['\\', 'u', '{'] ++ (Nat.toDigits 16 c.toNat).map Char.toUpper ++ ['}']
     else [c]
 
@@ -110,8 +110,10 @@ private def canonicalOf (src : String) : Option String :=
 -- Strings: minimal escapes, uppercase hex for the rest, block strings become "…".
 #guard canonicalOf "\"tab\\tquote\\\" \\u{41} \\u{1b} \\u{202e} café\"" ==
   some "\"tab\\tquote\\\" A \\u{1B} \\u{202E} café\""
--- Line and paragraph separators are read raw and written escaped.
-#guard canonicalOf "\"a\u2028b\\u{2029}\"" == some "\"a\\u{2028}b\\u{2029}\""
+-- Line and paragraph separators are written escaped.
+#guard canonicalOf "\"a\\u{2028}b\\u{2029}\"" == some "\"a\\u{2028}b\\u{2029}\""
+-- Raw separators are refused (§4).
+#guard canonicalOf "\"a\u2028b\"" == none && canonicalOf "1 // a\u2029" == none
 #guard canonicalOf "\"\"\"\n  two\n  lines\n  \"\"\"" == some "\"two\\nlines\""
 -- Keys: bare when they can be, sorted by code point ("Z" before "a", "é" last).
 #guard canonicalOf "{ \"é\": 1, a: 2, \"Z\": 3, \"x-y\": 4 }" == some "{\"Z\":3,a:2,\"x-y\":4,\"é\":1}"

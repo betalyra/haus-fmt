@@ -31,7 +31,6 @@ let look n =
 
 let scalar o (v : Value.t) spelling =
   match (spelling, v) with
-  | Source s, String _ -> O.spelling o s
   | Source s, _ -> O.text o s
   | _, String s -> O.quoted o s
   | _, Bytes s -> O.bytes o s
@@ -186,7 +185,7 @@ let inline_fits budget n =
     match (v, spelling) with
     | String s, Source source ->
         if String.length source > cap || String.contains s '\n' then raise_notrace Too_wide;
-        Escape.add_spelling b source 0 (String.length source)
+        Buffer.add_string b source
     | String s, _ ->
         if String.length s > cap || String.contains s '\n' then raise_notrace Too_wide;
         Escape.add_string b s

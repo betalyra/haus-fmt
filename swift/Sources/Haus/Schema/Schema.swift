@@ -129,7 +129,7 @@ public struct HausSchema: Sendable {
     }
 
     /// The lines of a schema's compile report, sorted: what it costs to load
-    /// and its rules to check. A testing interface (spec/rules.md Appendix B),
+    /// and its rules to check. A testing interface (test-suite/rules/formats.md, Appendix B),
     /// to compare two implementations; its format follows the specification.
     public static func compileReport(_ sources: HausSources) throws(HausError) -> [String] {
         try load(sources, Options()).compileReport()

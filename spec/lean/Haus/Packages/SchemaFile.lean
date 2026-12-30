@@ -186,10 +186,10 @@ def importDecl (t : Text) : R (Import × Text) := do
     .ok (⟨m, ns⟩, r)
   | _ => syntaxErr "expected '(' and the imported names"
 
-/-- The items of a schema file: imports and definitions, in order. -/
-def items : Nat → Text → List Import → List String → R Scanned
-  | 0, _, _, _ => .error ⟨.outOfFuel, "out of fuel"⟩
-  | n + 1, t, is, ts => do
+/-- The items of a schema file, in order: its imports, then its definitions. `defined`: one was read, so an import is an error (§14). -/
+def items : Nat → Bool → Text → List Import → List String → R Scanned
+  | 0, _, _, _, _ => .error ⟨.outOfFuel, "out of fuel"⟩
+  | n + 1, defined, t, is, ts => do
     let t ← ws t
     match t with
     | [] => .ok ⟨is.reverse, ts.reverse⟩
@@ -197,17 +197,19 @@ def items : Nat → Text → List Import → List String → R Scanned
       -- An attribute: its name and arguments, then the definition it is written before.
       let r := r.dropWhile isIdentChar
       match r with
-      | '(' :: r' => items n (← skipBody (r'.length + 1) 1 false r') is ts
-      | _ => items n r is ts
+      | '(' :: r' => items n defined (← skipBody (r'.length + 1) 1 false r') is ts
+      | _ => items n defined r is ts
     | _ =>
       match keyword "import" t, keyword "type" t with
-      | some r, _ => let (i, r) ← importDecl r; items n r (i :: is) ts
+      | some r, _ =>
+        if defined then syntaxErr "an import after a definition: the imports of a file come first"
+        else let (i, r) ← importDecl r; items n false r (i :: is) ts
       | _, some r =>
         let (name, r) ← typeName (← ws r)
-        items n (← skipBody (r.length + 1) 0 false r) is (name :: ts)
+        items n true (← skipBody (r.length + 1) 0 false r) is (name :: ts)
       | none, none =>
         match ruleDecl t with
-        | some r => items n (← skipBody (r.length + 1) 0 true r) is ts
+        | some r => items n true (← skipBody (r.length + 1) 0 true r) is ts
         | none => syntaxErr "expected an import, a type definition or a declaration of the rule language"
 
 end Scan
@@ -219,7 +221,7 @@ def firstDuplicate : List String → Option String
 
 /-- Reads a schema file's imports and defined type names, and checks them (spec §13.3, §14). -/
 def scan (t : Text) : Except Err Scanned := do
-  let s ← Scan.items (t.length + 1) t [] []
+  let s ← Scan.items (t.length + 1) false t [] []
   let imported := s.imports.flatMap (·.names)
   if let some n := firstDuplicate imported then
     throw ⟨.duplicateImport, s!"{n} is imported twice"⟩

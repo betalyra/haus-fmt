@@ -42,9 +42,9 @@ pub enum ErrorCode {
     InvalidNumber,
     /// `unterminated-string`: A string has no closing `"` (in haus or JSON). Reported at: The opening quote.
     UnterminatedString,
-    /// `string-line-break`: A raw line break inside a `"…"` string. Reported at: The line break.
+    /// `string-line-break`: A raw line feed inside a `"…"` string. A raw carriage return there, also one directly before a line feed, is `control-character` (§4). Reported at: The line feed.
     StringLineBreak,
-    /// `control-character`: A raw control character (C0, DEL, C1) in a string, block string or comment, where it could change what a terminal shows. A raw tab is allowed in block strings and comments, not in `"…"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16). Reported at: The character.
+    /// `control-character`: A raw control character (C0, DEL, C1), or a raw line or paragraph separator (U+2028, U+2029), in a string, block string or comment, where it could change what a terminal or an editor shows. A raw tab is allowed in block strings and comments, not in `"…"` strings. Also a raw control character in a JSON string: C0 in any JSON, DEL and C1 in self-describing JSON (§16). Reported at: The character.
     ControlCharacter,
     /// `bidi-control`: A raw bidirectional control character (U+202A–U+202E, U+2066–U+2069) in a string or comment, or in a self-describing JSON string (§16), where it could reorder how the text is displayed ("Trojan Source", §9). Reported at: The character.
     BidiControl,
@@ -84,7 +84,7 @@ pub enum ErrorCode {
     UnsupportedDepth,
     /// `not-one-value`: One value was expected (a single document, a type that isn't a `Stream`), and the input holds none or several. Reported at: The end of the input; `$` when decoding with a type.
     NotOneValue,
-    /// `stream-truncated`: In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6). Reported at: The end of the stream. A source that fails is reported with its own error, not this one (§6).
+    /// `stream-truncated`: In strict mode, a stream ended without a comma after its last value, so the last value may be cut off (§6). Reported at: The end of the stream. A source that fails is reported with its own error, not this one (§6).
     StreamTruncated,
     /// `schema-syntax`: A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace and strings a schema file shares with data files (§14) have the codes they have there, and so has an example beyond a limit (rules.md §8.1): `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`, `string-line-break`, `invalid-unicode-escape`, `stray-slash`, … Any other mistake in an example of a rule, which is then no haus value (`ok T(abc)`), is `schema-syntax`. Reported at (informative): The token found, or the end of the file.
     SchemaSyntax,
@@ -124,7 +124,7 @@ pub enum ErrorCode {
     TypeTooDeep,
     /// `schema-too-large`: What the schema stands for costs more to load than the budget allows (§14, "The compiled schema and its cost"): all its files together, 32 for each entry (a type, a field or case after spreads, those of each instance of a generic type again, a node of a rule's conditions or of a pattern, a run of a character set) plus P × (P + R) for each use of a pattern (rules.md §7.3) is above 2^24. A short schema can be over it: a long chain of records that each spread the one before, a big generic type used with thousands of arguments, a long pattern used many times. Reported at (informative): A definition, an instance or a pattern that brings the cost above the budget; which one may differ.
     SchemaTooLarge,
-    /// `attribute-arguments`: An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute. Reported at (informative): The attribute's `@`.
+    /// `attribute-arguments`: An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters, not empty or only spaces, and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute. Reported at (informative): The attribute's `@`.
     AttributeArguments,
     /// `attribute-twice`: The same attribute twice on one type, field or tag, for an attribute this version defines. One it doesn't define may appear twice, with a warning each (`unknown-attribute`). Reported at (informative): The second attribute's `@`.
     AttributeTwice,
@@ -140,7 +140,7 @@ pub enum ErrorCode {
     RuleExample,
     /// `unknown-module`: An import of a module that doesn't exist: an unknown standard module, a former standard module, a package name that isn't valid (`@Haus/money`), or a module that starts with `.` but not with `./` or `../` (`.../a`, `..`, `.x`). Any other word where a module belongs (`foo/bar`, `Lib/a-b`), and `.` alone, is `schema-syntax` (grammar.ebnf). Reported at (informative): The import, at its `import`.
     UnknownModule,
-    /// `unknown-import`: An import names a type the module doesn't have, or no type at all. Reported at (informative): The type's name in the import.
+    /// `unknown-import`: An import names a type the module doesn't have, or no type at all. Reported at (informative): The type's name in the import, or the closing `)` when it names none.
     UnknownImport,
     /// `duplicate-import`: The same type name is imported twice. Reported at (informative): The second name in the imports.
     DuplicateImport,
@@ -152,11 +152,11 @@ pub enum ErrorCode {
     ImportOutsideRoot,
     /// `import-version`: An import asks for a major version (`@org/name@2`) and the package given to the build has another one, or names something other than a major version: `@1.1`, `@1.1.0`, `@01`, `@x`, `@1~x`, `@1@2` (a package module is one token up to a blank or `(`, grammar.ebnf). Reported at (informative): The import, at its `import`.
     ImportVersion,
-    /// `import-cycle`: Schema files import each other in a cycle. Reported at (informative): The import that closes the cycle, at its `import`.
+    /// `import-cycle`: Schema files import each other in a cycle, or an import reaches a file with the entry file's id: `./order` from an entry file `order` (§13.3). Reported at (informative): The import that closes the cycle, at its `import`.
     ImportCycle,
     /// `duplicate-package`: A compile is given two different packages with the same name: two versions of one package (also two major versions), two copies of one version whose files differ, or two packages that call themselves the same. Byte-identical copies are one package, and a package given by its directory is used instead of one found in a folder. Also a copy of an official package (`@haus-fmt/…`) that isn't byte for byte the one built into the binding: an official package can't be replaced. Checked when the compile starts, on every package given (as a value, by its directory or in a folder), whether a schema imports the name or not (packages.md §3). Reported at (informative): No place: the message names the package and where each copy was given.
     DuplicatePackage,
-    /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
+    /// `package-manifest`: A package's `package.haus` is not a valid manifest: not one record, a `name` that isn't a lowercase `@org/name` (or is in the reserved scope `@haus-fmt/` without being an official package built into the binding), a `version` that isn't a semantic version, or more than 64 KiB; or, in the package layer 0.x, a manifest with the field `rules` of packages.md 0.2 (rules are written in the package's `schema.haus`, rules.md). Other fields are ignored (packages.md §4). Reported at (informative): The import that reaches the package; the message names the manifest. A package given by its directory: no place.
     PackageManifest,
     /// `package-path`: A schema package refers to a file it may not: its `schema.haus` imports a file (`import ./x`) instead of a package; its `package.haus` or `schema.haus` is a symbolic link or not a regular file; or a file outside any package imports a file in a package's directory (`import ./vendor/orders/schema`). The file is not read. Reported at (informative): The import that reaches the file; the message names the file.
     PackagePath,
@@ -164,9 +164,9 @@ pub enum ErrorCode {
     CodecUnreachable,
     /// `file-too-large`: A schema file is larger than the tool allows (1 MiB by default), or a schema text given in code is larger than 1 MiB (§13.3). It is not read. Reported at (informative): The import that reaches the file; none for a text given in code.
     FileTooLarge,
-    /// `too-many-files`: A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together. Reported at (informative): The import that reaches one file or byte too many, or the folder.
+    /// `too-many-files`: A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries (packages.md §2), or directories to look names up in with more than 1,048,576 entries together. Reported at (informative): The import that reaches one file or byte too many, or the folder.
     TooManyFiles,
-    /// `type-mismatch`: A value of another kind than the type accepts: a string for an `Int`, an array for a record, a tag that isn't `True` or `False` for a `Bool`. Decoders never convert between kinds (§15). Reported at: The value (§15): `$.items\[2\]`. For a std/time type, any value that isn't its tag around one string, at the value (`Date(1)` at `$`).
+    /// `type-mismatch`: A value of another kind than the type accepts: a string for an `Int`, an array for a record. (`Bool`, `Maybe` and `Result` are closed variants: another tag is `unknown-tag`, and another payload `wrong-payload`.) Decoders never convert between kinds (§15). Reported at: The value (§15): `$.items\[2\]`. For a std/time type, any value that isn't its tag around one string, at the value (`Date(1)` at `$`).
     TypeMismatch,
     /// `not-an-integer`: A number with a fraction or an exponent where an integer type is expected. `1.0` and `1e3` are not whole numbers by spelling (§15). Reported at: The number.
     NotAnInteger,
@@ -182,7 +182,7 @@ pub enum ErrorCode {
     WrongPayload,
     /// `invalid-time`: A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15). Reported at: The string: `$\[0\]` for `Date("2026-02-30")`.
     InvalidTime,
-    /// `invalid-secret`: A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only. Reported at: The secret itself, never a place inside it.
+    /// `invalid-secret`: A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place, and its message at most the secret's own type, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only. Reported at: The secret itself, never a place inside it.
     InvalidSecret,
     /// `rule-rejected`: A value its type's shape accepts and the type's rule rejects (rules.md §9): a rule written in the rule language, in any schema file, a package's `schema.haus` too, such as a latitude of 91 for `@haus-fmt/geo`'s `LatLng`. Every schema binding checks rules, always, also in a check-only mode and in schema-based JSON. The error names the type id of the type whose rule it is (`type`); its message is the failing condition's message (rules.md §9.3). A rule rejects the same value whatever codecs the application sets. Reported at: The place of the type whose rule rejects: `$.at` for `{ at: LatLng(91, 0) }`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
     RuleRejected,
@@ -198,7 +198,7 @@ pub enum ErrorCode {
     StepBudget,
     /// `json-syntax`: Text that isn't JSON (RFC 8259): a missing comma or colon, an unquoted name, a trailing comma, a comment, text after the value. Also an empty line in JSON Lines, or a byte order mark at the start of a line after the first. A string that isn't closed, and a bad escape, have the codes of haus text: `unterminated-string`, `invalid-escape`, `invalid-unicode-escape`. Reported at: `$`, with the line and column of the token found or of the end of the text; a number that breaks off (`1.`) at its first character (§8). In JSON Lines, the line is the stream's.
     JsonSyntax,
-    /// `unpaired-surrogate`: A JSON string with half of a UTF-16 surrogate pair, raw or as `\uD800`. I-JSON forbids them, and they are no Unicode characters (§16). Reported at: `$`, with the line and column of the escape's backslash, or of the raw character.
+    /// `unpaired-surrogate`: A JSON string with a `\u` escape for half of a UTF-16 surrogate pair (`\uD800`). I-JSON forbids them, and they are no Unicode characters (§16). A raw one, in a host string, is `invalid-utf8` (§4). Reported at: `$`, with the line and column of the escape's backslash.
     UnpairedSurrogate,
     /// `haus-json-form`: JSON that isn't self-describing JSON (§16.2): a text without the envelope `{"_haus": 1, "_value": …}`, an envelope with other members, a bare number, `true`, `null`, an object with other members, a `_rec` that isn't an object, an `_args` that isn't a non-empty array. Reported at: The JSON value that isn't a form (§16.3, "Places"): `$` for a text without the envelope; the member for a `_rec` or an `_args` of the wrong kind.
     HausJsonForm,
@@ -216,7 +216,7 @@ pub enum ErrorCode {
     MissingMember,
     /// `unexpected-member`: Schema-based JSON: an object has a member its form doesn't have, such as `"value"` next to a tag without payload (§16.3). Reported at: The member: `$.x`.
     UnexpectedMember,
-    /// `no-json-form`: A value or type that has no JSON form: a string with an unpaired surrogate, a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form. Reported at: The value's place when writing or reading; in a schema file, a warning at the case's tag (§14).
+    /// `no-json-form`: A value or type that has no JSON form: a record payload with a field named `_tag` or `_args` in schema-based JSON (§16.3), a type with no schema-based form. Reported at: The value's place when writing or reading; in a schema file, a warning at the case's tag (§14).
     NoJsonForm,
     /// `unknown-attribute`: A warning: an attribute this version of haus doesn't define. It is accepted and has no meaning (§14). Reported at: The attribute's `@`.
     UnknownAttribute,
@@ -690,13 +690,13 @@ impl ErrorCode {
             ErrorCode::RuleTooLarge => "Write the pattern so that fewer alternatives stay open at once (put what they share first, count from the start), or use fewer conditions; the message names the limit.",
             ErrorCode::RuleExample => "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects.",
             ErrorCode::UnknownModule => "Fix the module's name; a former standard module is now a package, which the message names.",
-            ErrorCode::UnknownImport => "Import a type the module defines; the message lists them.",
+            ErrorCode::UnknownImport => "Import a type the module defines; the message lists the first of them.",
             ErrorCode::DuplicateImport => "Import each name once.",
             ErrorCode::ImportUnavailable => "Compile the schema from its file, or with a resolver that loads its relative imports, or inline the types.",
-            ErrorCode::ImportNotFound => "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (§13.2).",
+            ErrorCode::ImportNotFound => "Give the package to the build (packages.md), or fix the path. For the former package `@haus-fmt/uuid`, import `std/uuid` instead (packages.md §2).",
             ErrorCode::ImportOutsideRoot => "Give the build a `root` option that contains both files (such as the repository's schema directory), or move the shared file inside the root; publish types used across projects as a schema package.",
             ErrorCode::ImportVersion => "Give the build the major version the schema asks for, or update the import. An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range.",
-            ErrorCode::ImportCycle => "Move the shared types to a file both import.",
+            ErrorCode::ImportCycle => "Move the shared types to a file both import, or give the entry file a name that ends in `.schema.haus`.",
             ErrorCode::DuplicatePackage => "Give one copy of the package: align the versions of the libraries that carry it. Don't give copies of the official packages: they are built in.",
             ErrorCode::PackageManifest => "Write `{ name: \"@org/name\", version: \"1.2.0\" }`, in lowercase, with a full version.",
             ErrorCode::PackagePath => "A package is its `package.haus` and one `schema.haus`, and imports other packages by name (`import @org/name`); import a package by name from your own files too.",

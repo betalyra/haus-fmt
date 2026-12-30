@@ -64,8 +64,8 @@ let str st =
   P.basic_string st
 
 (* A number (§3.2): 0, or 1-9 and digits with single `_` between digits, and
-   for a literal ([fraction]) optionally `.` and more digits; not followed by
-   a digit, `_` or a `.` that doesn't start `..`. *)
+   for a literal ([fraction]) optionally `.` and more digits; not directly followed
+   by a letter, a digit, `_` or a `.` that doesn't start `..`. *)
 let nat ?(fraction = false) st : lit =
   if P.eof st || not (is_digit (P.peek st)) then syntax st ("expected a number, found " ^ P.describe st);
   let l0 = st.P.line and c0 = st.P.col and p0 = st.P.pos in
@@ -83,8 +83,8 @@ let nat ?(fraction = false) st : lit =
   let part = if fraction && at st '.' && digit 1 then (P.adv1 st; Some (digits ())) else None in
   (* at most 1000 characters, its `_` counted, as a core number literal (§3.2) *)
   if st.P.pos - p0 > 1000 then Error.raise_at "number-too-long" l0 c0 "a number longer than 1000 characters";
-  if (not (P.eof st)) && (is_digit (P.peek st) || P.peek st = '_' || (P.peek st = '.' && byte st 1 <> 46)) then
-    syntax st ("a number can't be followed by " ^ P.describe st);
+  if (not (P.eof st)) && (P.is_ident_char (P.peek st) || (P.peek st = '.' && byte st 1 <> 46)) then
+    syntax st ("a number can't be directly followed by " ^ P.describe st);
   { digits = whole; fraction = part }
 
 let number st = nat ~fraction:true st
@@ -321,7 +321,11 @@ and pseq st depth =
   let rec go acc =
     let save = (st.P.pos, st.line, st.col) in
     ws st;
-    if part_starts st then go (prep st depth :: acc)
+    if part_starts st then begin
+      let end_of_last, _, _ = save in
+      if st.pos = end_of_last then syntax st "a blank stands between two parts of a pattern";
+      go (prep st depth :: acc)
+    end
     else begin
       let x, l, c = save in
       st.pos <- x; st.line <- l; st.col <- c;

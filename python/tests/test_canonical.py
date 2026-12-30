@@ -70,10 +70,10 @@ def test_escapes_only_what_it_must() -> None:
 
 def test_escapes_the_line_and_paragraph_separators() -> None:
     # U+2028 and U+2029 are escaped, as some software splits lines at them; their neighbours are not.
-    assert c('"a\u2028b\u2029c"') == '"a\\u{2028}b\\u{2029}c"'
+    assert c('"a\\u{2028}b\\u{2029}c"') == '"a\\u{2028}b\\u{2029}c"'
     assert c('"\\u{2027}\\u{2028}\\u{2029}\\u{202F}"') == '"\u2027\\u{2028}\\u{2029}\u202f"'
-    assert c('{ "\u2028": 1 }') == '{"\\u{2028}":1}'
-    assert haus.parse(c('"\u2028\u2029"')) == String("\u2028\u2029")
+    assert c('{ "\\u{2028}": 1 }') == '{"\\u{2028}":1}'
+    assert haus.parse(haus.canonical(String("\u2028\u2029"))) == String("\u2028\u2029")
 
 
 def test_sorts_keys_by_code_point() -> None:
@@ -383,7 +383,7 @@ def test_a_hex_number_is_refused_by_its_digits() -> None:
 
 def test_a_parsed_value_is_measured_when_it_becomes_a_part() -> None:
     """Spec §7.2: with its length as it is written, which can be more than its text had, or less."""
-    parsed = haus.parse('{ a : 0xFF, "b" : [T {}, "\u2028", U( 1 , 2 )], "c d": {} }')
+    parsed = haus.parse('{ a : 0xFF, "b" : [T {}, "\\u{2028}", U( 1 , 2 )], "c d": {} }')
     text = haus.canonical(parsed)
     whole = Array((parsed, parsed), limits=Limits(max_text_length=2 * len(text) + 5))
     assert haus.canonical(whole) == f"[{text},{text}]"

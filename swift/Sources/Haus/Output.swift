@@ -174,9 +174,9 @@ struct Output {
         bytes.append(ASCII.quote)
     }
 
-    /// A scalar as written in the source: see ``appendSpelling(_:to:)``.
+    /// A scalar as written in the source.
     mutating func spelling(_ text: [UInt8]) {
-        text.withUnsafeBufferPointer { b in inPieces(b) { appendSpelling($0, to: &$1) } }
+        text.withUnsafeBufferPointer { b in self.text(b) }
     }
 
     /// Two lowercase hex digits per byte.

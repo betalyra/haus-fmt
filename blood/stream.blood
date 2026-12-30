@@ -35,6 +35,8 @@ priv struct Scanner {
     quotes: u64
     closers: Vec<u8>
     chars: u64
+    /// Of `#haus` at the start of the stream: how many characters were just read; `.None` once it isn't one.
+    directive: Option<u64>
 }
 
 priv fn Scanner.new(limits: Limits) -> Scanner {
@@ -48,6 +50,7 @@ priv fn Scanner.new(limits: Limits) -> Scanner {
         quotes: 0
         closers: []
         chars: 0
+        directive: .Some(0)
     }
 }
 
@@ -57,6 +60,7 @@ priv fn Scanner.reset_item(mut sc: Scanner) {
     sc.x = false
     sc.closers.clear()
     sc.chars = 0
+    sc.directive = .None
 }
 
 priv fn is_stop_for(mode: ScanMode, b: u8) -> bool {
@@ -74,6 +78,23 @@ priv fn is_stop_for(mode: ScanMode, b: u8) -> bool {
 priv fn scan_chunk(mut sc: Scanner, data: [u8], from: u64, upto: u64) -> ScanFound {
     let limit = sc.limits.max_text_length
     let i = from
+    // A version directive ends the item at its `s`: a later version wrote the rest (spec §6).
+    let directive: [u8] = "#haus"
+    while i < upto && sc.directive is .Some(k) {
+        if data[i] != directive[k] {
+            sc.directive = .None
+        } else if k == 4 {
+            return .EndsEarly(i + 1)
+        } else {
+            sc.directive = .Some(k + 1)
+            sc.word = k > 0
+            sc.chars += 1
+            if sc.chars > limit {
+                return .TooLong
+            }
+            i += 1
+        }
+    }
     while i < upto {
         let next = i
         while next < upto && !is_stop_for(sc.mode, data[next]) {

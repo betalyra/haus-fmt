@@ -345,7 +345,8 @@ const Loader = struct {
 
     /// The characters of a `by` or `otherwise` (§4.1), in the step of kinds.
     fn textCharacters(l: *Loader, at: u32, text: ?[]const u8) Error!void {
-        if (syntax.unshowable(text orelse return)) |c| return l.invalid(at, "a by or otherwise text holds U+{X:0>4}, a control or bidirectional character or a line separator: messages show texts as they are", .{c});
+        if (syntax.isBlank(text orelse return)) return l.invalid(at, "a by or otherwise text is empty or holds only spaces", .{});
+        if (syntax.unshowable(text.?)) |c| return l.invalid(at, "a by or otherwise text holds U+{X:0>4}, a control or bidirectional character or a line separator: messages show texts as they are", .{c});
     }
 
     /// Its length, in the step of sizes.
@@ -995,6 +996,8 @@ const TypeCheck = struct {
     clauses: std.ArrayList(Clause) = .empty,
     uses: std.ArrayList(UseCost) = .empty,
     operations: u64 = 0,
+    /// The first clause that takes too many steps for a character.
+    slow: ?struct { clause: *const Clause, steps: u64 } = null,
 
     const Clause = struct {
         syntax: *const syntax.Clause,
@@ -1087,6 +1090,9 @@ const TypeCheck = struct {
             }
             try t.clauses.append(l.temp, c);
         }
+        if (tagged) for (t.clauses.items) |*c| if (c.case) |k| {
+            if (shape.cases[k].form != .none) return l.invalid(c.syntax.at, "beside a tag clause, which refuses every case with a payload, {f} is never reached", .{t.shown(c)});
+        };
     }
 
     /// A binder fits its case (§4.2): one sub per argument; a name for one
@@ -1222,8 +1228,8 @@ const TypeCheck = struct {
         }
     }
 
-    // 5. Patterns: ambiguity, a tag clause's tags, and the steps for each
-    // character. Makes the compiled rule.
+    // 5. Patterns of every clause: ambiguity, a tag clause's tags. 6. The
+    // steps for each character. Makes the compiled rule.
     fn patterns(t: *TypeCheck) Error!void {
         const l = t.l;
         const rule = try l.arena.create(eval.TypeRule);
@@ -1238,7 +1244,7 @@ const TypeCheck = struct {
                 const used, const found = try t.use(&tag.ps, &tag.size, 0, &.{});
                 if (!found.only_tags) return l.invalid(x.pattern.at, "a tag clause's pattern accepts only tags: [A-Z][A-Za-z0-9_]*, never the empty text", .{});
                 const steps = 2 * @as(u64, found.width) +| tag.size.character_steps;
-                if (steps > limits.character_steps) return t.tooManySteps(c, steps);
+                t.checkSteps(c, steps);
                 tag_steps = steps;
                 rule.tag = .{ .use = used, .operations = 1 +| tag.size.operations +| l.literalCount(tag.size.literals), .steps = steps, .otherwise = x.otherwise };
             },
@@ -1247,10 +1253,17 @@ const TypeCheck = struct {
                 try costs.append(l.arena, .{ .tag = x.binder.nodes[x.binder.root()].tag, .at = c.syntax.at, .nodes = c.nodes });
             },
         };
+        if (t.slow) |x| return t.tooManySteps(x.clause, x.steps);
         t.def.lang_rule = rule;
         const cost = try l.arena.create(RuleCost);
         cost.* = .{ .operations = t.operations, .tag_steps = tag_steps, .clauses = costs.items, .uses = try l.arena.dupe(UseCost, t.uses.items) };
         t.def.rule_cost = cost;
+    }
+
+    /// Keeps the first clause that takes too many steps: an error once the
+    /// patterns of every clause are checked (§8.2, step 6).
+    fn checkSteps(t: *TypeCheck, c: *const Clause, steps: u64) void {
+        if (steps > limits.character_steps and t.slow == null) t.slow = .{ .clause = c, .steps = steps };
     }
 
     fn tooManySteps(t: *TypeCheck, c: *const Clause, steps: u64) Error {
@@ -1285,7 +1298,7 @@ const TypeCheck = struct {
             },
         };
         for (c.places.items, steps) |x, n| {
-            if (n > limits.character_steps) return t.tooManySteps(c, n);
+            t.checkSteps(c, n);
             c.nodes[x.node].steps[x.arg] = n;
         }
         // Only what the clause reads is reached.
@@ -1874,13 +1887,23 @@ const Programs = struct {
                 inline else => |op| @field(Op, @tagName(op)),
             }, .a = values[x.l], .b = values[x.r] }, .cond, n.at),
             .in_range => |x| return p.add(.{ .op = .in_range, .a = values[x.x], .b = values[x.lo], .c = values[x.hi] }, .cond, n.at),
-            .in_set => |x| return p.add(.{ .op = .in_set, .a = values[x.x], .b = ref }, .cond, n.at),
+            .in_set => |x| {
+                if (p.nodes.items[values[x.x]].kind == .int) for (x.items) |lit| p.fitsSet(lit);
+                return p.add(.{ .op = .in_set, .a = values[x.x], .b = ref }, .cond, n.at);
+            },
             .@"if" => |x| return p.add(.{ .op = .@"if", .a = values[x.c], .b = values[x.a], .c = values[x.b] }, p.nodes.items[values[x.a]].kind, n.at),
         }
     }
 
     fn fits(p: *Programs, at: u32, n: Num) void {
         if (p.unfit == null and !n.fitsI64()) p.unfit = .{ .at = at, .digits = n.digits };
+    }
+
+    /// A set's element beside an integer: -2^63 fits, as it is no operand.
+    fn fitsSet(p: *Programs, lit: syntax.Literal) void {
+        const x = lit.data.num;
+        const limit: u64 = @as(u64, std.math.maxInt(i64)) + @intFromBool(x.neg);
+        if (p.unfit == null and (x.n.value orelse std.math.maxInt(u64)) > limit) p.unfit = .{ .at = lit.at, .digits = x.n.digits };
     }
 
     // ── what the conditions need ─────────────────────────────

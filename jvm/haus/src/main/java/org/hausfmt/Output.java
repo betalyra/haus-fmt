@@ -223,20 +223,6 @@ final class Output {
     }
   }
 
-  /** Writes a number, byte string or {@code "…"} string as written in the source. */
-  void spelling(String text) {
-    if (!Quoting.hasSeparators(text)) {
-      text(text);
-      return;
-    }
-    for (int i = 0; i < text.length(); ) {
-      int end = pieceEnd(text, i, text.length());
-      Quoting.appendSpelling(b, text, i, end);
-      sync();
-      i = end;
-    }
-  }
-
   /** 0 to 64 spaces. */
   private static final String[] SPACES = IntStream.rangeClosed(0, 64).mapToObj(" "::repeat).toArray(String[]::new);
 

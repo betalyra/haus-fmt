@@ -248,7 +248,7 @@ noinline fn distinctHashes(gpa: Allocator, fields: []const Field) Allocator.Erro
 /// Whether a character is written as an escape in every string (spec §11,
 /// §12): control characters, bidi controls, U+2028 and U+2029.
 pub fn mustEscape(cp: u21) bool {
-    return v.isControl(cp) or v.isBidi(cp) or cp == 0x2028 or cp == 0x2029;
+    return v.isControl(cp) or v.isBidi(cp) or v.isLineSeparator(cp);
 }
 
 /// Appends a text that is short as a rule (a key, a tag, a number), without
@@ -689,8 +689,8 @@ test "a value parsed within a text limit is written with it, up to 8 times as lo
     for ([_][]const u8{
         comptime "0x" ++ repeated("F", 829), // 999 decimal digits
         comptime "[" ++ repeated("0xFFFFFFFFFFFFFFFF,", 40) ++ "]",
-        comptime "\"" ++ repeated("\u{2028}", 300) ++ "\"", // each written as \u{2028}
-        comptime "{ \"\u{2028}\": \"\"\"\n\"\"" ++ repeated("\t", 99) ++ "\n\"\"\" }",
+        comptime "\"" ++ repeated("\\u{2028}", 300) ++ "\"",
+        comptime "{ \"\\u{2028}\": \"\"\"\n\"\"" ++ repeated("\t", 99) ++ "\n\"\"\" }",
         "T { a: 1, b: 2, c: 3 }",
     }) |text| {
         const limits: Limits = .{ .max_text_length = v.countCodePoints(text) };

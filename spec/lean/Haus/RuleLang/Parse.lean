@@ -18,7 +18,8 @@ reader of the core schema grammar (`ty`), which stops at the rule
 language's words.
 
 Where the draft's grammar writes no `ws` (expressions, call arguments), any
-whitespace is allowed between tokens; only `p*n..m`, `"a".."f"`, class
+whitespace is allowed between tokens. Between two parts of a pattern at least
+one blank or comment stands. Only `p*n..m`, `"a".."f"`, class
 ranges and a negative literal (`-5` in a set or a default) are single
 tokens without blanks.
 
@@ -84,15 +85,14 @@ def tagName (what : String) : P String := do
 
 /--
 A decimal integer of the rule language, haus `int`: `0` or
-`[1-9]("_"?[0-9])*`. It may not run into a digit, `_` or a `.` that
-doesn't start `..` (`p*01`, `1_`, `1.5` are syntax errors). A letter may
-follow: `ws` may be empty, so `0..5otherwise` and `2in` are a number and a
-word (draft, "Compiling"; `0x1` fails where the `x1` stands).
+`[1-9]("_"?[0-9])*`. It may not run into a letter, a digit, `_` or a `.` that
+doesn't start `..`: `p*01`, `1_`, `1.5`, `0x1`, `2in` and `0..5otherwise` are
+syntax errors (rules.md §3.2).
 -/
 def nat : P Nat := do
   match lexInt (← get) with
   | some (ds, r) =>
-    if r.head?.any (fun c => isDigit c || c == '_') || (r.head? == some '.' && (r.drop 1).head? != some '.') then
+    if r.head?.any isIdentChar || (r.head? == some '.' && (r.drop 1).head? != some '.') then
       expected "a whole number (decimal, no leading zeros)"
     else if ds.length > 1000 then
       -- rules.md §3.2: at most 1000 characters, its `_` counted, as a number literal of the core.
@@ -294,7 +294,7 @@ def alts : Nat → List Pat → P (List Pat)
   | n + 1, acc => do
     if ← isNext '|' then skip; alts n ((← pseq n) :: acc) else return acc.reverse
 
-/-- `pseq ::= prep ( ws prep )*` -/
+/-- `pseq ::= prep ( ws1 prep )*`: between two parts stands a blank or a comment. -/
 def pseq : Nat → P Pat
   | 0 => fail .outOfFuel "out of fuel"
   | n + 1 => do
@@ -306,6 +306,7 @@ def pseq : Nat → P Pat
 def parts : Nat → List Pat → P (List Pat)
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, acc => do
+    if startsPart (← get) then expected "a blank or a comment between two parts of a pattern"
     ws
     if startsPart (← get) then parts n ((← prep n) :: acc) else return acc.reverse
 
@@ -378,9 +379,9 @@ end
 
 /-! ## Shapes (the core schema grammar, `type`) -/
 
-/-- A lowercase word that can be a type parameter here: not a word of the rule language or `import`. -/
+/-- A lowercase word that can be a type parameter here: not `closed` or `open`, a word of the rule language or `import`. -/
 def isParamWord (w : String) : Bool :=
-  w != "" && w != "closed" && w != "_" && !reserved w
+  w != "" && w != "closed" && w != "open" && w != "_" && !reserved w
 
 /-- Whether a type atom starts here. -/
 def startsAtom (t : Text) : Bool :=
@@ -473,11 +474,13 @@ def tyRecord : Nat → Bool → List Member → List Ty → P Ty
     else if ← isNext '}' then skip; return .record closed ms.reverse ks.reverse
     else expected "',' or '}'"
 
-/-- `< alt | … >`, after the `<`; a leading `|` is allowed. -/
+/-- `< alt | … >`, after the `<`; a leading `|` is allowed, before an alternative. -/
 def tyVariant : Nat → Bool → P Ty
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, closed => do
-    if ← isNext '|' then skip
+    if ← isNext '|' then
+      skip
+      if ← isNext '>' then expected "a tag or ...Name after '|'"
     let (as, ks) ← tyAlts n [] []
     return .variant closed as ks
 
@@ -740,7 +743,7 @@ def importDef (n : Nat) : P Def := do
   names n
   return .imp
 
-/-- The definitions of a file. -/
+/-- The definitions of a file, newest first: an import after another definition is an error. -/
 def defs (n : Nat) : Nat → List Def → P (List Def)
   | 0, _ => fail .outOfFuel "out of fuel"
   | k + 1, acc => do
@@ -758,7 +761,9 @@ def defs (n : Nat) : Nat → List Def → P (List Def)
       else if w == "fn" then skip 2; defs n k ((← fnDef n) :: acc)
       else if w == "pattern" then skip 7; defs n k ((← patDef n) :: acc)
       else if w == "chars" then skip 5; defs n k ((← classDef n) :: acc)
-      else if w == "import" then skip 6; defs n k ((← importDef n) :: acc)
+      else if w == "import" then
+        if acc.head?.any (! · matches .imp) then fail .schemaSyntax "an import after a definition: the imports of a file come first"
+        skip 6; defs n k ((← importDef n) :: acc)
       else expected "a definition (type, fn, pattern or chars)"
 
 end Parse

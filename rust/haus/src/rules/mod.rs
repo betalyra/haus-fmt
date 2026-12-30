@@ -326,7 +326,7 @@ impl Program {
     }
 
     /// Checks the value without payload whose tag is `tag` with the tag
-    /// clause of the type at `index` alone (spec/rules.md Appendix A, `@TYPE`
+    /// clause of the type at `index` alone (test-suite/rules/formats.md, Appendix A, `@TYPE`
     /// lines); a type without one accepts it.
     pub fn check_tag(&self, index: usize, tag: &str) -> Result<(), String> {
         match self.types.get(index).and_then(|r| r.tag.as_ref()) {

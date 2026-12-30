@@ -3,7 +3,8 @@
 /// order of the stream, whatever the chunks: a value as soon as the comma
 /// after it is read, and an error in a value no later than that. A line break
 /// in a `"…"` string, text after an opening `"""` and a closing bracket that
-/// doesn't match end a value where they are, without waiting for a comma.
+/// doesn't match end a value where they are, without waiting for a comma, and
+/// so does a `#haus` at the start of the stream (`version-directive`).
 /// Errors carry the line and column in the whole input. UTF-8 is checked as
 /// each chunk arrives (spec §4).
 ///
@@ -249,6 +250,12 @@ struct StreamScanner {
         (word, bytesPrefix, last, quotes) = (isIdent(b[position - 1]), false, 0, 0)
     }
 
+    /// Where the `s` of a `#haus` that starts the stream ends, if it does (spec §10).
+    private func directiveEnd(_ b: Bytes, from start: Int) -> Int? {
+        let at = start + (hasMark ? byteOrderMark.count : 0)
+        return b[at...].starts(with: "#haus".utf8) ? at + "#haus".utf8.count : nil
+    }
+
     /// Reads on in the input so far, where the current value starts at
     /// `start`, up to the end of the value.
     mutating func scan(_ b: Bytes, from start: Int, first: Bool, limit: Int) -> Found {
@@ -256,6 +263,8 @@ struct StreamScanner {
             // The byte order mark isn't part of the first value.
             (position, hasMark) = (start + byteOrderMark.count, true)
         }
+        // A version directive ends the item at its `s`: a later version wrote the rest (spec §6).
+        if first, let end = directiveEnd(b, from: start), limit >= "#hau".utf8.count { return .end(end) }
         while true {
             skipRun(b)
             // Whether a carriage return after an opening """ counts, the next byte says.

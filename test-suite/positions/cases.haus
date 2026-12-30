@@ -22,6 +22,9 @@
 { text: "\"\u{1F1E9}\u{1F1EA}\u{1}\"", code: "control-character", line: 1, column: 4 },
 { text: "\"\u{1F468}\u{200D}\u{1F469}\u{1}\"", code: "control-character", line: 1, column: 5 },
 { text: "\"\u{1F600}\u{202E}\"", code: "bidi-control", line: 1, column: 3 },
+{ text: "\"\u{1F600}\u{2028}\"", code: "control-character", line: 1, column: 3 },
+{ text: "1 // a\u{2029}", code: "control-character", line: 1, column: 7 },
+{ text: "[1\u{2028}]", code: "missing-comma", line: 1, column: 3 },
 { text: "\"\u{1F600}\\q\"", code: "invalid-escape", line: 1, column: 3 },
 { text: "{ \"\u{1F600}\": 1, \"\u{1F600}\": 2 }", code: "duplicate-key", line: 1, column: 11 },
 
@@ -36,11 +39,11 @@
 { text: "1,\r\r\n2", code: "lone-carriage-return", line: 1, column: 3 },
 { text: "// a\rb\n1", code: "lone-carriage-return", line: 1, column: 5 },
 
-// ── U+2028 and U+2029 start no line ──
-{ text: "\"\u{2028}\u{1}\"", code: "control-character", line: 1, column: 3 },
-{ text: "\"a\u{2029}b\u{1}\"", code: "control-character", line: 1, column: 5 },
-{ text: "/* \u{2028} */ \"\u{1}\"", code: "control-character", line: 1, column: 10 },
-{ text: "1, // a\u{2028}b\n\"\u{1}\"", code: "control-character", line: 2, column: 2 },
+// ── U+2028 and U+2029 are errors themselves (§4), before anything after them ──
+{ text: "\"\u{2028}\u{1}\"", code: "control-character", line: 1, column: 2 },
+{ text: "\"a\u{2029}b\u{202E}\"", code: "control-character", line: 1, column: 3 },
+{ text: "/* \u{2028} */ \"\u{1}\"", code: "control-character", line: 1, column: 4 },
+{ text: "1, // a\u{2028}b\n\"\u{1}\"", code: "control-character", line: 1, column: 8 },
 
 // ── inside a block string: at the offending character (spec §8) ──
 // A character or escape in a content line is placed where it is, a line

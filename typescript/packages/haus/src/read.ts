@@ -59,7 +59,7 @@ const MAX_FILES = 256
 const EXTENSION = ".schema.haus"
 
 /** A name of a path as an import spells it (grammar.ebnf `path_name`). */
-const PATH_NAME = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/
+const PATH_NAME = /^[A-Za-z0-9_-](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$/
 
 /**
  * The names on the entry file's path from the root (`app/order.schema.haus`),
@@ -571,6 +571,10 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
           const listed = yield* list(r, d)
           if (listed === undefined) throw new Error(`whether ${shown(r, d)} is a package's directory can't be checked (it can't be listed), so ${path} is not read`)
           if (listed.has(MANIFEST)) throw new ModuleError("package-path", `${path} is in the package directory ${shown(r, d)}: import the package by its name`)
+        }
+        // `order.schema.haus` beside an entry file `order` has its id, and isn't read (core §13.3, packages.identity.file-prefix).
+        if (fromRoot(root, target) === entry + EXTENSION && (yield* kindOrNone(r, target)) === "file") {
+          throw new ModuleError("import-cycle", `${path} has the id of the entry file, ${shown(r, key)}: give one of the two another name`)
         }
         if (seen.has(target)) continue
         if (!opened.has(target) && opened.size >= MAX_FILES) throw new ModuleError("too-many-files", `more than ${MAX_FILES} schema files are imported`)

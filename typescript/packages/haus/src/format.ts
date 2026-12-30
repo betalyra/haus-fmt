@@ -664,12 +664,9 @@ class Formatter {
   }
 
   private basicString(v: Extract<Value, { kind: "string" }>): string {
-    // The original spelling, unless it was a block string (those span lines),
-    // with raw line and paragraph separators escaped (spec §11).
+    // The original spelling, unless it was a block string (those span lines).
     const original = this.original(v)
-    return original !== undefined && original.startsWith('"') && !original.startsWith('"""')
-      ? original.replace(SEPARATORS, (ch) => hexEscape(ch.charCodeAt(0)))
-      : escaped(v.value)
+    return original !== undefined && original.startsWith('"') && !original.startsWith('"""') ? original : escaped(v.value)
   }
 
   /** The value's source text, when formatting a parsed document. */
@@ -737,8 +734,6 @@ export const writtenKey = (k: string): string => (BARE_KEY.test(k) ? k : escaped
  */
 export const keyText = (k: string): string => (BARE_KEY.test(k) ? k : quote(k))
 
-/** The line and paragraph separators (`isLineSeparator`), to escape in a string's original spelling. */
-const SEPARATORS = /[\u2028\u2029]/g
 const hexEscape = (c: number) => `\\u{${c.toString(16).toUpperCase()}}`
 
 const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"))

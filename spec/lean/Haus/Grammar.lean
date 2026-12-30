@@ -35,7 +35,7 @@ inductive Newline : Text → Prop
   | lf : Newline ['\n']
   | crlf : Newline ['\r', '\n']
 
-/-- `text_char`: no control character but tab, and no bidi control. -/
+/-- `text_char`: no control character but tab, no U+2028 or U+2029 (`isRawControl` has them), and no bidi control. -/
 def TextChar (c : Char) : Prop := (c = '\t' ∨ isRawControl c = false) ∧ isBidi c = false
 
 /-- The text of a line comment after `//`. It ends before the line break. -/
@@ -142,7 +142,7 @@ inductive Escape : Text → Char → Prop
       isScalar (digitsValue 16 ds) = true →
       Escape (['\\', 'u', '{'] ++ ds ++ ['}']) (Char.ofNat (digitsValue 16 ds))
 
-/-- `basic_char`: no quote, backslash, control character or bidi control. -/
+/-- `basic_char`: no quote, backslash, control character, U+2028, U+2029 (`isRawControl` has them) or bidi control. -/
 def BasicChar (c : Char) : Prop := c ≠ '"' ∧ c ≠ '\\' ∧ isRawControl c = false ∧ isBidi c = false
 
 /-- `block_char`: like `basic_char`, but quotes and tabs are allowed. -/

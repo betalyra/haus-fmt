@@ -1,0 +1,2 @@
+@deprecated("")
+type A = Int

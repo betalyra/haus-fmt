@@ -6,12 +6,12 @@ import (
 	"strings"
 )
 
-// The compile report (spec/rules.md Appendix B): what a schema costs to
+// The compile report (test-suite/rules/formats.md, Appendix B): what a schema costs to
 // load and its rules to check, for comparing two implementations. It reads
 // the numbers off the schema: nothing is counted again for it.
 
 // CompileReport returns the lines of the schema's compile report, sorted: a
-// testing interface (spec/rules.md Appendix B), whose format follows the
+// testing interface (test-suite/rules/formats.md, Appendix B), whose format follows the
 // specification's draft.
 func (s *Schema) CompileReport() []string { return s.report() }
 

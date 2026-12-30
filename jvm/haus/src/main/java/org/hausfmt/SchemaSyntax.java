@@ -30,7 +30,7 @@ final class SchemaSyntax {
       Map.entry("Float32", 0), Map.entry("Float64", 0), Map.entry("Decimal", 0), Map.entry("Any", 0),
       Map.entry("Secret", 1), Map.entry("Stream", 1));
 
-  private static final Set<String> KEYWORDS = Set.of("type", "import", "closed");
+  private static final Set<String> KEYWORDS = Set.of("type", "import", "closed", "open"); // open: for a later version
   /** The attribute this version defines (spec §14). */
   private static final String DEPRECATED = "deprecated";
 
@@ -308,6 +308,10 @@ final class SchemaSyntax {
         return new Fail(i, ErrorCode.CONTROL_CHARACTER,
             String.format("a raw control character, U+%04X, in a comment", (int) c));
       }
+      if (Scan.isLineSeparator(c)) {
+        return new Fail(i, ErrorCode.CONTROL_CHARACTER,
+            String.format("a raw line or paragraph separator, U+%04X, in a comment", (int) c));
+      }
       if (Scan.isBidi(c)) {
         return new Fail(i, ErrorCode.BIDI_CONTROL,
             String.format("a raw bidirectional control character, U+%04X, in a comment", (int) c));
@@ -440,7 +444,12 @@ final class SchemaSyntax {
       RuleParser rules = new RuleParser(this);
       while (pos < s.length()) {
         switch (peekWord()) {
-          case "import" -> f.imports.add(importDecl());
+          case "import" -> {
+            if (!f.order.isEmpty()) {
+              throw new Fail(pos, ErrorCode.SCHEMA_SYNTAX, "an import after a definition: imports come first in a file");
+            }
+            f.imports.add(importDecl());
+          }
           case "chars" -> addDef(f, rules.charsDef());
           case "fn" -> addDef(f, rules.fnDef());
           case "pattern" -> addDef(f, rules.patDef());
@@ -782,8 +791,7 @@ final class SchemaSyntax {
       t.closed = closed;
       enter(pos);
       need("<");
-      sym("|");
-      if (sym(">")) {
+      if (!sym("|") && sym(">")) {
         depth--;
         return t;
       }
@@ -1027,6 +1035,9 @@ final class SchemaSyntax {
             "@deprecated takes at most one argument, a string: @deprecated(\"use email\")");
       }
       String advice = advice(a);
+      if (!a.args().isEmpty() && SchemaText.isBlank(advice)) {
+        throw new Fail(a.pos(), ErrorCode.ATTRIBUTE_ARGUMENTS, "the text of @deprecated is empty or holds only spaces");
+      }
       int bad = SchemaText.notShown(advice);
       if (bad >= 0) {
         throw new Fail(a.pos(), ErrorCode.ATTRIBUTE_ARGUMENTS,
@@ -1125,7 +1136,7 @@ final class SchemaSyntax {
   /**
    * Whether a module is a path (grammar.ebnf {@code path}, spec §13.3): {@code ./} or one or more
    * {@code ../}, then names separated by {@code /}, each starting with a letter, digit, {@code _}
-   * or {@code -}. So {@code ..} comes only at the start, and there is no {@code .} name, no empty
+   * or {@code -} and not ending in {@code .}. So {@code ..} comes only at the start, and there is no {@code .} name, no empty
    * name and no {@code /} at the end. The lexer has taken only A-Z, a-z, 0-9, _, ., / and -.
    */
   static boolean isPath(String module) {
@@ -1146,6 +1157,9 @@ final class SchemaSyntax {
         return false;
       }
       int slash = module.indexOf('/', i);
+      if (module.charAt((slash < 0 ? module.length() : slash) - 1) == '.') {
+        return false;
+      }
       if (slash < 0) {
         return true;
       }
@@ -1155,11 +1169,11 @@ final class SchemaSyntax {
 
   /**
    * Whether a name is a name of a path as an import spells it (grammar.ebnf {@code path_name}):
-   * {@code [A-Za-z0-9_-]} then {@code [A-Za-z0-9_.-]}. Also every name from the root to the entry
+   * {@code [A-Za-z0-9_-]} then {@code [A-Za-z0-9_.-]}, no {@code .} at the end. Also every name from the root to the entry
    * file (spec §13.3, packages.identity.entry-names).
    */
   static boolean isPathName(String name) {
-    if (name.isEmpty() || name.charAt(0) == '.') {
+    if (name.isEmpty() || name.charAt(0) == '.' || name.endsWith(".")) {
       return false;
     }
     for (int i = 0; i < name.length(); i++) {

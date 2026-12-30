@@ -257,12 +257,8 @@ Value :: [
 		parse_sequence(src, 0, limits).map_err(|f| locate(src, f))
 	}
 
-	## Whether a file that starts with `input` needs a newer version of haus:
-	## it starts with a version directive (`#haus 2`, spec §10). The reason to
-	## report then is `Value.newer_version_reason`.
-	starts_with_directive : Str -> Bool
-	starts_with_directive = |input| input.starts_with("#haus")
-
+	## The reason of `version-directive`: a file or stream that starts with
+	## `#haus` needs a newer version of haus (spec §10).
 	newer_version_reason : Str
 	newer_version_reason = "the file starts with a version directive (#haus): it needs a newer version of haus"
 
@@ -1122,12 +1118,17 @@ bidi_at = |src, p|
 
 ## Raw control characters (C0, DEL, C1: U+0000–U+001F, U+007F, U+0080–U+009F)
 ## are allowed outside escapes only as tab and line breaks, where the grammar
-## says. In UTF-8, C1 is C2 80–9F.
+## says. In UTF-8, C1 is C2 80–9F. The line and paragraph separators, U+2028
+## and U+2029, are refused like them.
 control_at : List(U8), U64 -> Bool
 control_at = |src, p| {
 	c = at(src, p)
-	c < 0x20 or c == 0x7F or (c == 0xC2 and at(src, p + 1) >= 0x80 and at(src, p + 1) <= 0x9F)
+	c < 0x20 or c == 0x7F or (c == 0xC2 and at(src, p + 1) >= 0x80 and at(src, p + 1) <= 0x9F) or (c == 0xE2 and separator_at(src, p))
 }
+
+## U+2028 or U+2029, in UTF-8 E2 80 A8–A9.
+separator_at : List(U8), U64 -> Bool
+separator_at = |src, p| at(src, p) == 0xE2 and at(src, p + 1) == 0x80 and (at(src, p + 2) == 0xA8 or at(src, p + 2) == 0xA9)
 
 ## A control character that is allowed in comments: tab, LF, and CR before LF.
 comment_control_ok : List(U8), U64 -> Bool
@@ -1136,8 +1137,12 @@ comment_control_ok = |src, p| {
 	c == '\t' or c == '\n' or (c == '\r' and at(src, p + 1) == '\n')
 }
 
-control_error : U64, Str -> Fail
-control_error = |pos, place| { code: ErrorCode.control_character, reason: "raw control character in ${place} (write it as an escape, e.g. \\u{1B})", pos }
+control_error : List(U8), U64, Str -> Fail
+control_error = |src, pos, place| {
+	what = if (separator_at(src, pos)) "line or paragraph separator" else "control character"
+	example = if (separator_at(src, pos)) "2028" else "1B"
+	{ code: ErrorCode.control_character, reason: "raw ${what} in ${place} (write it as an escape, e.g. \\u{${example}})", pos }
+}
 
 ## A control character in a comment that isn't allowed there: a carriage
 ## return without a line feed, or another control character.
@@ -1146,7 +1151,7 @@ comment_error = |src, pos|
 	if at(src, pos) == '\r' {
 		lone_cr(pos)
 	} else {
-		control_error(pos, "comment")
+		control_error(src, pos, "comment")
 	}
 
 lone_cr : U64 -> Fail
@@ -1173,7 +1178,7 @@ parse_basic_string = |src, open| {
 		} else if c == '\t' {
 			return Err({ code: ErrorCode.control_character, reason: "raw tab in string (use \\t)", pos: $pos })
 		} else if control_at(src, $pos) {
-			return Err(control_error($pos, "string"))
+			return Err(control_error(src, $pos, "string"))
 		} else if bidi_at(src, $pos) {
 			return Err(bidi_error($pos))
 		} else {
@@ -1301,7 +1306,7 @@ decode_block_line = |src, start, end| {
 			$out = $out.concat(escaped)
 			$p = after
 		} else if c != '\t' and control_at(src, $p) {
-			return Err(control_error($p, "block string"))
+			return Err(control_error(src, $p, "block string"))
 		} else if bidi_at(src, $p) {
 			return Err(bidi_error($p))
 		} else {
@@ -1712,6 +1717,7 @@ expect code_at("x\"abc\"") == "bytes-odd-digits at 1:5" and code_at("x\"ab\nc\""
 expect code_at("x\"a") == "unterminated-bytes at 1:1" and code_at("x\"ab") == "unterminated-bytes at 1:1"
 # Strings, keys, records.
 expect code_at("\"a\nb\"") == "string-line-break at 1:3" and code_at("\"a\tb\"") == "control-character at 1:3" and code_at("\"\u(202E)\"") == "bidi-control at 1:2"
+expect code_at("\"a\u(2028)\"") == "control-character at 1:3" and code_at("1 // \u(2029)") == "control-character at 1:6" and code_at("/*\u(2028)*/ 1") == "control-character at 1:3" and code_at("\"\"\"\n\u(2029)\n\"\"\"") == "control-character at 2:1" and code_at("[1\u(2028)]") == "missing-comma at 1:3"
 expect code_at("{ A: 1 }") == "uppercase-key at 1:3" and code_at("{ 1: 1 }") == "expected-key at 1:3" and code_at("{ a 1 }") == "missing-colon at 1:5"
 expect code_at("{ a: 1, a: 2 }") == "duplicate-key at 1:9" and code_at("{ \"\"\"\n\"\"\": 1 }") == "block-string-key at 1:3" and code_at("[1, 2") == "unclosed-bracket at 1:1"
 # `block-string-opening` at what follows the opening quotes and their spaces, or at the end of the input.

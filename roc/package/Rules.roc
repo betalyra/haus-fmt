@@ -220,7 +220,7 @@ Rules := [].{
 	}
 
 	## Checks the value without payload whose tag is `tag` with the tag
-	## clause of the type at `index` alone (spec/rules.md Appendix A, `@TYPE`
+	## clause of the type at `index` alone (test-suite/rules/formats.md, Appendix A, `@TYPE`
 	## lines); a type without one accepts it.
 	check_tag : Program, U64, Str -> Try({}, Failure)
 	check_tag = |program, index, tag| match program.types.get(index) {

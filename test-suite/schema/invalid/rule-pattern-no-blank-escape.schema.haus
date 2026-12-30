@@ -1,0 +1,6 @@
+// A missing blank comes before a mistake inside the next part.
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a""\q"
+  ok  T("a")
+  bad T("b")

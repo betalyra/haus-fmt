@@ -1,4 +1,4 @@
-(* The rule language's batch runner (spec/rules.md, Appendix A):
+(* The rule language's batch runner (test-suite/rules/formats.md, Appendix A):
 
      rule_runner DIR N
 

@@ -21,7 +21,7 @@ After writing or changing a schema, run `haus check x.schema.haus`, then check s
 | `Secret a` | as `a` | API keys, passwords: hidden from logs and error messages (not encrypted) |
 | `Stream a` | `a, a, …,` | a whole file of values: only as `type Root = Stream Event` |
 
-Imported types:
+Imported types (imports come first in the file, before every definition):
 
 ```haus-schema
 import std/time (Date, Instant)    // also Time, DateTime, ZonedDateTime, Duration, YearMonth, TimeZone

@@ -77,23 +77,26 @@ type C = < >
 00003 2 no 746167
 
 === rules the tag clause comes first, wherever it is written
-type T = < T String >
+type T = < T | U | V String >
   by "test"
-  where T(s): s is "a" otherwise "case"
-  where tag is upper alnum* otherwise "tag"
-  ok  Tx
-  bad T("a")
+  where T: 1 > 2 otherwise "case"
+  where U: 1 > 2 otherwise "case"
+  where tag is "U" | "W" otherwise "tag"
+  ok  W
+  bad T
 === cases
-T 61 "a" (a payload)
-@T 54 "T"
-@T 547831 "Tx1"
-@T 74 "t"
+=T 54 T: both clauses fail
+=T 55 U: only the case's
+=T 57 W
+=T 58 X
+=T 562822612229 V("a"), a payload
 === expected
 00004 load ok
 00004 0 no 746167
-00004 1 ok
+00004 1 no 63617365
 00004 2 ok
 00004 3 no 746167
+00004 4 no 746167
 
 === rules a tag clause before a case clause
 type T = < T String | U >
@@ -102,15 +105,8 @@ type T = < T String | U >
   where T(s): s is "a" otherwise "case"
   ok  U
   bad T("a")
-=== cases
-T 61 "a"
-@T 55 "U"
-@T 54 "T"
 === expected
-00005 load ok
-00005 0 no 746167
-00005 1 ok
-00005 2 no 746167
+00005 load err rule-invalid
 
 === rules a type without a tag clause accepts every @ line
 type T = closed < T String >
@@ -216,3 +212,38 @@ type C = < >
   bad Eur
 === expected
 00014 load err rule-invalid
+
+=== rules a tag clause after the clause of a case with a payload
+type T = < T String | U >
+  by "test"
+  where T(s): s is "a"
+  where tag is "U"
+  ok  U
+  bad T("a")
+=== expected
+00015 load err rule-invalid
+
+=== rules a tag clause beside the clause of a record case, its binder skipping it
+type T = < T {} | U >
+  by "test"
+  where tag is "U"
+  where T(_): 1 > 0
+  ok  U
+  bad V
+=== expected
+00016 load err rule-invalid
+
+=== rules a tag clause beside the clause of a case without payload
+type T = < T String | U >
+  by "test"
+  where tag is "U" | "V" otherwise "tag"
+  where U: 1 > 2 otherwise "case"
+  ok  V
+  bad U
+=== cases
+=T 55 U
+=T 56 V
+=== expected
+00017 load ok
+00017 0 no 63617365
+00017 1 ok

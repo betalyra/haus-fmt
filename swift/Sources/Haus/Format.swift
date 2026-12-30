@@ -462,12 +462,17 @@ struct Printer {
         return w
     }
 
+    /// The characters of a scalar as written in the source.
+    private func sourceLength(_ node: Node) -> Int {
+        node.text.withUnsafeBufferPointer { codePoints($0, from: 0, to: $0.count) }
+    }
+
     func measure(_ node: Node, scalar: Bool) -> Int? {
         let empty = node.items.isEmpty && node.dangling.isEmpty
         switch node.value {
         case .string(let s):
             if s.utf8.contains(ASCII.lf) { return nil }
-            return node.text.isEmpty ? quotedLength(s) : spellingLength(node.text)
+            return node.text.isEmpty ? quotedLength(s) : sourceLength(node)
         case .record:
             return !scalar && empty ? 2 : nil
         case .array:
@@ -499,7 +504,7 @@ struct Printer {
                 return w
             }
         case .number, .bytes:
-            return spellingLength(node.text)
+            return sourceLength(node)
         }
     }
 

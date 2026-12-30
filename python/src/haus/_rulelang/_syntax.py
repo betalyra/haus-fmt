@@ -87,6 +87,8 @@ _NOT_IN_TEXT = re.compile(
 
 def character_problem(text: str) -> str | None:
     """Why a text can't be shown as it is, or None."""
+    if not text.strip(" "):
+        return "is empty or holds only spaces"
     bad = _NOT_IN_TEXT.search(text)
     return None if bad is None else f"holds U+{ord(bad[0]):04X}, a control character"
 
@@ -443,6 +445,8 @@ class Token:
     end: int
     number: int | Decimal = 0
     fraction: bool = False
+    mistake: HausSyntaxError | None = None
+    """What is wrong inside a string: said only where a string may stand, when it is taken."""
 
 
 class Fail(Protocol):
@@ -477,11 +481,11 @@ class _Lexer:
     def number(self, m: re.Match[str]) -> Token:
         s, pos, end = self.text, m.start(), m.end()
         nxt = s[end : end + 1]
-        if (nxt.isdigit() and nxt.isascii()) or nxt == "_" or (nxt == "." and s[end + 1 : end + 2] != "."):
+        if (nxt.isalnum() and nxt.isascii()) or nxt == "_" or (nxt == "." and s[end + 1 : end + 2] != "."):
             self.fail(
                 "schema-syntax",
                 f"{quote(s[pos:end] + nxt)}: a number of the rule language is decimal, without leading zeros, with"
-                " single _ between digits, and in a fraction a digit after the '.'",
+                " single _ between digits, in a fraction a digit after the '.', and a blank before a word",
                 pos,
             )
         # Checked before the number is made (Python's int() refuses more than 4300 digits).
@@ -507,7 +511,7 @@ class _Lexer:
             try:
                 value, end = self.data.value_at(pos)
             except HausSyntaxError as e:
-                self.raise_(e)
+                return Token("str", "", pos, pos + 1, mistake=e)
             assert isinstance(value, String)
             return Token("str", value.value, pos, end)
         for op in _OPS:
@@ -554,6 +558,8 @@ class RuleParser:
 
     def advance(self) -> Token:
         t = self.tok
+        if t.mistake is not None:
+            self.lexer.raise_(t.mistake)
         self.prev_end = t.end
         self.tok = self.lexer.token(t.end)
         return t
@@ -836,6 +842,8 @@ class RuleParser:
             items.append(self.suffix(p, at))
             if not self.starts_part():
                 return items[0] if len(items) == 1 else PSeq(tuple(items), pos)
+            if self.adjacent():
+                self.fail("schema-syntax", "a blank stands between the parts of a pattern", self.tok.pos)
 
     def suffix(self, p: Pattern, pos: int) -> Pattern:
         """`p`, read from `pos`, with the suffix after it (`?`, `*`, `*n`, `*n..`, `*n..m`), if any."""

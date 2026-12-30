@@ -204,9 +204,9 @@ priv fn check_attrs(
                 fail Error.at("attribute-twice", a.pos.line, a.pos.col, "@deprecated twice")
             }
             if a.args is .Some(xs) {
-                let ok = xs.len() == 1 && xs[0] is .String(s) && is_plain_text(s) && !is_long_text(s)
+                let ok = xs.len() == 1 && xs[0] is .String(s) && is_plain_text(s) && !is_blank_text(s) && !is_long_text(s)
                 if !ok {
-                    fail Error.at("attribute-arguments", a.pos.line, a.pos.col, "@deprecated takes nothing, or one string of at most 512 characters without control or bidirectional ones")
+                    fail Error.at("attribute-arguments", a.pos.line, a.pos.col, "@deprecated takes nothing, or one string of at most 512 characters, not only spaces, without control or bidirectional ones")
                 }
             }
             seen_dep = true

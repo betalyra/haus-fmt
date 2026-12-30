@@ -212,6 +212,9 @@ pub const StreamReader = struct {
                 continue;
             }
             r.seen += 1;
+            // A stream of a later version (spec §6, §10): nothing after its
+            // `#haus` is looked at.
+            if (cp == 's' and r.first and r.seen <= 6 and r.startsLaterVersion()) return r.itemEnds(arena, r.scanned);
             switch (try r.scan(cp)) {
                 .none => {},
                 .comma => {
@@ -234,6 +237,12 @@ pub const StreamReader = struct {
                 return r.fail(.@"text-too-long", start, "a value of the stream longer than {d} characters", .{r.options.limits.max_text_length});
             }
         }
+    }
+
+    /// Whether the stream so far is `#haus`, after a byte order mark or not.
+    fn startsLaterVersion(r: *const StreamReader) bool {
+        const text = r.buf.items[0..r.scanned];
+        return std.mem.eql(u8, text, "#haus") or std.mem.eql(u8, text, "\u{FEFF}#haus");
     }
 
     /// The error of an item that ends early, before `end_at`.

@@ -19,7 +19,7 @@ import org.hausfmt.SchemaSyntax.TypeDef;
 import org.hausfmt.SchemaTypes.Instance;
 
 /**
- * The rules runner of the JVM binding (spec/rules.md Appendix A): {@code RuleRunner DIR N} reads
+ * The rules runner of the JVM binding (test-suite/rules/formats.md, Appendix A): {@code RuleRunner DIR N} reads
  * {@code DIR/00000.rules} and {@code DIR/00000.cases} to {@code N - 1} and prints, for each, how
  * the rules load and the answer to each case line. Run by {@code jvm/scripts/rule-runner.sh} and by
  * {@link RulesSuiteTest}; not part of the published library.

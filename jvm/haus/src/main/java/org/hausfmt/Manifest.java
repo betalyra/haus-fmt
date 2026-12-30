@@ -127,7 +127,7 @@ public final class Manifest {
     if (from == to) {
       return false;
     }
-    if (!Scan.isLower(s.charAt(from)) && !Scan.isDigit(s.charAt(from))) {
+    if (!Scan.isLower(s.charAt(from)) && !Scan.isDigit(s.charAt(from)) || s.charAt(to - 1) == '.') {
       return false;
     }
     for (int i = from; i < to; i++) {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# The JVM binding's rules runner (spec/rules.md Appendix A): rule-runner.sh DIR N.
+# The JVM binding's rules runner (test-suite/rules/formats.md, Appendix A): rule-runner.sh DIR N.
 # It runs from the build's class directories; build them first:
 #   (cd jvm && ./gradlew :haus:testClasses)
 # Not part of the published library. HAUS_JVM_OPTIMIZE=1: with the JVM's full

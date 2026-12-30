@@ -109,7 +109,8 @@ enum FilePath {
 
 /// Whether `module` is a file path of the grammar (`path`, spec §13.3):
 /// `./` or one or more `../`, then names separated by `/`, each starting
-/// with a letter, digit, `_` or `-` and made of those and `.`. So `..` comes
+/// with a letter, digit, `_` or `-` and made of those and `.`, which none ends
+/// in (Windows drops it from a file's name). So `..` comes
 /// only at the start, and a path has no `.` name, no empty name and no `/` at
 /// its end.
 func isFilePath(_ module: String) -> Bool {
@@ -124,10 +125,10 @@ func isFilePath(_ module: String) -> Bool {
 }
 
 /// Whether `name` is a name of a path as an import spells it (grammar
-/// `path_name`): `[A-Za-z0-9_-]` then `[A-Za-z0-9_.-]`. Also every name from
+/// `path_name`): `[A-Za-z0-9_-]` then `[A-Za-z0-9_.-]`, without `.` at its end. Also every name from
 /// the root to the entry file (spec §13.3, packages.identity.entry-names).
 func isPathName(_ name: Substring) -> Bool {
-    guard let first = name.utf8.first, isPathNameStart(first) else { return false }
+    guard let first = name.utf8.first, isPathNameStart(first), name.utf8.last != ASCII.dot else { return false }
     return name.utf8.allSatisfy { isPathNameStart($0) || $0 == ASCII.dot }
 }
 
@@ -481,6 +482,22 @@ final class SchemaFiles {
     }
 }
 
+/// The id of the file at `path` outside packages, in a build with `root`
+/// (spec §13.3, "Identity", packages.identity.file-prefix), the same in every
+/// binding: `./` and its path from the root, without `.schema.haus` at its end
+/// (`./billing/common`; an entry file `app.haus` keeps its whole name,
+/// `./app.haus`), so that it never has the form of a package's
+/// (`@org/name@1`), a standard module's (`std/uuid`) or the prelude's id:
+/// `std/uuid.schema.haus` defines `./std/uuid#Uuid`, and a codec for
+/// `std/uuid#Uuid` never runs on it.
+func fileID(_ path: String, root: String) -> String {
+    let relative = FilePath.relative(from: root, to: path)
+    let id =
+        relative.hasSuffix(PackageFile.schemaExtension)
+        ? String(relative.dropLast(PackageFile.schemaExtension.count)) : relative
+    return "./" + id
+}
+
 // ── the root ────────────────────────────────────────────────────
 
 /// The root of a build that starts from the file whose real path is `entry`
@@ -535,10 +552,11 @@ struct SchemaSource: Sendable {
 /// looked at (`import-outside-root`); the walk down the names, each listed
 /// with that spelling and none a symbolic link (`import-not-found`); a
 /// target outside a package's directory (`package-path`); then the file,
-/// regular and within its limit.
-func openRelative(_ module: String, from: String?, fromPackage: Bool, files: SchemaFiles) throws(HausError)
-    -> SchemaSource
-{
+/// regular, not another one with the id of the build's `entry` file
+/// (`import-cycle`), and within its limit.
+func openRelative(
+    _ module: String, from: String?, entry: String, fromPackage: Bool, files: SchemaFiles
+) throws(HausError) -> SchemaSource {
     guard let from else {
         throw HausError(.importUnavailable, "a schema read from text imports no files (load it from its file)")
     }
@@ -562,6 +580,14 @@ func openRelative(_ module: String, from: String?, fromPackage: Bool, files: Sch
     let path = try walkNames(names.drop { $0 == "." || $0 == ".." }, from: top, files: files) {
         (path, dir, seen) throws(HausError) in
         try checkOutsidePackages(path, files: files)
+        if seen.st_mode & S_IFMT == S_IFREG, !sameCodePoints(path, entry),
+            sameCodePoints(fileID(path, root: files.root), fileID(entry, root: files.root))
+        {
+            throw HausError(
+                .importCycle,
+                "import cycle: \(files.show(path)) has the id of the schema file the build starts from, "
+                    + "\(files.show(entry)): give that one a name that ends in \(PackageFile.schemaExtension)")
+        }
         try files.read(path, in: dir, seen: seen)
     }
     let text = try files.schemaText(path, .schema) { "file not found: \(files.show(path))" }

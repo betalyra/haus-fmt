@@ -177,10 +177,20 @@ pub fn is_plain_text(s: str) -> bool {
     let i: u64 = 0
     while i < n {
         let cp = utf8_decode(view, i)
-        if is_control(cp) || is_bidi(cp) || cp == 0x2028 || cp == 0x2029 {
+        if is_control(cp) || is_bidi(cp) || is_separator(cp) {
             return false
         }
         i += utf8_lead_len(view[i])
+    }
+    true
+}
+
+/// Whether such a text says nothing: it is empty, or only spaces.
+pub fn is_blank_text(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) != ' ' {
+            return false
+        }
     }
     true
 }

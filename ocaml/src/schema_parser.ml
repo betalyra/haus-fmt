@@ -37,6 +37,7 @@ let type_name st =
 let valid_segment s =
   String.length s > 0
   && (let c = s.[0] in is_lower c || (c >= '0' && c <= '9'))
+  && s.[String.length s - 1] <> '.'
   && String.for_all (fun c -> is_lower c || (c >= '0' && c <= '9') || c = '.' || c = '_' || c = '-') s
 
 let valid_package_name s =
@@ -61,7 +62,7 @@ let valid_path s =
   and ups2 = function ".." :: rest -> ups2 rest | rest -> names rest
   and names = function
     | [] -> false
-    | l -> List.for_all (fun n -> String.length n > 0 && name_start n.[0] && String.for_all path_char n) l
+    | l -> List.for_all (fun n -> String.length n > 0 && name_start n.[0] && n.[String.length n - 1] <> '.' && String.for_all path_char n) l
   in
   ups parts
 
@@ -130,7 +131,7 @@ let atom_starts st =
   | 'A' .. 'Z' | '(' | '{' | '<' -> true
   | 'a' .. 'z' | '_' ->
       let w = Rule_parser.peek_word st in
-      not (w = "import" || Rule_ast.is_word w)
+      not (w = "import" || w = "open" || Rule_ast.is_word w)
   | _ -> false
 
 let rec type_ st depth : ty =
@@ -174,6 +175,7 @@ and atom st depth : ty =
         else syntax st ("expected '{' or '<' after closed, found " ^ P.describe st)
       end
       else if w = "_" then fail_pos p "underscore-type" "'_' is no type: write < > for any tags, Any for any value, or use a parameter"
+      else if w = "open" then fail_pos p "schema-syntax" "open is kept for later versions: it is no type parameter"
       else if Rule_ast.is_word w || Rule_ast.is_builtin_set w then
         fail_pos p "schema-syntax" (Error.quote w ^ " is a word of the rule language, no type parameter")
       else Param (w, p)
@@ -231,9 +233,11 @@ and variant st depth closed : variant =
   open_level st depth;
   P.adv1 st;
   let _ = P.ws st in
-  if at st '|' then (P.adv1 st; let _ = P.ws st in ());
+  let bar = at st '|' in
+  if bar then (P.adv1 st; let _ = P.ws st in ());
   let alts =
-    if at st '>' then (P.adv1 st; [])
+    (* `< | >` is an error: a tag or a spread follows a bar *)
+    if (not bar) && at st '>' then (P.adv1 st; [])
     else
       let rec go acc =
         let a = alt st (depth + 1) in
@@ -345,7 +349,7 @@ let typedef st seq : def =
   let rec params acc =
     let _ = P.ws st in
     if (not (P.eof st)) && (is_lower (P.peek st) || P.peek st = '_')
-       && not (at_word st "type" || at_word st "import" || at_word st "closed")
+       && not (at_word st "type" || at_word st "import" || at_word st "closed" || at_word st "open")
     then begin
       let p = pos st in
       let w = P.word st in
@@ -443,6 +447,7 @@ let parse (text : string) : file =
       { imports = List.rev imports; defs; tops; bytes = String.length text }
     end
     else if at_word st "import" then begin
+      if seq > 0 then syntax st "the imports come first: move this one before the definitions of the file";
       let i = import st in
       let _ = P.ws st in
       go (i :: imports) defs tops seq

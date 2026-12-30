@@ -139,6 +139,64 @@ theorem finish_push_ok (rd : Reader) (e : Text) {s : St} {cur buf : Text} (h : r
   obtain ⟨ps, res⟩ := x
   cases res <;> simp [Reader.close, resume]
 
+/-! ## A stream of a later version -/
+
+/--
+**The version directive** (§6, §10): a stream that starts with `#haus`, after
+a byte order mark or none, gives no value and the error `version-directive`,
+at the `#` of its first item `p`, whatever follows, for every limit of at
+least 4 characters.
+-/
+theorem readWith_directive (o : Options) (L : Limits) (cs : List Text) (h : startsLater o cs.flatten = true) :
+    ∃ p, "#haus".toList <+: p ∧ readWith o L cs = ([], some (directiveError p)) := by
+  unfold readWith
+  rw [h]
+  simp only [↓reduceIte]
+  unfold startsLater at h
+  simp only [Bool.and_eq_true] at h
+  have h := List.isPrefixOf_iff_prefix.mp h.2
+  -- The first item, up to its comma, starts as the stream does.
+  obtain ⟨q, hq, hs⟩ : ∃ q, "#haus".toList <+: dropBom q ∧ ∀ {ps res}, scan true St₀ [] cs.flatten = (ps, res) →
+      (∃ x xs, ps = x :: xs ∧ q <+: x) ∨ (ps = [] ∧ q <+: restOf res) := by
+    generalize cs.flatten = t at h ⊢
+    have go : ∀ (c r : Text), scan true St₀ c ("#haus".toList ++ r) = scan true St₀ (c ++ "#haus".toList) r := by
+      intro c r
+      show scan true St₀ c ('#' :: 'h' :: 'a' :: 'u' :: 's' :: r) = _
+      rw [scan]; simp only [step]; simp
+      rw [scan]; simp only [step]; simp
+      rw [scan]; simp only [step]; simp
+      rw [scan]; simp only [step]; simp
+      rw [scan]; simp only [step]; simp
+    unfold dropBom at h
+    split at h
+    · next t =>
+      obtain ⟨r, rfl⟩ := h
+      refine ⟨'\uFEFF' :: "#haus".toList, List.prefix_refl _, fun hx => scan_prefix (f := true) (s := St₀) (c := '\uFEFF' :: "#haus".toList) (t := r) ?_⟩
+      rw [← hx, ← List.nil_append ('\uFEFF' :: "#haus".toList), ← List.singleton_append, ← List.append_assoc, ← go]
+      conv => rhs; rw [scan]
+      simp [step]
+    · obtain ⟨r, rfl⟩ := h
+      exact ⟨"#haus".toList, List.prefix_refl _, fun hx => scan_prefix (f := true) (s := St₀) (c := "#haus".toList) (t := r) (by rw [← hx, go, List.nil_append])⟩
+  have item : ∀ x, q <+: x → ∃ p, "#haus".toList <+: p ∧ parsePiece L true x = .error (directiveError p) := by
+    rintro x ⟨r, rfl⟩
+    unfold parsePiece
+    simp only [Bool.not_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    unfold dropBom at hq
+    split at hq
+    · next q => exact ⟨q ++ r, hq.trans (List.prefix_append _ _), (parse_directive L (q ++ r) (hq.trans (List.prefix_append _ _))).2⟩
+    · exact ⟨q ++ r, hq.trans (List.prefix_append _ _), (parse_directive L (q ++ r) (hq.trans (List.prefix_append _ _))).1⟩
+  rw [read_chunks]
+  unfold read
+  rw [split_single]
+  rcases hs (Prod.ext rfl rfl) with ⟨x, xs, h1, h2⟩ | ⟨h1, h2⟩
+  · obtain ⟨p, h3, h4⟩ := item x h2
+    exact ⟨p, h3, by simp only [h1, decode, h4]⟩
+  · obtain ⟨p, h3, h4⟩ := item _ h2
+    refine ⟨p, h3, ?_⟩
+    simp only [h1]
+    generalize (scan true St₀ [] cs.flatten).2 = res at h4
+    cases res <;> simp only [restOf] at h4 <;> simp only [decode, h4]
+
 /-! ## The value limit, after some of the pieces -/
 
 /--
@@ -328,9 +386,12 @@ the limit, then whatever text follows (`cs₂`), the spec's reader `readWith`
 gives the values of the pieces found so far, then their first error or
 `value-too-long` at the start of the current value: `r` characters before
 the end, counted from the value's first character over a text `u` that
-follows its scanned part in the input.
+follows its scanned part in the input. (A stream of a later version gives
+`version-directive` instead, `readWith_directive`, and what was read tells
+which it is, `startsLater_known`.)
 -/
-theorem stop_sound (o : Options) (L : Limits) (cs₁ cs₂ : List Text) (hover : (cs₁.foldl Buf.push {}).over o) :
+theorem stop_sound (o : Options) (L : Limits) (cs₁ cs₂ : List Text) (hover : (cs₁.foldl Buf.push {}).over o)
+    (hd : startsLater o (cs₁ ++ cs₂).flatten = false) :
     ∃ u, u <+: (cs₁.foldl Buf.push {}).bytes.drop (cs₁.foldl Buf.push {}).pos ++ cs₂.flatten ∧
       readWith o L (cs₁ ++ cs₂) = stopWith o L true (cs₁.foldl Buf.push {}).pieces
         (valueChars (cs₁.foldl Buf.push {}).pieces.isEmpty ((cs₁.foldl Buf.push {}).cur ++ u)) := by
@@ -346,7 +407,8 @@ theorem stop_sound (o : Options) (L : Limits) (cs₁ cs₂ : List Text) (hover :
         (scan true b.st b.cur (b.bytes.drop b.pos ++ cs₂.flatten)).2⟩ := by
     unfold split; rw [List.foldl_append, foldl_finish, finish_push_ok _ _ hr, hp]
   unfold readWith
-  rw [hsplit]
+  rw [hd, hsplit]
+  simp only [Bool.false_eq_true, ↓reduceIte]
   generalize hX : scan true b.st b.cur (b.bytes.drop b.pos ++ cs₂.flatten) = X
   obtain ⟨ps, res⟩ := X
   have hpre := scan_prefix hX
@@ -362,25 +424,86 @@ theorem stop_sound (o : Options) (L : Limits) (cs₁ cs₂ : List Text) (hover :
     simp only [Bool.true_and] at this
     simp only [this, hu]
 
+/-- Once a value is over the limit, what was read tells whether the stream is one of a later version, whatever follows. -/
+theorem startsLater_known (o : Options) (cs₁ cs₂ : List Text) (hover : (cs₁.foldl Buf.push {}).over o) :
+    startsLater o (cs₁ ++ cs₂).flatten = startsLater o cs₁.flatten := by
+  unfold startsLater
+  by_cases h4 : o.maxValueLength < 4
+  · simp [Nat.not_le.mpr h4]
+  -- It has five characters at least, a byte order mark not counted.
+  have hlen : 5 ≤ (dropBom cs₁.flatten).length := by
+    have hv := (foldl_push_view cs₁ {} ⟨Nat.le_refl _, Nat.zero_le _⟩).1
+    generalize hb : cs₁.foldl Buf.push {} = b at hover hv
+    obtain ⟨hs, hm⟩ := hover
+    have hr : (cs₁.foldl Reader.push {}).res = .ok b.st b.cur (b.bytes.drop b.pos) := by
+      rw [show ({} : Reader) = ({} : Buf).view from rfl, ← hv]; simp [Buf.view, hs]
+    have hp : (cs₁.foldl Reader.push {}).pieces = b.pieces := by
+      rw [show ({} : Reader) = ({} : Buf).view from rfl, ← hv]; simp [Buf.view]
+    have hsplit : split cs₁ =
+        ⟨b.pieces ++ (scan true b.st b.cur (b.bytes.drop b.pos ++ [])).1, (scan true b.st b.cur (b.bytes.drop b.pos ++ [])).2⟩ := by
+      have := finish_push_ok _ [] hr
+      rw [hp] at this
+      rw [← this]; unfold split Reader.finish; rw [push_push, List.append_nil]
+    generalize hX : scan true b.st b.cur (b.bytes.drop b.pos ++ []) = X at hsplit
+    obtain ⟨ps, res⟩ := X
+    have hc : b.cur <+: glue ps (restOf res) := by
+      rcases scan_prefix hX with ⟨q, qs, rfl, hq⟩ | ⟨rfl, hr⟩
+      · exact hq.trans (List.prefix_append _ _)
+      · exact hr
+    have hg : glue (b.pieces ++ ps) (restOf res) <+: cs₁.flatten := by
+      rw [split_chunks, split_single] at hsplit
+      have h1 : scan true St₀ [] cs₁.flatten = (b.pieces ++ ps, res) := by
+        injection hsplit with h1 h2; exact Prod.ext h1 h2
+      simpa using scan_glue_prefix h1
+    have h5 : o.maxValueLength < (dropBom cs₁.flatten).length := by
+      cases hq : b.pieces with
+      | nil =>
+        rw [hq] at hm hg
+        exact Nat.lt_of_lt_of_le hm (valueChars_prefix true (hc.trans hg))
+      | cons q qs =>
+        rw [hq] at hm hg
+        have h1 := hg.length_le
+        have h2 := hc.length_le
+        have h3 := length_le_dropBom cs₁.flatten
+        simp only [List.cons_append, glue, List.length_append, List.length_cons, glue_length, List.map_append, List.sum_append, valueChars,
+          List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte] at h1 h2 hm
+        omega
+    omega
+  have e : dropBom (cs₁ ++ cs₂).flatten = dropBom cs₁.flatten ++ cs₂.flatten := by
+    rw [List.flatten_append]
+    cases hf : cs₁.flatten with
+    | nil => rw [hf] at hlen; simp [dropBom] at hlen
+    | cons c t => by_cases hc : c = '\uFEFF' <;> simp [dropBom, hc]
+  rw [e]
+  congr 1
+  rw [Bool.eq_iff_iff, List.isPrefixOf_iff_prefix, List.isPrefixOf_iff_prefix]
+  exact ⟨fun h => List.prefix_of_prefix_length_le h (List.prefix_append _ _) hlen, fun h => h.trans (List.prefix_append _ _)⟩
+
 /--
 **The limited reader meets the spec.** It is `Buf.push` on a first part
 `cs₁` of the chunks. If it stopped (the current value is over the limit),
 `readWith` on all the chunks is `stopWith` on the pieces it found, at the
-start of the current value (`stop_sound`), whatever came after. If it didn't,
+start of the current value (`stop_sound`), whatever came after; or, when what
+was read starts with `#haus`, no value and `version-directive`. If it didn't,
 it read all the chunks as `Buf.push` does, and finishing gives `split`, from
 which `readWith` decodes.
 -/
 theorem readL_correct (o : Options) (L : Limits) (cs : List Text) :
     ∃ cs₁ cs₂, cs = cs₁ ++ cs₂ ∧ cs.foldl (Buf.pushL o) {} = cs₁.foldl Buf.push {} ∧
       ((cs.foldl (Buf.pushL o) {}).over o →
-        ∃ u, u <+: (cs.foldl (Buf.pushL o) {}).bytes.drop (cs.foldl (Buf.pushL o) {}).pos ++ cs₂.flatten ∧
+        if startsLater o cs₁.flatten then ∃ p, "#haus".toList <+: p ∧ readWith o L cs = ([], some (directiveError p))
+        else ∃ u, u <+: (cs.foldl (Buf.pushL o) {}).bytes.drop (cs.foldl (Buf.pushL o) {}).pos ++ cs₂.flatten ∧
           readWith o L cs = stopWith o L true (cs.foldl (Buf.pushL o) {}).pieces
             (valueChars (cs.foldl (Buf.pushL o) {}).pieces.isEmpty ((cs.foldl (Buf.pushL o) {}).cur ++ u))) ∧
       (¬ (cs.foldl (Buf.pushL o) {}).over o →
         cs₂ = [] ∧ ((cs.foldl (Buf.pushL o) {}).finish).view = split cs) := by
   obtain ⟨cs₁, cs₂, rfl, h1, h2⟩ := Buf.foldl_pushL o cs {}
   refine ⟨cs₁, cs₂, rfl, h1, fun ho => ?_, fun hn => ?_⟩
-  · rw [h1] at ho ⊢; exact stop_sound o L cs₁ cs₂ ho
+  · rw [h1] at ho ⊢
+    rw [← startsLater_known o cs₁ cs₂ ho]
+    split
+    · next hd => exact readWith_directive o L _ hd
+    · next hd => exact stop_sound o L cs₁ cs₂ ho (by simpa using hd)
   · have hc : cs₂ = [] := by
       cases cs₂ with
       | nil => rfl

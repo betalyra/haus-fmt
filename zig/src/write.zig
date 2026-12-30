@@ -104,17 +104,6 @@ fn cps(s: []const u8) usize {
     return v.countCodePoints(s);
 }
 
-/// Whether a raw string spelling needs rewriting for U+2028/U+2029 (raw in
-/// the source, escaped in every layout).
-fn spellingWidth(s: []const u8) usize {
-    var n = cps(s);
-    var i: usize = 0;
-    while (i + 2 < s.len) : (i += 1) {
-        if (s[i] == 0xE2 and s[i + 1] == 0x80 and (s[i + 2] == 0xA8 or s[i + 2] == 0xA9)) n += "\\u{2028}".len - 1;
-    }
-    return n;
-}
-
 pub fn makeNode(arena: Allocator, kind: Kind) Allocator.Error!*Node {
     const n = try arena.create(Node);
     const s = scalarWidth(kind);
@@ -125,7 +114,7 @@ pub fn makeNode(arena: Allocator, kind: Kind) Allocator.Error!*Node {
 fn scalarWidth(kind: Kind) ?usize {
     return switch (kind) {
         .atom => |a| cps(a),
-        .string => |s| if (std.mem.indexOfScalar(u8, s.value, '\n') != null) null else if (s.spelling) |sp| spellingWidth(sp) else canon.quotedLength(s.value),
+        .string => |s| if (std.mem.indexOfScalar(u8, s.value, '\n') != null) null else if (s.spelling) |sp| cps(sp) else canon.quotedLength(s.value),
         .array, .record, .record_payload => null,
         .tag => |t| t.len,
         .positional => |p| blk: {
@@ -375,20 +364,9 @@ pub const Writer = struct {
         }
     }
 
-    /// A string's `"…"` form: its spelling (raw U+2028 and U+2029 escaped),
-    /// or written from its value.
+    /// A string's `"…"` form: its spelling, or written from its value.
     fn quoted(w: *Writer, value: []const u8, spelling: ?[]const u8) Allocator.Error!void {
-        const sp = spelling orelse return canon.appendQuoted(w.gpa, w.out, value);
-        var i: usize = 0;
-        while (i < sp.len) {
-            if (i + 2 < sp.len and sp[i] == 0xE2 and sp[i + 1] == 0x80 and (sp[i + 2] == 0xA8 or sp[i + 2] == 0xA9)) {
-                try w.put(if (sp[i + 2] == 0xA8) "\\u{2028}" else "\\u{2029}");
-                i += 3;
-            } else {
-                try w.byte(sp[i]);
-                i += 1;
-            }
-        }
+        return if (spelling) |sp| w.put(sp) else canon.appendQuoted(w.gpa, w.out, value);
     }
 
     fn key(w: *Writer, k: []const u8) Allocator.Error!void {

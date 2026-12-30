@@ -118,6 +118,9 @@ theorem resolveImport_reach {loadFn : Target → M Loaded} {importer : Importer}
     apply Triple.bind_look
     split
     · exact Triple.bind_fail fun _ _ => True.intro
+    apply Triple.bind_ask
+    split
+    · exact Triple.bind_fail fun _ _ => True.intro
     refine Triple.bind (hload _ (hres _ ?_)) fun r => ?_
     · simp only [Res, heq]; exact ⟨real, hreal, rfl⟩
     exact Triple.bind (RI.pure Pure.checkNames) fun _ => Triple.pure fun _ h => h.1
@@ -262,7 +265,7 @@ theorem ImpOk.res {V : View} {P : Target → Prop} {importer : Importer} {imp : 
     rw [heq] at hr
     split at h
     · exact h.elim
-    · obtain ⟨real, h1, -, -, -, h5, -⟩ := h
+    · obtain ⟨real, h1, -, -, -, -, h5, -⟩ := h
       obtain ⟨real', h1', rfl⟩ := hr
       rw [h1] at h1'; cases h1'
       exact h5
@@ -290,6 +293,7 @@ structure Wider (V V' : View) : Prop where
   tree : V'.tree = V.tree
   limits : V'.limits = V.limits
   base : V'.base = V.base
+  entry : V'.entry = V.entry
   given : ∀ g ∈ V.given, g ∈ V'.given
   byDir : ∀ g ∈ V'.given, g.byDir = true → g ∈ V.given
 
@@ -366,7 +370,7 @@ theorem Good.loads_wider (hw : Wider V V') {κ : Core} (h : Good V' 0 κ) {T T' 
     rw [heq] at hr
     split at himp
     · exact himp.elim
-    · obtain ⟨real, h1, -, -, -, h5, -⟩ := himp
+    · obtain ⟨real, h1, -, -, -, -, h5, -⟩ := himp
       obtain ⟨real', h1', rfl⟩ := hr
       rw [hw.tree, hw.base] at h1; rw [h1] at h1'; cases h1'
       exact h5.1
@@ -517,7 +521,7 @@ theorem load_wider {env env' : Env} {w w' : Walk} {T₀ : Target} {n n' : Nat} {
           obtain ⟨rfl, rfl⟩ := hfile p rfl
           unfold ImpOk at himpE
           rw [hmod] at himpE
-          obtain ⟨real', h1, -, -, -, h5, -⟩ := himpE
+          obtain ⟨real', h1, -, -, -, -, h5, -⟩ := himpE
           rw [hw.tree, hw.base] at hreal; rw [hreal] at h1; cases h1
           exact h5.1
   refine ⟨fun c hc => ?_, fun c hc => ?_⟩
@@ -835,7 +839,7 @@ theorem runIn_load {t : Tree} {c : Config} {root : Path} {w : Walk} {S : St} (h 
     ∃ g b s₁ real base entry s₂ r, go givenPackages { tree := t, config := c } {} = (.ok (g, b), s₁) ∧
       t.realPath root = .ok real ∧ baseRes t c.root root real = .ok base ∧
       go (entryTarget real base g) { tree := t, config := c, given := g, broken := b } s₁ = (.ok entry, s₂) ∧
-      go (load w (c.limits.files + 1) entry.1) { tree := t, config := c, given := entry.2, broken := b, base } s₂ =
+      go (load w (c.limits.files + 1) entry.1) { tree := t, config := c, given := entry.2, broken := b, base, entry := real } s₂ =
         (.ok r, S) := by
   unfold runIn main at h
   simp only [go_bind] at h
@@ -862,7 +866,7 @@ theorem runIn_load {t : Tree} {c : Config} {root : Path} {w : Walk} {S : St} (h 
     | ok entry =>
       simp only [go_withReader] at h
       rcases hl : go (load w (c.limits.files + 1) entry.1)
-          { tree := t, config := c, given := entry.2, broken := b, base } s₂ with ⟨rl, S'⟩
+          { tree := t, config := c, given := entry.2, broken := b, base, entry := real } s₂ with ⟨rl, S'⟩
       rw [hl] at h
       cases rl with
       | error e => simp at h
@@ -918,9 +922,9 @@ theorem runIn_folders {t : Tree} {c c' : Config} {root : Path} {w w' : Walk} (hm
   obtain ⟨⟨htr₂', hcore₂'⟩, hres'⟩ := eB
   obtain ⟨hT, hgE, hbE⟩ := EntryRes.wider (V := ({ tree := t, config := c, given := g, broken := b } : Env).view)
     (V' := ({ tree := t, config := c', given := g', broken := b' } : Env).view) rfl hm.limits hgw hbw hres hres'
-  have hw : Wider { tree := t, config := c, given := e.2, broken := b, base : Env }.view
-      { tree := t, config := c', given := e'.2, broken := b', base : Env }.view :=
-    { tree := rfl, limits := hm.limits, base := rfl, given := hgE, byDir := hbE }
+  have hw : Wider { tree := t, config := c, given := e.2, broken := b, base, entry := real : Env }.view
+      { tree := t, config := c', given := e'.2, broken := b', base, entry := real : Env }.view :=
+    { tree := rfl, limits := hm.limits, base := rfl, entry := rfl, given := hgE, byDir := hbE }
   rw [hT] at hl'
   exact load_wider hw (Tr.of_view htr₂ rfl rfl) (hcore₂.trans hcore) (Tr.of_view htr₂' rfl rfl) (hcore₂'.trans hcore')
     hl hl'

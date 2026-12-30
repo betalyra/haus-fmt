@@ -64,7 +64,7 @@ export const isControl = (c: number): boolean => c < 0x20 || (c >= 0x7f && c <= 
 /** Bidirectional controls (U+202A–U+202E, U+2066–U+2069): never raw, only escaped ("Trojan Source"). */
 export const isBidiControl = (c: number): boolean => (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
 
-/** The line and paragraph separators U+2028, U+2029: some software splits lines at them, so every writer escapes them (spec §11). */
+/** The line and paragraph separators U+2028, U+2029: some software splits lines at them, so haus text has them only as escapes (spec §4, §11). JSON may have them raw. */
 export const isLineSeparator = (c: number): boolean => c === 0x2028 || c === 0x2029
 
 const isHighSurrogate = (c: number): boolean => c >= 0xd800 && c <= 0xdbff

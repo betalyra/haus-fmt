@@ -358,11 +358,15 @@ pub(crate) fn is_long(text: &str) -> bool {
 }
 
 /// Why such a text can't be shown whole, if it can't: it holds a control
-/// character (C0, DEL, C1), a bidirectional control, U+2028 or U+2029.
+/// character (C0, DEL, C1), a bidirectional control, U+2028 or U+2029, or
+/// says nothing, empty or only spaces.
 pub(crate) fn unshowable(text: &str) -> Option<String> {
     let bad = |c: &char| {
         c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
     };
+    if text.chars().all(|c| c == ' ') {
+        return Some("holds no character other than a space".to_owned());
+    }
     let c = text.chars().find(bad)?;
     Some(format!("holds U+{:04X}: no control or bidirectional control character, nor U+2028 or U+2029", u32::from(c)))
 }

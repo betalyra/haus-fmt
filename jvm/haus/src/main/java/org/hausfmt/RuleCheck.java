@@ -142,6 +142,9 @@ final class RuleCheck {
   // ── Texts (§4.1) ──
 
   private static void characters(String text, int pos) {
+    if (text != null && SchemaText.isBlank(text)) {
+      throw RuleKinds.invalid(pos, "a text of a rule (by, otherwise) is empty or holds only spaces");
+    }
     int bad = text == null ? -1 : SchemaText.notShown(text);
     if (bad >= 0) {
       throw RuleKinds.invalid(pos, String.format("a text of a rule (by, otherwise) holds U+%04X, a control character", bad));
@@ -620,6 +623,14 @@ final class RuleCheck {
       }
       clauses.add(new ClauseCheck(d.name, c, c.isTag() ? null : type.body.vrt.caseOf(tag)));
     }
+    if (tags.contains(null)) {
+      for (Clause c : rule.clauses()) {
+        if (!c.isTag() && type.body.vrt.caseOf(c.binder().tag()).payload != Payload.NONE) {
+          throw RuleKinds.invalid(c.pos(), "beside a tag clause, which refuses every case with a payload, the clause of "
+              + SchemaText.quote(c.binder().tag()) + " is never reached");
+        }
+      }
+    }
     // Step 2: scope and kinds.
     characters(rule.by(), rule.pos());
     clauses.forEach(ClauseCheck::kinds);
@@ -634,11 +645,11 @@ final class RuleCheck {
     if (later != null) {
       throw later;
     }
-    // Step 5: patterns, then the steps for each character.
+    // Step 5: patterns. Step 6: the steps for each character.
     Certificate certificate = new Certificate();
     clauses.forEach(c -> c.automata(certificate));
     clauses.forEach(c -> c.steps(type, certificate));
-    // Step 6: examples, values of the shape (not run).
+    // Step 7: examples, values of the shape (not run).
     for (RuleAst.Example x : rule.examples()) {
       String why = Decoder.shapeError(type.ref, x.value());
       if (why != null) {

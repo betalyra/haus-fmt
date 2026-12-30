@@ -102,7 +102,7 @@ def loadTypeRule (T : Types) (u : Nat) (file : File) (skip : Std.HashSet Nat)
     let { names, fns, defs, taken, rules, pats, own } := st
     let R ← loadRule { unit := u, names, fns, pats := defs } T id d r
     let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) (own.getD (id, a.path) 0 + a.steps) else own) own
-    -- 6. The examples are values of the type's shape; they aren't run (rules.md §4.4, §10).
+    -- 7. The examples are values of the type's shape; they aren't run (rules.md §4.4, §10).
     let closed := T.closed[id]!
     for e in r.examples do
       let got := decode T {} ⟨T.defs[id]!.root, closed - 1⟩ e.value {}

@@ -51,7 +51,7 @@ var (
 	// src.
 	ParseValueAt any
 	// RuleBatch is a func(rules, cases []byte, k string) []string that runs
-	// batch k of the rule language's differential runners (spec/rules.md,
+	// batch k of the rule language's differential runners (test-suite/rules/formats.md,
 	// Appendix A) and returns its output lines. Package schema sets it.
 	RuleBatch any
 	// SelfDescribing is a func(j haus.Value, lim haus.Limits, depth int,

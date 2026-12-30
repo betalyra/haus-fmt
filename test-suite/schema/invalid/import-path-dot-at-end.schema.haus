@@ -1,0 +1,2 @@
+import ./foo. (B)
+type A = B

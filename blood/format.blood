@@ -99,40 +99,10 @@ priv fn Out.spaces(mut o: Out, n: u64) fails { Error } {
     o.sync()?
 }
 
-/// Write a source spelling, escaping raw U+2028 and U+2029 (spec §11).
-priv fn push_spelling(mut buf: std.bytes.Bytes, s: str) {
-    let view: [u8] = s
-    let n = view.len()
-    let i: u64 = 0
-    while i < n {
-        let start = i
-        while i < n && view[i] != 0xE2 {
-            i += 1
-        }
-        if i > start {
-            buf.push_bytes(view[start..i])
-        }
-        if i < n {
-            if i + 2 < n && view[i + 1] == 0x80 && (view[i + 2] == 0xA8 || view[i + 2] == 0xA9) {
-                let cp: u32 = if view[i + 2] == 0xA8 { 0x2028 } else { 0x2029 }
-                push_u_escape(mut buf, cp)
-                i += 3
-            } else {
-                buf.push_byte(view[i])
-                i += 1
-            }
-        }
-    }
-}
-
 priv fn write_scalar(mut o: Out, v: Value, spelling: Spelling) fails { Error } {
     match spelling {
         .Source(src) => {
-            if v is .String(_) {
-                push_spelling(mut o.buf, src)
-            } else {
-                o.buf.push_str(src)
-            }
+            o.buf.push_str(src)
         }
         .Block | .Generated => {
             match v {
@@ -481,7 +451,7 @@ priv fn fit_node(mut fb: FitBuf, in_array: bool, n: CstNode) -> bool {
                     if src.len() > fb.cap || s.contains("\n") {
                         return false
                     }
-                    push_spelling(mut fb.buf, src)
+                    fb.buf.push_str(src)
                 }
                 (.String(s), _) => {
                     if s.len() > fb.cap || s.contains("\n") {

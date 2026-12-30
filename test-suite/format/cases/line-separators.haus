@@ -1,12 +1,11 @@
-// Raw line and paragraph separators in strings are written as escapes.
-// In a comment they stay as they are:  
+// Line and paragraph separators in strings are escapes, in every layout.
 {
-  plain: "line separator, paragraph separator",
+  plain: "line\u{2028}separator, paragraph\u{2029}separator",
   escaped: "\u{2028} and \u{2029}",
-  "key ": 1,
+  "key\u{2028}": 1,
   block: """
-    first line
-    ends in 
+    first\u{2028}line
+    ends in\u{2029}
     """,
-  list: [" ", Some(" ")],
+  list: ["\u{2029}", Some("\u{2028}")],
 }

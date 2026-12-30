@@ -126,6 +126,9 @@ type parser struct {
 	// uses are the capture, parameter and binder names read.
 	rdepth int
 	uses   []nameAt
+	// partEnd is where the part of a pattern read last ends, before the
+	// blanks after it.
+	partEnd int
 }
 
 // parseFile parses a schema file and checks what the grammar allows but the
@@ -209,7 +212,9 @@ func isLower(c byte) bool { return c >= 'a' && c <= 'z' }
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 func isWord(c byte) bool  { return isUpper(c) || isLower(c) || isDigit(c) || c == '_' }
 
-var keywords = map[string]bool{"type": true, "import": true, "closed": true}
+// keywords are the words of schema files, no type parameters: open is kept
+// for later (grammar param).
+var keywords = map[string]bool{"type": true, "import": true, "closed": true, "open": true}
 
 // endsType reports whether the lowercase word w ends a type expression: a
 // keyword, a word of the rule language or a built-in character set, which
@@ -241,8 +246,8 @@ func (p *parser) expected(what string) *synErr {
 	return failAt(p.pos, haus.CodeSchemaSyntax, "expected %s, found %s", what, p.found(p.pos))
 }
 
-// rawChar is the error for a raw control or bidirectional character at i in
-// a comment (spec §4), or nil.
+// rawChar is the error for a raw control character, line or paragraph
+// separator, or bidirectional control at i in a comment (spec §4), or nil.
 func (p *parser) rawChar(i int) *synErr {
 	s := p.src
 	c := s[i]
@@ -261,7 +266,7 @@ func (p *parser) rawChar(i int) *synErr {
 	}
 	r, _ := utf8.DecodeRuneInString(s[i:])
 	switch {
-	case r >= 0x80 && r <= 0x9f:
+	case r >= 0x80 && r <= 0x9f || r == 0x2028 || r == 0x2029:
 		return failAt(i, haus.CodeControlCharacter, "a raw control character, U+%04X, in a comment", r)
 	case r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069:
 		return failAt(i, haus.CodeBidiControl, "a raw bidirectional control character, U+%04X, in a comment", r)
@@ -411,6 +416,9 @@ func (p *parser) file() (*file, *synErr) {
 	for p.pos < len(p.src) {
 		switch p.peekWord() {
 		case "import":
+			if len(f.order) > 0 {
+				return f, failAt(p.pos, haus.CodeSchemaSyntax, "the imports come first: move this one above the definitions")
+			}
 			imp, err := p.importDecl()
 			if err != nil {
 				return f, err
@@ -482,7 +490,7 @@ func (p *parser) importDecl() (importDecl, *synErr) {
 		}
 		if m := s[start:p.pos]; (strings.HasPrefix(m, "./") || strings.HasPrefix(m, "../")) && !isPath(m) {
 			return imp, failAt(start, haus.CodeSchemaSyntax, "%s is not a file path: '..' only at its start, then names "+
-				"that start with a letter, a digit, '_' or '-', with no empty name and no '/' at the end (./common, ../shared/money)", quote(m))
+				"that start with a letter, a digit, '_' or '-' and don't end in '.', with no empty name and no '/' at the end (./common, ../shared/money)", quote(m))
 		}
 	default:
 		return imp, p.expected("a module (std/time, @org/name, ./file)")
@@ -520,7 +528,7 @@ func (p *parser) importDecl() (importDecl, *synErr) {
 // isPath reports whether module is a file path of grammar.ebnf: "./" or
 // one or more "../", then names separated by '/', each starting with a
 // letter, a digit, '_' or '-' (spec §13.3): no "." or ".." name after the
-// start, no empty name, no '/' at the end.
+// start, no name that ends in a '.', no empty name, no '/' at the end.
 func isPath(module string) bool {
 	rest, ok := strings.CutPrefix(module, "./")
 	if !ok {
@@ -537,7 +545,7 @@ func isPath(module string) bool {
 		return false
 	}
 	for _, name := range strings.Split(rest, "/") {
-		if name == "" || !isWord(name[0]) && name[0] != '-' {
+		if !isPathName(name) {
 			return false
 		}
 	}
@@ -989,12 +997,14 @@ func (p *parser) variant(closed bool) (*ty, *synErr) {
 	if err := p.need("<"); err != nil {
 		return nil, err
 	}
-	if _, err := p.sym("|"); err != nil {
-		return nil, err
-	}
 	s := p.src
-	if ok, err := p.sym(">"); ok || err != nil {
-		return t, err
+	// After a '|' a case follows: `< | >` is no variant.
+	if bar, err := p.sym("|"); err != nil {
+		return nil, err
+	} else if !bar {
+		if ok, err := p.sym(">"); ok || err != nil {
+			return t, err
+		}
 	}
 	for {
 		attrs, err := p.attributes()
@@ -1225,6 +1235,9 @@ func checkAttributes(f *file, attrs []attribute) *synErr {
 			return failAt(a.pos, haus.CodeAttributeArguments,
 				`@deprecated takes at most one argument, a string: @deprecated("use email")`)
 		}
+		if len(a.args) > 0 && saysNothing(why) {
+			return failAt(a.pos, haus.CodeAttributeArguments, "the text of @deprecated holds no character other than a space")
+		}
 		if utf8.RuneCountInString(why) > maxText {
 			return failAt(a.pos, haus.CodeAttributeArguments, "the text of @deprecated has more than %d characters", maxText)
 		}
@@ -1241,6 +1254,9 @@ func checkAttributes(f *file, attrs []attribute) *synErr {
 const maxText = 512
 
 const notShown = "no control or bidirectional control character, nor U+2028 or U+2029"
+
+// saysNothing reports whether such a text is empty or only spaces.
+func saysNothing(text string) bool { return strings.Trim(text, " ") == "" }
 
 // unshowable is the first character of text that such a text may not hold.
 func unshowable(text string) (rune, bool) {

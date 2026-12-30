@@ -201,7 +201,7 @@ dune build bench/speed.exe    # the speed benchmark (../bench/README.md), which 
 dune test                     # the conformance suite, unit tests, loading, the memory held and the rules suite
 ./_build/default/test/suite.exe   # the suite alone, pass counts per directory (VERBOSE=1 for every failure)
 ./_build/default/test/rules_bench.exe 1   # the time of std/time's rules, for each type
-./_build/default/fuzz/rule_runner.exe DIR N   # the rules batch runner (spec/rules.md, Appendix A)
+./_build/default/fuzz/rule_runner.exe DIR N   # the rules batch runner (test-suite/rules/formats.md, Appendix A)
 node ../test-suite/rules/check.ts -- ./_build/default/fuzz/rule_runner.exe
 ```
 

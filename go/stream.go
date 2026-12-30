@@ -29,8 +29,9 @@ type StreamOptions struct {
 // It gives the values and the first error in the order of the stream,
 // whatever pieces the input comes in: a value as soon as the comma after it
 // is read, and an error in a value no later than that. A line break in a "…"
-// string, text after an opening """ and a closing bracket that doesn't match
-// end a value where they are, without waiting for a comma. Errors carry the
+// string, text after an opening """, a closing bracket that doesn't match and
+// a #haus that starts the stream end a value where they are, without waiting
+// for a comma. Errors carry the
 // line and column in the whole input. Invalid UTF-8 ends the input where it
 // is, and so does an error of the [io.Reader]: the values completed before it
 // come first.
@@ -258,7 +259,7 @@ func (s *StreamReader) take(end int) string {
 	s.pos = max(s.pos, end)
 	s.first = false
 	s.chars = 0
-	s.scan = scanState{open: s.scan.open[:0]}
+	s.scan = scanState{open: s.scan.open[:0], past: true}
 	return text
 }
 
@@ -343,8 +344,14 @@ type scanState struct {
 	last     byte   // in a block comment: the previous byte, if '/' or '*' and not used
 	comments int    // nesting of block comments
 	quotes   int    // in a block string: the quotes just read
+	past     bool   // the text doesn't start with directive, or isn't the first of the stream
+	begun    int    // until past: the bytes of directive read
 	open     []byte // the closers of the open brackets
 }
+
+// directive starts a stream of a later version (spec §6, §10), which may
+// have no commas: its item ends here, whatever follows.
+const directive = "#haus"
 
 // scanStops marks, for the modes that have long runs, the bytes that may
 // change something; the scanner goes past the others.
@@ -368,6 +375,22 @@ func (s *StreamReader) findComma() (int, error) {
 	i := s.pos
 	if s.first && i == 0 && s.held == nil && bytes.HasPrefix(b, []byte(bom)) {
 		i, s.bom = len(bom), true // the byte order mark is not part of the first value
+	}
+	for !st.past && i < len(b) {
+		if b[i] != directive[st.begun] {
+			st.past = true
+			break
+		}
+		st.begun++
+		if st.begun == len(directive) {
+			return -1, s.endsEarly(i + 1)
+		}
+		st.word = st.begun > 1
+		s.chars++
+		i++
+		if s.chars > s.lim.MaxTextLength {
+			return -1, s.tooLong()
+		}
 	}
 	for i < len(b) {
 		if stop := scanStops[st.mode]; stop != nil {

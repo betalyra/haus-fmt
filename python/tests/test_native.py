@@ -184,8 +184,8 @@ def suite_texts() -> dict[str, list[str]]:
 
 
 EXTRA = [
-    # Raw U+2028 / U+2029 in strings, keys and comments; escapes of every kind.
-    '{ "a\u2028b": "c\u2029d", e: "\\u{2028}" } // \u2028',
+    # U+2028 / U+2029 as escapes in strings and keys; escapes of every kind.
+    '{ "a\\u{2028}b": "c\\u{2029}d", e: "\\u{2028}" } // \u2027',
     '"\\u{7F} \\u{9F} \\u{202E} \\u{2066} \\" \\\\ \\t \\r \\n \\u{0}"',
     '"""\n  a "" """ \\u{202A}\n  b\\r\\t \n  """',
     'T("line\\nbreak", [1, 2], { a: "x\\ny" })',
@@ -729,7 +729,7 @@ def test_the_text_limit_at_its_edges() -> None:
     texts = (
         '["abcd", "ab"]',
         '{ "h\u00e9\u00e91": 1, b: "\u00e9\U0001f600\u00e9\U0001f600" }',
-        '{ a: "\u2028", b: ["\u00e9\u202e"] }'.replace("\u202e", "\\u{202E}"),
+        '{ a: "\\u{2028}", b: ["\u00e9\\u{202E}"] }',
         '"\u00e9\\n\\n  \U0001f600\\u{85}", T { a: { b: [] } }, x"0a0b"',
         "[1234567, 1.5e3] // abcdefgh",
         "[" + "T(1234567, [1, 2], ABC), " * 6 + "]",
@@ -854,7 +854,7 @@ def test_values_the_native_core_leaves_to_the_pure_code() -> None:
 
 @needs_native
 def test_types_that_only_name_themselves() -> None:
-    """A rules file whose types don't resolve (`type R = R`, rules.md Appendix A) loads: the ruled type's examples
+    """A rules file whose types don't resolve (`type R = R`, formats.md, Appendix A) loads: the ruled type's examples
     are decoded while its types are built, and a type reaching `R` is left to the pure code."""
     from haus._rule_batch import section  # pyright: ignore[reportPrivateUsage]
 

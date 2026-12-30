@@ -206,7 +206,7 @@ pub const Parser = struct {
 
     fn checkCommentChar(p: *Parser, at: usize, cp: u21) Error!void {
         if (v.isBidi(cp)) return p.fail(.@"bidi-control", at, "bidirectional control U+{X:0>4} in a comment", .{cp});
-        if (v.isControl(cp) and cp != '\t') return p.fail(.@"control-character", at, "raw control character U+{X:0>4} in a comment", .{cp});
+        if ((v.isControl(cp) and cp != '\t') or v.isLineSeparator(cp)) return p.fail(.@"control-character", at, "raw control character U+{X:0>4} in a comment", .{cp});
     }
 
     fn lineComment(p: *Parser) Error!void {
@@ -705,7 +705,7 @@ pub const Parser = struct {
                 return p.fail(.@"string-line-break", i, "a raw line break in a string: write \\n, or use a block string", .{});
             } else {
                 const d = v.decode(p.text, i);
-                if (v.isControl(d.cp)) return p.fail(.@"control-character", i, "raw control character U+{X:0>4} in a string: write it as an escape", .{d.cp});
+                if (v.isControl(d.cp) or v.isLineSeparator(d.cp)) return p.fail(.@"control-character", i, "raw control character U+{X:0>4} in a string: write it as an escape", .{d.cp});
                 if (v.isBidi(d.cp)) return p.fail(.@"bidi-control", i, "raw bidirectional control U+{X:0>4} in a string: write it as an escape", .{d.cp});
                 i += d.len;
             }
@@ -830,7 +830,7 @@ pub const Parser = struct {
                     continue;
                 }
                 const d = v.decode(p.text, j);
-                if (v.isControl(d.cp) and d.cp != '\t') return p.fail(.@"control-character", j, "raw control character U+{X:0>4} in a block string: write it as an escape", .{d.cp});
+                if ((v.isControl(d.cp) and d.cp != '\t') or v.isLineSeparator(d.cp)) return p.fail(.@"control-character", j, "raw control character U+{X:0>4} in a block string: write it as an escape", .{d.cp});
                 if (v.isBidi(d.cp)) return p.fail(.@"bidi-control", j, "raw bidirectional control U+{X:0>4} in a block string: write it as an escape", .{d.cp});
                 try p.chars.appendSlice(p.gpa, p.text[j .. j + d.len]);
                 j += d.len;

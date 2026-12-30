@@ -172,6 +172,10 @@ runs the schema's rules through every binding's engine.
 <!-- rule: time.host.native-opt-in -->
 Every binding accepts the same values: the whole range of the rules, in every
 type. How a program holds them is the binding's choice (spec §13.4).
+By default it keeps the spelling too, as encoding gives back an equal haus
+value (spec §13.4, §15): `.250` and `.25`, or `Z` and `+00:00`, are different
+haus values. A native type that drops the difference is an opt-in codec, or is
+kept together with the text.
 Some native types, such as JavaScript's Temporal, Go's `time.Time` and
 `java.time`, hold the whole range. Others, such as Python's `datetime` and
 .NET's `DateTime`, start at the year 1, and an offset can move an instant

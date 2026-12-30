@@ -493,7 +493,10 @@ theorem variant_step {n : Nat} (h : CasesOk n) : VariantOk (n + 1) := by
     have := hu.grown.paid
     simp only [TNode.weight, e]; omega
   split
-  · exact Gives.bind ((Reads.adv t).mono fun _ u hu => key u (ht.trans hu))
+  · refine Gives.bind ((Reads.adv t).mono fun _ u hu => Gives.bind ((isNext_reads _ u).mono fun _ v hv => ?_))
+    split
+    · trivial
+    · exact key v ((ht.trans hu).trans hv)
   · exact key t ht
 
 /-- After `isNext c` said yes, `adv 1` reads `c`. -/
@@ -711,7 +714,9 @@ theorem items_parsed (n : Nat) : ∀ (k : Nat) (f : File) (s : St), f.Parsed →
     split
     · trivial
     split
-    · exact Gives.after fun _ _ => Gives.after fun i _ => ih _ _ hf
+    · split
+      · trivial
+      · exact Gives.after fun _ _ => Gives.after fun i _ => ih _ _ hf
     split
     · exact Gives.after fun _ _ => Gives.bind ((fnDef_def _ _ _).mono fun d _ hd => ih _ _ (push d hd))
     split

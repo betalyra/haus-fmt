@@ -157,7 +157,8 @@ export class ItemStreamReader<T> {
   /**
    * Adds the values completed in the buffer to `out`. The scan passes over what may hold a comma or a bracket that
    * means nothing (strings, comments), and stops where it can't go on: a line break in a string, text after an
-   * opening `"""`, a bracket that doesn't close the open one (spec §6, "Items"). The item ends there, with an error.
+   * opening `"""`, a bracket that doesn't close the open one, the `#haus` of a later version at the start of the stream
+   * (spec §6, "Items"). The item ends there, with an error.
    */
   private scanBuffer(final: boolean, out: T[]): void {
     // Is the character `n` positions ahead available (or will it never come)?
@@ -201,6 +202,8 @@ export class ItemStreamReader<T> {
             out.push(this.cut())
             continue
           }
+          // A stream of a later version (spec §10): nothing after its `#haus` is read by this one's rules.
+          if (c === "s" && this.origin.line === 1 && this.origin.offset <= 1 && this.doneLength + this.i === 4 && this.scanned(this.i + 1) === "#haus") this.endEarly()
           // Only whether the word before a quote is `x` matters: two characters of it are enough.
           this.word = /[A-Za-z0-9_]/.test(c) ? (this.word + c).slice(0, 2) : ""
           this.i++

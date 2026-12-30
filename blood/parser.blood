@@ -83,7 +83,7 @@ priv fn describe_at(c: Cursor, data: [u8]) -> str {
         return "the end of the input"
     }
     let cp = utf8_decode(data, c.pos)
-    if is_control(cp) || is_bidi(cp) || cp == 0x2028 || cp == 0x2029 || cp == 0xFEFF {
+    if is_control(cp) || is_bidi(cp) || is_separator(cp) || cp == 0xFEFF {
         let out = std.bytes.Bytes.new()
         out.push_str("U+")
         out.push_hex(cp.to_u64(), 4, .Upper)
@@ -115,6 +115,8 @@ priv fn skip_comment_char(mut c: Cursor, data: [u8]) fails { Error } {
         c.adv1()
     } else if is_control(cp) {
         fail Error.at("control-character", c.line, c.col, "raw control character in a comment")
+    } else if is_separator(cp) {
+        fail Error.at("control-character", c.line, c.col, "raw line or paragraph separator in a comment")
     } else if is_bidi(cp) {
         fail Error.at("bidi-control", c.line, c.col, "raw bidirectional control in a comment")
     } else {
@@ -283,6 +285,9 @@ priv fn push_checked_char(mut c: Cursor, data: [u8], mut out: std.bytes.Bytes, w
     let cp = utf8_decode(data, c.pos)
     if is_control(cp) {
         fail Error.at("control-character", c.line, c.col, "raw control character in ${what}")
+    }
+    if is_separator(cp) {
+        fail Error.at("control-character", c.line, c.col, "raw line or paragraph separator in ${what}")
     }
     if is_bidi(cp) {
         fail Error.at("bidi-control", c.line, c.col, "raw bidirectional control in ${what}")

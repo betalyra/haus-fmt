@@ -116,11 +116,11 @@ func hasRulesField(manifest string) bool {
 // maxName is the longest package name (spec §13.3).
 const maxName = 214
 
-// isPackageName reports whether name is @org/name in lowercase (spec
-// §13.3).
+// isPackageName reports whether name is @org/name in lowercase, neither part
+// with a '.' at its end (spec §13.3).
 func isPackageName(name string) bool {
 	segment := func(s string) bool {
-		if s == "" || !isLower(s[0]) && !isDigit(s[0]) {
+		if s == "" || !isLower(s[0]) && !isDigit(s[0]) || s[len(s)-1] == '.' {
 			return false
 		}
 		for i := 0; i < len(s); i++ {

@@ -184,7 +184,7 @@ extension SchemaLoader {
 
 // ── the batch runner ────────────────────────────────────────────
 
-/// A rules file of a batch runner (spec/rules.md Appendix A), loaded: read
+/// A rules file of a batch runner (test-suite/rules/formats.md, Appendix A), loaded: read
 /// as a package's `schema.haus`, with its imports read for their syntax
 /// only, and the rest of core §14 left out.
 @_spi(RuleRunner)

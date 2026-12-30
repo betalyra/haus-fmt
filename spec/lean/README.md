@@ -181,6 +181,8 @@ imports. A schema that doesn't load is `error CODE`.
 | `Dec.int?_iff` (Proofs/Literals) | The integer a program has for a number literal is the one its value is equal to, however it is written: `1.0` and `1` are one literal |
 | `Op.interval_sound` (Proofs) | `+`, `-` and unary minus stay in the interval loading computes |
 | `read_pieces`, `held_le` (Stream.Bytes) | The stream reader's answer doesn't depend on the pieces; it holds at most the text limit and one character |
+| `read_directive` (Stream.Bytes) | For every text limit of at least 4 characters, a stream that starts with `#haus`, after a byte order mark or none, gives no value and `version-directive` at the `#`, whatever bytes follow and however it is cut (spec §6, §10) |
+| `loadRule_ambiguous` (Proofs/ErrorOrder) | Ambiguity first (`rules.md` §8.2): when steps 1 to 4 of a type's rule pass and a pattern of any of its clauses is ambiguous in its expansion (§5.5), loading the rule fails in step 5, never with `rule-too-large`. The code is `rule-invalid`, or that of the model's check on itself that a pattern is well formed (`patAuto`), which never comes for a pattern that was read, but that is not proven |
 | `fitText_ok` (Layout/Limit), `parseText_format_pretty` (Layout/FormatRoundTrip) | What a formatter gives is within the text limit, else it fails with `text-too-long`, so a reader with the same limit reads the same values back |
 | `parseText_correct` (Correct) | A text given whole is read exactly when it is within the text limit and the grammar describes it |
 
@@ -262,8 +264,9 @@ gone or rests on more than `propext`, `Classical.choice` and `Quot.sound`.
 The theorems of "The rule language" below about `load`, kinds, sized
 evaluation, captures and length first, and those of `Haus/SchemaFile` about
 finitely many instances and decoding, are about the earlier definitions
-(`Haus.RuleLang.load`, `Haus.SchemaFile.load`), which are unchanged and
-still build, with the limits they had; the runners no longer use them.
+(`Haus.RuleLang.load`, `Haus.SchemaFile.load`), which follow the spec's
+syntax and checks but keep the limits they had; the runners no longer use
+them.
 
 ## What is proven
 
@@ -274,6 +277,7 @@ possible input):
 |---|---|
 | `File.noBidi` (A1) | It contains no raw bidi control character, anywhere |
 | `File.controls` (A2) | Its only control characters are tab, LF and CR |
+| `File.noLineSep` (A2) | It contains no raw U+2028 or U+2029, at which some editors start a new line: no text after one, in a comment say, can look like data. The parser accepts no other file (`parse_noLineSep`) |
 | `File.crlf` (A2) | Every CR is directly followed by LF: no lone carriage returns |
 | `File.uniqueKeys` (A3) | Every record in it, at any depth, has unique keys |
 | `File.bounded` (A4) | Every value is within the limits: depth, numbers, strings, byte strings, record keys and tags |
@@ -336,8 +340,8 @@ its buffer.
 | Theorem | Says |
 |---|---|
 | `readL_memory` | After any chunks, the buffer holds at most `maxValueLength + 3 + c` characters, `c` the longest chunk, whatever the stream's length; between chunks a reader that goes on holds at most `maxValueLength + 3` (the current value, a byte order mark, two characters of lookahead) |
-| `stop_sound` | If after some chunks the current value is over the limit, then whatever follows, `readWith` gives the values of the pieces already found, then their first error or `value-too-long` at the start of the current value (`stopWith`): stopping there loses nothing. A spec change that needs more memory (not counting the text after the last comma when it holds no value, strict mode before the value limit, `value-too-long` placed elsewhere than the value's start) breaks it |
-| `readL_correct` | The limited reader is `Buf.push` on a first part of the chunks: stopped as in `stop_sound`, or it read them all and finishing gives `split` |
+| `stop_sound` | If after some chunks the current value is over the limit, then whatever follows, `readWith` gives the values of the pieces already found, then their first error or `value-too-long` at the start of the current value (`stopWith`): stopping there loses nothing. (A stream that starts with `#haus` gives `version-directive` instead, and what was read tells which it is: `startsLater_known`.) A spec change that needs more memory (not counting the text after the last comma when it holds no value, strict mode before the value limit, `value-too-long` placed elsewhere than the value's start) breaks it |
+| `readL_correct` | The limited reader is `Buf.push` on a first part of the chunks: stopped as in `stop_sound`, or at a `#haus`, or it read them all and finishing gives `split` |
 
 Not covered: the bindings' own code and constant factors (the benchmarks'
 doubling tests are for that), and bit-level costs of big numbers (a hex
@@ -506,6 +510,7 @@ apply it.
 | `readWith_valid` | For a text `parse` accepts: `text-too-long` exactly when some value's characters exceed the limit (`Fits`), else `stream-truncated` exactly when in strict mode a value follows the last top-level comma (`Terminated`), else no error; the values are the first values of the whole text, all of them without an error |
 | `readWith_correct` | The reader returns `vs` without an error exactly when `parse` accepts the whole text with `vs`, every value fits, and in strict mode the stream is terminated |
 | `readWith_eq_read` | Within the limit and not strict, it is `read` |
+| `readWith_directive` | A stream that starts with `#haus` (after a byte order mark or none), with a limit of at least 4: no value and `version-directive` at the `#` of its first item, however long that is |
 
 Not modelled: UTF-8 decoding and error positions.
 
@@ -780,7 +785,9 @@ directory), so the suite's cases with a `Mode` entry are not run.
 The entry file (§13.3, "Identity"): after the root option, the names on its
 path from the root must be path names as an import spells them
 (`entryNameFault`, checked in `baseRes`: `import-not-found` before it is
-read). A package's `schema.haus` as the entry file (its directory lists
+read). A relative import that reaches a file with the entry file's id,
+`order.schema.haus` beside an entry file `order`, is an `import-cycle` once
+the file is found, before it is read (`isEntry`). A package's `schema.haus` as the entry file (its directory lists
 `package.haus`, `entryPkgDir`) is loaded as that package's copy
 (`entryTarget`): its manifest is read, it imports no files, and it is one of
 the schema's packages, given by its directory (`withEntry`): a copy of its
@@ -811,6 +818,7 @@ time, with Hoare-style triples for the resolver's monad (`Run.lean`) and
 | `resolveIn_walk`, `resolveIn_walk_error` | The result doesn't depend on the order the imports of each file are walked in (`Walk`): a run that succeeds succeeds in every order with the same packages, one that fails fails in every order (R3, F4; the error code may differ; `Walk.lean`) |
 | `load_good`, `load_sim` | A successful run's finished targets pass their checks as properties of the tree and import only targets finished before them (`Done.lean`); a run in another order stays below such a state and never fails (R3, `Walk.lean`) |
 | `load_cnt`, `CntE.not_refused` | What a run counts is what the targets it starts say (`foot`, a property of the tree), all of it for those it finishes; so a run that starts only what a successful run finished is within the limits of all files together too, in any order (R3, `Together.lean`) |
+| `one_id_one_file` | Two different files outside packages that a successful run loads, the entry file and what relative imports reach, never have the same id (`fileId`), in a tree whose names are not empty and have no `/` (`Tree.Named`, `Ids.lean`) |
 | `resolveIn_addFolders`, `resolveIn_folders` | Adding folders of packages never turns a successful result into a different one: the same packages, or an error; for any settings with more folders and everything else the same (`MoreFolders`), in any walk orders (R6, F2; `Folders.lean`) |
 | `givenPackages_ok`, `load_reach`, `load_wider` | The packages given are exactly those of the directories and folders given; every target a run finishes is reached from the root; two successful loads, the second with more packages in folders (`Wider`: the same packages given by directory), make the same packages (R6) |
 

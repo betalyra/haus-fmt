@@ -1,4 +1,4 @@
-//! The batch runner of the rule language (spec/rules.md, Appendix A), on
+//! The batch runner of the rule language (test-suite/rules/formats.md, Appendix A), on
 //! haus-fmt-schema's rules: the conformance suite (test-suite/rules) and the
 //! differential rule fuzzer (fuzz/src/rule-diff.ts) run it.
 //!

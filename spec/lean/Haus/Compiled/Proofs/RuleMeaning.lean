@@ -427,6 +427,7 @@ theorem placeRule_ok {T : Types} {unit k : Nat} {td : TypeDef} {r : Rule} {t t' 
         | none => rw [ha] at hr; exact (badRule_bind hr).elim
         | some cc =>
           rw [ha] at hr
+          replace hr := badRule_ite hr
           obtain ⟨bs, s2, k2, hr⟩ := bind_ok hr
           obtain ⟨rfl, rfl⟩ := pure_ok hr
           have hcc : T.case? k b.tag = some cc := (Option.filter_eq_some_iff.mp ha).1
@@ -494,10 +495,8 @@ theorem patClause_data {env : Env} {sc : SClause} {r : Array Matcher × Std.Hash
   unfold patClause at h
   dsimp only at h
   obtain ⟨⟨a, b, c⟩, t1, h1, h2⟩ := bind_ok h
-  obtain ⟨_, t2, h3, h4⟩ := bind_ok h2
-  obtain ⟨_, rfl⟩ := pure_ok h4
-  have e1 : t1.data = t.data := by
-    rw [← Array.forIn_toList] at h1
+  obtain ⟨_, rfl⟩ := pure_ok h2
+  · rw [← Array.forIn_toList] at h1
     refine forIn_data (fun it st s r s' hr => ?_) _ _ _ _ _ h1
     obtain ⟨_, s1, k1, k2⟩ := bind_ok hr
     have e := tick_ok k1
@@ -515,14 +514,31 @@ theorem patClause_data {env : Env} {sc : SClause} {r : Array Matcher × Std.Hash
       | tag _ _ _ =>
         rw [hcl] at k4
         obtain ⟨_, rfl⟩ := pure_ok (badRule_ite k4); exact e2
-  have e2 : t2.data = t1.data := by
-    have key : ∀ {β : Type} {l : List (Nat × Nat)} {f : Nat × Nat → PUnit → RM (ForInStep PUnit)} {b b' : PUnit} {s s' : LoadSt FileSt},
-        (∀ a b s r s', f a b s = .ok r s' → s'.data = s.data) → (forIn l b f : RM PUnit) s = .ok b' s' → s'.data = s.data := by
-      intro β l f b b' s s' hf h; exact forIn_data hf _ _ _ _ _ h
-    rw [Std.HashMap.forIn_eq_forIn_toList] at h3
-    refine key (β := Unit) (fun a b s r s' hr => ?_) h3
-    obtain ⟨_, rfl⟩ := pure_ok (tooLarge_ite hr); rfl
-  exact e2.trans e1
+
+/-- Step 6 leaves the tables alone, and passes only when the tag takes no more steps for each character than the limit. -/
+theorem ownSteps_ok {rule : TRule} {unit : Nat} {cs : Array Clause} {t t' : LoadSt FileSt} {u : Unit} (h : ownSteps rule unit cs t = .ok u t') :
+    t'.data = t.data ∧ ((∃ p m o, Clause.tag p m o ∈ cs) → rule.tagSteps ≤ maxSteps) := by
+  unfold ownSteps at h
+  obtain ⟨_, t1, h1, h2⟩ := bind_ok h
+  obtain ⟨_, rfl⟩ := pure_ok h2
+  rw [← Array.forIn_toList] at h1
+  have key := forIn_mem (Inv := fun pre (_ : PUnit) (s : LoadSt FileSt) => s.data = t.data ∧ ((∃ p m o, Clause.tag p m o ∈ pre) → rule.tagSteps ≤ maxSteps))
+    (fun pre c _ b s r s' ⟨i1, i2⟩ hr => by
+      cases c with
+      | case b conds off =>
+        obtain ⟨rfl, rfl⟩ := pure_ok (tooLarge_ite hr)
+        refine ⟨_, rfl, i1, fun ⟨p, m, o, hm⟩ => i2 ⟨p, m, o, ?_⟩⟩
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hm
+        · cases List.mem_singleton.mp hm
+      | tag p m o =>
+        have hle : rule.tagSteps ≤ maxSteps := by
+          by_cases hc : rule.tagSteps > maxSteps
+          · dsimp only at hr; rw [ite_eq_left hc] at hr; obtain ⟨_, _, hr, _⟩ := bind_ok hr; cases hr
+          · omega
+        obtain ⟨rfl, rfl⟩ := pure_ok (tooLarge_ite hr)
+        exact ⟨_, rfl, i1, fun _ => hle⟩) ⟨rfl, by simp⟩ h1
+  exact ⟨key.1, fun ⟨p, m, o, hm⟩ => key.2 ⟨p, m, o, Array.mem_toList_iff.mpr hm⟩⟩
 
 theorem finish_data {c : CSt} {items : Array CItem'} {Ms : Array Matcher} {named : Array Nat} {takes : (Nat → Option Nat) → Takes} {cl : RClause} {t t' : LoadSt FileSt}
     (h : finish c items Ms named takes t = .ok cl t') : t'.data = t.data := by
@@ -574,10 +590,12 @@ theorem caseOps_le {l : List SClause} {m : Nat} (h : ∀ sc ∈ l, (∃ b cs o, 
 structure RuleParts (D : FileSt) (env : Env) (callN : String → List Inl → Inl) (T : Types) (k : Nat) (r : Rule) (R : TRule) : Prop where
   root : ∃ closed ms, T.nodes[T.defs[k]!.root]! = .variant closed ms
   apart : r.clauses.toList.Pairwise Apart
+  /-- Step 6 for the tag; the steps for an argument are compared with those of the types inside (`stepsOk`). -/
+  tagSteps : (∃ p m o, Clause.tag p m o ∈ r.clauses) → R.tagSteps ≤ maxSteps
   made : ∃ (compiled : List SClause) (st : TRule × Array Nat), compiled.map (·.clause) = r.clauses.toList ∧
     (∀ sc ∈ compiled, ClauseBinds T k sc.clause sc.binds ∧ ClauseMeans D callN sc ∧ sc.st.P.unfit = none) ∧
     (tagOps compiled ≤ maxTagOps ∧ caseOps compiled ≤ maxCaseOps) ∧ Added D env ({ d := k, ops := R.ops }, #[]) compiled st ∧
-    R.ops = max (tagOps compiled) (caseOps compiled) ∧ R.tag = st.1.tag ∧ R.cases = st.1.cases ∧ R.args = st.1.args
+    R.ops = max (tagOps compiled) (caseOps compiled) ∧ R.tag = st.1.tag ∧ R.cases = st.1.cases ∧ R.args = st.1.args ∧ R.tagSteps = st.1.tagSteps
 
 theorem addClause_data {env : Env} {st st' : TRule × Array Nat} {sc : SClause} {t t' : LoadSt FileSt} (h : addClause env st sc t = .ok st' t') : t'.data = t.data := by
   unfold addClause at h
@@ -687,7 +705,9 @@ theorem loadRule_parts {env : Env} {callN : String → List Inl → Inl} {T : Ty
               · exact g2 x hx⟩
       exact fun sc hsc => (key _ _ hun).2 sc (Array.mem_toList_iff.mpr hsc)
     obtain ⟨st, t6, h6, h⟩ := bind_ok h
+    obtain ⟨_, t7, h7, h⟩ := bind_ok h
     obtain ⟨rfl, rfl⟩ := pure_ok h
+    obtain ⟨e7, hts⟩ := ownSteps_ok h7
     rw [← Array.forIn_toList] at h6
     have k6 := forIn_mem (Inv := fun pre (st : TRule × Array Nat) (s : LoadSt FileSt) => s.data = t2.data ∧
         Added t2.data env ({ d := k, ops := max (tagOps compiled.toList) (caseOps compiled.toList) }, #[]) pre st) (fun pre sc hsc st s x s' ⟨i1, i2⟩ hr => by
@@ -695,8 +715,8 @@ theorem loadRule_parts {env : Env} {callN : String → List Inl → Inl} {T : Ty
       obtain ⟨rfl, rfl⟩ := pure_ok hr
       exact ⟨_, rfl, (addClause_data k1).trans i1, .snoc i2 i1 k1⟩) ⟨n1, by unfold tagOps caseOps; rw [Array.foldl_toList, Array.foldl_toList]; exact .nil⟩ h6
     obtain ⟨o1, o2⟩ := k6
-    rw [o1]
-    refine ⟨m1, m2, m3, o2.d, hroot, hap, compiled.toList, st, n2, fun sc hsc => ?_, ⟨tagOps_le fun sc hsc hc => ?_, caseOps_le fun sc hsc hc => ?_⟩, by rw [o2.ops]; exact o2, o2.ops, rfl, rfl, rfl⟩
+    rw [e7, o1]
+    refine ⟨m1, m2, m3, o2.d, hroot, hap, hts, compiled.toList, st, n2, fun sc hsc => ?_, ⟨tagOps_le fun sc hsc hc => ?_, caseOps_le fun sc hsc hc => ?_⟩, by rw [o2.ops]; exact o2, o2.ops, rfl, rfl, rfl, rfl⟩
     obtain ⟨g1, g2, g3⟩ := n3 sc (Array.mem_toList_iff.mp hsc)
     · exact ⟨g1, g3, g2.1 (hunf sc (Array.mem_toList_iff.mp hsc))⟩
     · obtain ⟨p, m, o, hc⟩ := hc
@@ -709,7 +729,7 @@ theorem loadRule_parts {env : Env} {callN : String → List Inl → Inl} {T : Ty
 /-- **The rule of a type means what is written**: each of its clauses does (`ClauseIn`). -/
 theorem RuleParts.means {D : FileSt} {env : Env} {callN : String → List Inl → Inl} {T : Types} {k : Nat} {r : Rule} {R : TRule}
     (h : RuleParts D env callN T k r R) : ∀ c ∈ r.clauses, ClauseIn D env callN R c := by
-  obtain ⟨compiled, st, n2, n3, _, ha, _, r1, r2, _⟩ := h.made
+  obtain ⟨compiled, st, n2, n3, _, ha, _, r1, r2, _, _⟩ := h.made
   have key : ∀ {pre : List SClause} {st0 st : TRule × Array Nat}, Added D env st0 pre st → (∀ sc ∈ pre, sc ∈ compiled) →
       (pre.map (·.clause)).Pairwise Apart → ∀ sc ∈ pre, ClauseIn D env callN st.1 sc.clause := by
     intro pre st0 st ha
@@ -918,7 +938,7 @@ theorem loadTypeRule_means {T : Types} {own0 : Own} {u : Nat} {file : File} {ski
           exact ⟨m, hm.move a2 a1.file a1.sem (fun _ _ => rfl) fun i hi => strOf_le a2 hi⟩
         · rcases Array.mem_push.mp hR' with hR' | rfl
           · exact (h.rules R' hR').more a2 _
-          · subst a5; exact ⟨ds, d, r, _, t1.data, List.prefix_rfl, hd, .refl _, ⟨a4.root, a4.apart, a4.made⟩⟩
+          · subst a5; exact ⟨ds, d, r, _, t1.data, List.prefix_rfl, hd, .refl _, ⟨a4.root, a4.apart, a4.tagSteps, a4.made⟩⟩
         · rcases Array.mem_push.mp hR' with hR' | rfl
           · exact fun a ha => Nat.le_trans (h.covered R' hR' a ha) (hown.1 _)
           · intro a ha
@@ -1015,7 +1035,7 @@ theorem loadRules_parts {T : Types} {u : Nat} {file : File} {skip : Std.HashSet 
   intro R hR
   obtain ⟨R', hR', rfl⟩ := Array.mem_map.mp hR
   obtain ⟨pre, d, r, env, D, g1, g2, g3, g4⟩ := hd.rules R' hR'
-  exact ⟨pre, d, r, env, D, g1, g2, fun i S hS => g3.psets i S hS, ⟨g4.root, g4.apart, g4.made⟩⟩
+  exact ⟨pre, d, r, env, D, g1, g2, fun i S hS => g3.psets i S hS, ⟨g4.root, g4.apart, g4.tagSteps, g4.made⟩⟩
 
 /--
 **The rules of a file mean what is written** (rules.md §6.4, §7.2, §9.4).

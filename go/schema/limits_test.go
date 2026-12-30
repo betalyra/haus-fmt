@@ -54,6 +54,29 @@ func writeText(t *testing.T, path, text string) {
 	writeFiles(t, filepath.Dir(path), map[string]string{filepath.Base(path): text})
 }
 
+// A file with the entry file's id is the entry file itself, import-cycle: it
+// is found, but not read (spec §13.3, "Identity").
+func TestEntryFileAgain(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"large": "import ./large (L)\ntype A = L", "large.schema.haus": strings.Repeat(" ", MaxFile+1),
+		"broken": "import ./a (L)\ntype A = L", "a.schema.haus": "import ./broken (B)\ntype L = B", "broken.schema.haus": "type",
+		"dir": "import ./dir (L)\ntype A = L", "dir.schema.haus/x": "",
+		"x.haus": "import ./x (X)\ntype A = X", "x.schema.haus": "type X = Int",
+		"dot.": "type A = Int", // no name ends in a dot, the entry file's neither
+		"link": "import ./link (L)\ntype A = L",
+	})
+	want := map[string]haus.ErrorCode{"large": haus.CodeImportCycle, "broken": haus.CodeImportCycle,
+		"dir": haus.CodeImportNotFound, "x.haus": "", "dot.": haus.CodeImportNotFound}
+	if os.Symlink("x.schema.haus", filepath.Join(dir, "link.schema.haus")) == nil {
+		want["link"] = haus.CodeImportNotFound
+	}
+	for entry, code := range want {
+		_, err := Load(filepath.Join(dir, entry))
+		wantCode(t, entry, err, code)
+	}
+}
+
 // The texts of a build are at most MaxTexts bytes together: read from files,
 // given as plain data, or the values of packages.
 func TestTextsTogether(t *testing.T) {

@@ -28,6 +28,14 @@ elab "#rests_on_lean " names:ident* : command => do
 #rests_on_lean
   Haus.parse_correct Haus.RoundTrip.parse_canonical Haus.RoundTrip.canonical_eq_iff Haus.Linear.parseC_cost
 
+-- No raw control character but tab, LF and CR, no separator that an editor starts a line at, no bidi control.
+#rests_on_lean
+  Haus.Grammar.File.noLineSep Haus.parse_noLineSep Haus.parse_controls Haus.parse_noBidi
+
+-- Streams: one that starts with `#haus` ends there, whatever follows and however it is cut.
+#rests_on_lean
+  Haus.Stream.Bytes.read_directive Haus.Stream.Bytes.read_pieces Haus.Stream.readWith_directive Haus.Stream.readWith_correct Haus.Stream.readL_correct
+
 -- JSON text: counted before it is parsed, it reads back, and an error has a place in it; what is made faster gives the same results.
 #rests_on_lean
   Haus.JSON.parse_write_iff Haus.JSON.parseText_too_long Haus.JSON.parse_error_within Haus.JSON.overLimit_none Haus.numberPrefix_eq_fast Haus.Built.num_eq
@@ -71,9 +79,11 @@ elab "#rests_on_lean " names:ident* : command => do
 -- The compiled schema: what its rules mean, and what checking takes.
 #rests_on_lean
   Haus.Compiled.loadRules_counts Haus.Compiled.loadRules_means Haus.Compiled.loadRules_decides
+  Haus.Compiled.loadRule_ambiguous
   Haus.Compiled.takes_nests Haus.Compiled.stdOk Haus.Compiled.Schema.decode_within Haus.Compiled.decode_text_within Haus.Packages.loadAll_within
 
 -- Resolving imports: within the limits of all a build's files, the same in every order, with more folders or an error, blind to other files.
 #rests_on_lean
   Haus.Packages.texts_le Haus.Packages.entries_le Haus.Packages.count_le Haus.Packages.reads_nodup Haus.Packages.reads_allowed
   Haus.Packages.resolveIn_walk Haus.Packages.resolveIn_walk_error Haus.Packages.resolveIn_addFolders Haus.Packages.resolveIn_other_files
+  Haus.Packages.one_id_one_file

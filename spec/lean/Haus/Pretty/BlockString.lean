@@ -111,7 +111,7 @@ def unicode (c : Char) : Text := ['\\', 'u', '{'] ++ (Nat.toDigits 16 c.toNat).m
 def blockChar (c : Char) : Text :=
   if c = '\\' then ['\\', '\\']
   else if c = '\r' then ['\\', 'r']
-  else if (isRawControl c && c != '\t') || isBidi c || isLineSep c then unicode c
+  else if (isRawControl c && c != '\t') || isBidi c then unicode c
   else [c]
 
 /-- A character of a line, followed in the line by `r`. -/

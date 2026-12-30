@@ -90,7 +90,7 @@ func withUTF8<T, E: Error>(_ text: String, _ body: (Bytes) throws(E) -> T) throw
 
 /// A parser over one complete text. It reads bytes by index; the text is
 /// valid UTF-8 (checked first), so multi-byte characters only need a look
-/// where they could be a control or bidi character. It doesn't recurse: the
+/// where they could be a control, line-separator or bidi character. It doesn't recurse: the
 /// containers being read are on a stack of their own (``value()``).
 struct Parser {
     let b: Bytes
@@ -168,17 +168,17 @@ struct Parser {
 
     /// The code for a character at `i` that may not appear raw where it is
     /// (spec §4): a control character other than tab and line feed, a
-    /// carriage return not followed by a line feed, or a bidi control. Nil
-    /// for any other character.
+    /// carriage return not followed by a line feed, a line or paragraph
+    /// separator, or a bidi control. Nil for any other character.
     func rawCharacterCode(at i: Int) -> HausError.Code? {
         switch b[i] {
         case ASCII.tab, ASCII.lf: return nil
         case ASCII.cr: return byte(i + 1) == ASCII.lf ? nil : .loneCarriageReturn
         default:
             switch special(at: i, in: b) {
-            case .control, .c1: return .controlCharacter
+            case .control, .c1, .lineSeparator: return .controlCharacter
             case .bidi: return .bidiControl
-            case .quote, .backslash, .lineSeparator, nil: return nil
+            case .quote, .backslash, nil: return nil
             }
         }
     }
@@ -189,7 +189,7 @@ struct Parser {
         case .loneCarriageReturn: fail(i, code, "a carriage return not followed by a line feed")
         case .bidiControl:
             fail(i, code, "a raw bidirectional control character, \(describeCharacter(at: i, in: b)), \(place)")
-        default: fail(i, code, "a raw control character, \(describeCharacter(at: i, in: b)), \(place)")
+        default: fail(i, code, "\(rawControlName(at: i, in: b)), \(describeCharacter(at: i, in: b)), \(place)")
         }
     }
 
@@ -552,11 +552,9 @@ struct Parser {
                 decoded += b[plain..<at]
                 i = try escape(at: at, into: &decoded)
                 plain = i
-            case .lineSeparator:
-                i = at + special.width
             case .control(ASCII.lf):
                 throw fail(at, .stringLineBreak, #"a line break in a "…" string: write \n, or use a """ block string"#)
-            case .control, .c1:
+            case .control, .c1, .lineSeparator:
                 // A carriage return in a "…" string is a control character, also
                 // directly before a line feed (spec §4, "Which error").
                 throw rawCharacterError(at, .controlCharacter, "in a string: write it as an escape")

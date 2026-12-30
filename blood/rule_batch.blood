@@ -1,6 +1,6 @@
 namespace haus
 
-// Batch runner for the rules conformance suite (rules.md Appendix A).
+// Batch runner for the rules conformance suite (test-suite/rules/formats.md, Appendix A).
 
 priv fn hex_encode_str(s: str) -> str {
     let data = std.bytes.of_str(s)

@@ -177,18 +177,6 @@ func (o *output) key(k string) {
 	}
 }
 
-// spelling writes a scalar as written in the source, with raw U+2028 and
-// U+2029 escaped, which no layout writes raw (spec §11).
-func (o *output) spelling(text string) {
-	for len(text) > pieceSize && o.err == nil {
-		n := pieceEnd(text)
-		o.b = appendSpelling(o.b, text[:n])
-		o.sync()
-		text = text[n:]
-	}
-	o.b = appendSpelling(o.b, text)
-}
-
 // spaces writes n spaces.
 func (o *output) spaces(n int) {
 	o.b = slices.Grow(o.b, n)

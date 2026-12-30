@@ -174,6 +174,9 @@ func (c *ruleChecker) textFits(text *string, pos int, length bool) *fail {
 		}
 		return nil
 	}
+	if saysNothing(*text) {
+		return c.invalid(pos, "a text (by, otherwise) holds no character other than a space")
+	}
 	if r, ok := unshowable(*text); ok {
 		return c.invalid(pos, "a text (by, otherwise) holds U+%04X: %s", r, notShown)
 	}
@@ -621,18 +624,19 @@ func (c *ruleChecker) typeDef(d int) *fail {
 	if c.laterFail != nil {
 		return c.laterFail
 	}
-	// 5. Patterns, then the steps for each character.
+	// 5. Patterns.
 	for _, cl := range clauses {
 		if f := c.clausePatterns(cl); f != nil {
 			return f
 		}
 	}
+	// 6. Steps for each character.
 	for _, cl := range clauses {
 		if f := c.clauseSteps(cl); f != nil {
 			return f
 		}
 	}
-	// 6. Examples: they are not run.
+	// 7. Examples: they are not run.
 	if f := c.step(r.pos, len(r.examples)); f != nil {
 		return f
 	}
@@ -690,6 +694,7 @@ func (c *ruleChecker) place(d int, clauses []*clauseCheck) *fail {
 	for _, cs := range t.cases {
 		written[cs.tag] = true
 	}
+	tagged := slices.ContainsFunc(clauses, func(cl *clauseCheck) bool { return cl.src.tag })
 	tagClause := false
 	for _, cl := range clauses {
 		if cl.src.tag {
@@ -708,8 +713,12 @@ func (c *ruleChecker) place(d int, clauses []*clauseCheck) *fail {
 			return c.invalid(b.pos, "a second clause for the case %s", quote(b.tag))
 		}
 		written[b.tag] = false
+		ct := vt.caseOf(b.tag)
+		if tagged && ct.payload != payloadNone {
+			return c.invalid(b.pos, "%s has a payload, which the tag clause rejects: its clause is never reached", quote(b.tag))
+		}
 		cl.scope.byName = map[string]int32{}
-		if f := c.fit(cl, b, vt.caseOf(b.tag), 0); f != nil {
+		if f := c.fit(cl, b, ct, 0); f != nil {
 			return f
 		}
 	}
@@ -989,7 +998,7 @@ func (c *ruleChecker) clausePatterns(cl *clauseCheck) *fail {
 	return nil
 }
 
-// clauseSteps is the rest of step 5: what a clause takes by itself for each
+// clauseSteps is step 6 of a clause: what a clause takes by itself for each
 // character of its arguments (§7.5).
 func (c *ruleChecker) clauseSteps(cl *clauseCheck) *fail {
 	cl.steps = make([]int64, len(cl.names))
@@ -1261,9 +1270,8 @@ func (c *ruleChecker) lookupSet(set int32, dom domain) *lookupSet {
 		case domFloat:
 			s.floats = append(s.floats, float64(x.i))
 		default:
-			if n, ok := x.element(); ok { // one beyond 64 bits matches no integer (§6.5)
-				s.ints = append(s.ints, n)
-			}
+			n, _ := x.element() // it fits 64 bits, as the operations checked
+			s.ints = append(s.ints, n)
 		}
 	}
 	slices.Sort(s.ints)

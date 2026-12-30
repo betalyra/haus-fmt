@@ -1,0 +1,2 @@
+// The same in a closed variant: the syntax comes first.
+type A = closed < | >

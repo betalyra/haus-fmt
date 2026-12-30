@@ -1,4 +1,4 @@
-//! The compile report (spec/rules.md Appendix B): what a schema costs to
+//! The compile report (test-suite/rules/formats.md, Appendix B): what a schema costs to
 //! load and its rules to check, for comparing two implementations. It reads
 //! the numbers off the schema: nothing is counted again for it.
 

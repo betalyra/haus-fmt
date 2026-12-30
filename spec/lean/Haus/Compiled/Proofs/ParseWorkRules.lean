@@ -356,9 +356,12 @@ theorem parts_step {n : Nat} (ih : PatsCost n) : ∀ d acc s, Costs 480 620 (par
   intro d acc s
   refine .of fun c A B h => ?_
   unfold parts
-  refine h.use (blank_costs h62) (by omega) (by omega) (by omega) (by omega) (by omega) fun _ t c' h1 _ => h1.get (by omega) (by omega) fun h2 => .test ?_
+  refine h.get (by omega) (by omega) fun h => h.use (blank_costs h62) (by omega) (by omega) (by omega) (by omega) (by omega) fun _ t c' h1 _ => h1.get (by omega) (by omega) fun h2 => .test ?_
   split
-  · refine h2.part (ih.prep d t) (by omega) (by omega) (by omega) (by omega) fun _ _ _ _ => ?_
+  · dsimp only
+    split
+    · exact .expected_bind (by have := h2.err; have := lowWord_le t.rest; have := wordAt_le t.rest; omega)
+    refine h2.part (ih.prep d t) (by omega) (by omega) (by omega) (by omega) fun _ _ _ _ => ?_
     ledger h62 with [ih.parts _ _ _]
   · next hn =>
     exact (h2.not (startsPart_no (Bool.eq_false_iff.mpr hn)) (by omega) (by omega) rfl).pure (by omega)
@@ -614,7 +617,8 @@ theorem startsAtom_no {t : Text} (h : startsAtom t = false) : lowWord t ≤ 9 :=
         have h2 := h.2
         unfold Parse.isParamWord at h2
         simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false'] at h2
-        rcases h2 with (h2 | h2) | h2
+        rcases h2 with ((h2 | h2) | h2) | h2
+        · rw [h2]; decide
         · rw [h2]; decide
         · rw [h2]; decide
         · exact reserved_short h2
@@ -1026,7 +1030,8 @@ theorem params_costs : ∀ (n : Nat) (acc : Array String) (s : St), Costs 480 62
             have hp := Bool.eq_false_iff.mpr hp
             unfold Parse.isParamWord at hp
             simp only [Bool.and_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false'] at hp
-            rcases hp with (h2 | h2) | h2
+            rcases hp with ((h2 | h2) | h2) | h2
+            · rw [h2]; decide
             · rw [h2]; decide
             · rw [h2]; decide
             · exact reserved_short h2
@@ -1251,6 +1256,8 @@ theorem items_costs {m : Nat} : ∀ (n : Nat) (f : File) (s : St) (c B : Nat), c
         · exact h.expected (by omega) (by omega)
         · split
           · next h1 =>
+            split
+            · exact .fail_bind (by have := h.err; omega)
             refine h.adv (by decide) (hw _ (by decide) h1) (by omega) (by omega) fun u1 h => h.use importDef_costs (by omega) (by omega) (by omega) (by omega) (by omega) fun i u2 c4 h _ => ?_
             have h1 := h.ok; have h2 := h.err; have h3 := h.len
             refine (items_costs n _ u2 c4 B (by omega)).mono fun f' t c' k6 => ?_

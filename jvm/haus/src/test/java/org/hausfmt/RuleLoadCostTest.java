@@ -163,7 +163,7 @@ class RuleLoadCostTest {
         typed("T", List.of("len(s)" + " + 1".repeat(95) + " > 0")));
     says(ErrorCode.RULE_TOO_LARGE,
         "the tag clause of T takes more than 32 operations for one value (rules.md §7.4)",
-        typed("T", List.of("len(s) > 0")).replace("  where", "  where tag is " + captures + "\n  where"));
+        "type T = < T >\n  by \"t\"\n  where tag is " + captures + "\n  where T: 1 > 0\n  ok T\n  bad U");
     says(ErrorCode.RULE_TOO_LARGE,
         "the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)",
         "type T = < >\n  by \"t\"\n  where tag is upper* \"A\" upper*31\n  ok T\n  bad U");

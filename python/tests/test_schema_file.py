@@ -510,7 +510,7 @@ def test_import_errors() -> None:
     rejects("import ./self (A)", "import cycle", **r)
     rejects("import ./a (A)", "import cycle", **r)
     rejects("import @acme/ids@2 (Id)", "wants major version 2, but version 3.0.1 was found", **r)
-    e = rejects("type X = Int\nimport ./broken (A)", "./broken (1:15): unknown type Nope", **r)
+    e = rejects("// first\nimport ./broken (A)", "./broken (1:15): unknown type Nope", **r)
     assert (e.line, e.column) == (2, 1)  # at the import, with the place in the imported file
     rejects("import ./common (Address)", "no module resolver")
     rejects("import std/money (Money)", "it is the package @haus-fmt/money")

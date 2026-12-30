@@ -664,7 +664,7 @@ pub fn appendString(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allo
             '\n' => try out.appendSlice(gpa, "\\n"),
             '\r' => try out.appendSlice(gpa, "\\r"),
             '\t' => try out.appendSlice(gpa, "\\t"),
-            else => if (v.isControl(d.cp) or v.isBidi(d.cp) or d.cp == 0x2028 or d.cp == 0x2029) {
+            else => if (v.isControl(d.cp) or v.isBidi(d.cp) or v.isLineSeparator(d.cp)) {
                 try out.print(gpa, "\\u{x:0>4}", .{d.cp});
             } else try out.appendSlice(gpa, s[i .. i + d.len]),
         }

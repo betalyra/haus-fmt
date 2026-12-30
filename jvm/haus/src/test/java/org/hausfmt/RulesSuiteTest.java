@@ -13,7 +13,7 @@ import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.TestFactory;
 
 /**
- * The rules conformance suite (test-suite/rules, spec/rules.md Appendix A), in process: every
+ * The rules conformance suite (test-suite/rules, test-suite/rules/formats.md, Appendix A), in process: every
  * section of every {@code cases/*.batch} file through {@link RuleRunner#run}, its output compared
  * line by line with the expected one, as {@code check.ts} compares a runner's.
  */

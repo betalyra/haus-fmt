@@ -2,7 +2,9 @@
 //! TypeScript reference parser (typescript/packages/haus/src/parser.ts).
 
 use crate::keys::Keys;
-use crate::scan::{Special, ident_end, is_bidi, is_control, is_ident, longer, next_special, plain_decimal, shown};
+use crate::scan::{
+    Special, ident_end, is_bidi, is_control, is_ident, is_line_separator, longer, next_special, plain_decimal, shown,
+};
 use crate::{ByteString, ErrorCode as Code, List, Number, Record, SyntaxError as Error, Tag, Text, Value};
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -839,15 +841,11 @@ impl<'a> Parser<'a> {
     /// The plain text of a string from `i`: where it ends, at a quote, a
     /// backslash or the end of the input; an error at a character a string
     /// can't hold raw.
-    fn plain(&self, mut i: usize) -> R<usize> {
-        loop {
-            match next_special(self.src, i) {
-                None => return Ok(self.b.len()),
-                Some((at, Special::Quote | Special::Backslash)) => return Ok(at),
-                // Taken raw (the writers escape them).
-                Some((at, special @ Special::LineSeparator)) => i = at + special.width(),
-                Some((at, Special::Control | Special::C1 | Special::Bidi)) => return Err(self.raw_char_error(at)),
-            }
+    fn plain(&self, i: usize) -> R<usize> {
+        match next_special(self.src, i) {
+            None => Ok(self.b.len()),
+            Some((at, Special::Quote | Special::Backslash)) => Ok(at),
+            Some((at, _)) => Err(self.raw_char_error(at)),
         }
     }
 
@@ -999,7 +997,7 @@ impl<'a> Parser<'a> {
                 if is_bidi(ch) {
                     return Err(self.fail_at(at + i, Code::BidiControl, bidi_message(ch)));
                 }
-                if is_control(ch) {
+                if is_control(ch) || is_line_separator(ch) {
                     return Err(self.fail_at(at + i, Code::ControlCharacter, control_message(ch, "block string")));
                 }
                 i += ch.len_utf8();
@@ -1068,13 +1066,15 @@ impl<'a> Parser<'a> {
         Err(self.fail_at(open, Code::UnterminatedComment, "unterminated block comment"))
     }
 
-    /// Comments are where "Trojan Source" attacks hide reordered text, and where control
-    /// characters (ESC, CSI, NUL) can rewrite what a terminal shows. Allowed: tab, and in
-    /// block comments line breaks (CR only before LF).
+    /// Comments are where "Trojan Source" attacks hide reordered text, where control
+    /// characters (ESC, CSI, NUL) can rewrite what a terminal shows, and where an editor may
+    /// start a line at U+2028 or U+2029. Allowed: tab, and in block comments line breaks (CR
+    /// only before LF).
     fn check_comment(&self, start: usize, end: usize) -> R<()> {
         let text = &self.src[start..end];
         let bad = text.char_indices().find(|&(i, c)| {
             is_bidi(c)
+                || is_line_separator(c)
                 || (is_control(c)
                     && c != '\t'
                     && c != '\n'

@@ -1,5 +1,5 @@
 /**
- * The rules conformance suite (test-suite/rules/, spec/rules.md Appendix A): every section of every `.batch`
+ * The rules conformance suite (test-suite/rules/, test-suite/rules/formats.md, Appendix A): every section of every `.batch`
  * file through the TypeScript batch runner (fuzz/src/rule-runner-ts.ts), its output compared line by line,
  * messages included, by the suite's own harness (test-suite/rules/check.ts). Runs the built package (dist/),
  * which the runner imports.

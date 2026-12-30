@@ -684,6 +684,10 @@ class Operations:
             case InSet(x_):
                 x = yield self.walk(x_, env, calls)
                 number, elements, lookup = self.set_of(e)
+                if x.interval is not None:
+                    for item, value in zip(e.items, elements, strict=True):
+                        if not INT64_MIN <= value <= INT64_MAX:
+                            self.problem(f"the literal {quote(str(Decimal(value)))} doesn't fit 64 bits", item.pos)
                 return self.op("set", (x,), (elements, lookup), number)
             case Logic(op, items):
                 acc = yield self.walk(items[0], env, calls)

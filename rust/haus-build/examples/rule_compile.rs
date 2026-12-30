@@ -1,6 +1,6 @@
 //! The load side of the Roc rule runner (roc/scripts/rule-runner.sh): Roc
 //! loads no schema at run time, so for the batch format of the rule
-//! language (spec/rules.md, Appendix A) this helper runs every load check of
+//! language (test-suite/rules/formats.md, Appendix A) this helper runs every load check of
 //! §8 on each rules file, with haus-fmt-schema as haus-gen does, and writes
 //! the compiled rules for the Roc runner (roc/rules-runner) to check every
 //! case with the Roc rule engine (roc/package/Rules.roc).

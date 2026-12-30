@@ -174,8 +174,9 @@ struct SchemaFailure: Error {
 /// The deepest nesting of type expressions the parser reads (`type-too-deep`).
 let maxTypeNesting = 128
 
-/// The keywords, which are no type parameters.
-let schemaKeywords: Set<String> = ["type", "import", "closed"]
+/// The keywords, which are no type parameters, and `open`, kept for later
+/// versions.
+let schemaKeywords: Set<String> = ["type", "import", "closed", "open"]
 
 /// Whether `w` is a keyword, or a word or built-in character set of the rule
 /// language, none of which is a type parameter (spec/rules.md §3.1).
@@ -248,7 +249,7 @@ struct SchemaParser {
         return SchemaFailure(pos, .schemaSyntax, "expected \(what), found \(found(pos))")
     }
 
-    /// The error for a raw control or bidirectional character at `i` in a
+    /// The error for a raw control, line-separator or bidirectional character at `i` in a
     /// comment (spec §4), or nil.
     func rawCharacter(_ i: Int) -> SchemaFailure? {
         switch s[i] {
@@ -259,12 +260,12 @@ struct SchemaParser {
             return byte(i + 1) == ASCII.lf
                 ? nil : SchemaFailure(i, .loneCarriageReturn, "a carriage return not followed by a line feed")
         default:
-            let (character, name) = s.withUnsafeBufferPointer { b in
-                (special(at: i, in: b), describeCharacter(at: i, in: b))
+            let (character, name, control) = s.withUnsafeBufferPointer { b in
+                (special(at: i, in: b), describeCharacter(at: i, in: b), rawControlName(at: i, in: b))
             }
             switch character {
-            case .control, .c1:
-                return SchemaFailure(i, .controlCharacter, "a raw control character, \(name), in a comment")
+            case .control, .c1, .lineSeparator:
+                return SchemaFailure(i, .controlCharacter, "\(control), \(name), in a comment")
             case .bidi:
                 return SchemaFailure(i, .bidiControl, "a raw bidirectional control character, \(name), in a comment")
             default: return nil
@@ -374,6 +375,10 @@ struct SchemaParser {
         while pos < s.count {
             switch peekWord() {
             case "import":
+                guard f.rules.items.isEmpty else {
+                    throw SchemaFailure(
+                        pos, .schemaSyntax, "the imports come first: move this one before the definitions of the file")
+                }
                 f.imports.append(try importDecl())
             case "fn":
                 f.rules.items.append(.fn(f.rules.fns.count))
@@ -428,7 +433,7 @@ struct SchemaParser {
             if path.hasPrefix("./") || path.hasPrefix("../"), !isFilePath(path) {
                 throw SchemaFailure(
                     start, .schemaSyntax,
-                    "\(quoteForMessage(path)) is not a file path: `..` only at its start, then names that start with a letter, digit, _ or - (./common, ../shared/money)"
+                    "\(quoteForMessage(path)) is not a file path: `..` only at its start, then names that start with a letter, digit, _ or - and don't end in a dot (./common, ../shared/money)"
                 )
             }
         } else {
@@ -728,8 +733,9 @@ struct SchemaParser {
         let t = TypeExpr(.variant, pos: pos, closed: closed)
         try enter(pos)
         try need("<")
-        _ = try symbol("|")
-        if try !symbol(">") {
+        // A `|` before the first entry only: `< | >` is an error.
+        let isEmpty = try symbol("|") ? false : symbol(">")
+        if !isEmpty {
             repeat { try variantEntry(t) } while try another("|", closer: ">", trailing: false)
         }
         depth -= 1

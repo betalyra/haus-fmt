@@ -61,6 +61,7 @@ structure SetOk (D : FileSt) (S : PSet) (key : List (Bool × DNum × Nat)) : Pro
   decs : ∀ d, S.decs.has (lookupSteps key.length) d = true ↔ ∃ i, (true, d, i) ∈ key
   ids : ∀ i, S.ids.has (lookupSteps key.length) i = true ↔ ∃ d, (false, d, i) ∈ key
   strs : ∀ s, S.strs.has (lookupSteps key.length) s = true ↔ ∃ i d, (false, d, i) ∈ key ∧ D.strIds[s]? = some i
+  fits : S.fits = true ↔ ∀ d i n, (true, d, i) ∈ key → d.int? = some n → (RuleLang.Iv.point n).fits = true
 
 /-- What the tables of a file always hold. -/
 structure TabsOk (D : FileSt) : Prop where
@@ -110,7 +111,7 @@ theorem TabsOk.congr {D D' : FileSt} (h : TabsOk D) (h1 : D'.strs = D.strs) (h2 
   rw [h2, h3, h4]
   intro key i hi
   obtain ⟨S, a, b, c⟩ := h.sets key i hi
-  exact ⟨S, a, ⟨b.ints, b.decs, b.ids, by rw [h2]; exact b.strs⟩, c⟩
+  exact ⟨S, a, ⟨b.ints, b.decs, b.ids, by rw [h2]; exact b.strs, b.fits⟩, c⟩
 
 theorem strId_ok {s : String} {t t' : LoadSt FileSt} {i : Nat} (hD : TabsOk t.data) (h : strId s t = .ok i t') :
     TabsOk t'.data ∧ FileLe t.data t'.data ∧ t'.data.strs[i]? = some (s, s.length) ∧ t'.data.fns = t.data.fns := by
@@ -165,7 +166,7 @@ theorem strId_ok {s : String} {t t' : LoadSt FileSt} {i : Nat} (hD : TabsOk t.da
       · cases h; rfl
       · exact hD.len i u n h
     · obtain ⟨S, h1, h2, h3⟩ := hD.sets key i h
-      refine ⟨S, h1, ⟨h2.ints, h2.decs, h2.ids, fun u => ?_⟩, fun d i hk => ?_⟩
+      refine ⟨S, h1, ⟨h2.ints, h2.decs, h2.ids, fun u => ?_, h2.fits⟩, fun d i hk => ?_⟩
       · rw [h2.strs]
         constructor
         · rintro ⟨i, d, a1, a2⟩; exact ⟨i, d, a1, hle.ids _ _ a2⟩
@@ -279,7 +280,13 @@ theorem PSet.of_ok {D : FileSt} (hi : ∀ (s : String) (s' : String) i, D.strIds
     {ls : List ELit} {ks : List (Bool × DNum × Nat)} (h : Keys D ls ks) : SetOk D (.of ls ks) ks := by
   have hl := h.length
   have ln : (setNums ls).length ≤ ks.length := hl ▸ List.length_filterMap_le _ _
-  refine ⟨fun n => ?_, fun d => ?_, fun i => ?_, fun s => ?_⟩
+  refine ⟨fun n => ?_, fun d => ?_, fun i => ?_, fun s => ?_, ?_⟩
+  rotate_left 4
+  · dsimp only [PSet.of]
+    simp only [List.all_eq_true, List.mem_filterMap]
+    constructor
+    · exact fun hf d i n h1 h2 => hf n ⟨d, (keys_nums h d).mpr ⟨i, h1⟩, h2⟩
+    · rintro hf n ⟨d, h1, h2⟩; obtain ⟨i, h3⟩ := (keys_nums h d).mp h1; exact hf d i n h3 h2
   · dsimp only [PSet.of]
     rw [Sorted.has_iff (Nat.le_trans (List.length_filterMap_le _ _) ln), List.mem_filterMap]
     constructor
@@ -346,17 +353,20 @@ theorem setId_ok {ls : Array ELit} {t t' : LoadSt FileSt} {i : Nat} (hD : TabsOk
       exact key a4 d i (by rw [← a3]; simpa using hi)
     dsimp only
     refine ⟨⟨a1.ids, a1.len, fun key' i h => ?_⟩, a2.trans ⟨fun _ _ h => h, fun _ _ h => h, fun i S h => getElem?_push_some h,
-      Nat.le_refl _, fun _ F h => ⟨F, h, rfl, rfl, fun _ h => ⟨h, rfl⟩⟩⟩, ⟨_, ks, Array.getElem?_push_size, ⟨?_, ?_, ?_, ?_⟩, ?_⟩, a5⟩
+      Nat.le_refl _, fun _ F h => ⟨F, h, rfl, rfl, fun _ h => ⟨h, rfl⟩⟩⟩, ⟨_, ks, Array.getElem?_push_size, ⟨?_, ?_, ?_, ?_, ?_⟩, ?_⟩, a5⟩
     · dsimp only at h
       rw [Std.HashMap.getElem?_insert] at h
       split at h
       · next he =>
         rw [beq_iff_eq] at he; subst he; cases h
-        exact ⟨_, Array.getElem?_push_size, ⟨b1.ints, b1.decs, b1.ids, b1.strs⟩, b2⟩
+        exact ⟨_, Array.getElem?_push_size, ⟨b1.ints, b1.decs, b1.ids, b1.strs, b1.fits⟩, b2⟩
       · obtain ⟨S, c1, c2, c3⟩ := a1.sets key' i h
-        exact ⟨S, getElem?_push_some c1, ⟨c2.ints, c2.decs, c2.ids, c2.strs⟩, c3⟩
+        exact ⟨S, getElem?_push_some c1, ⟨c2.ints, c2.decs, c2.ids, c2.strs, c2.fits⟩, c3⟩
     · rw [← a3]; exact b1.ints
     · rw [← a3]; exact b1.decs
+    rotate_left 2
+    · rw [← a3]; exact b1.fits
+    rotate_left 1
     · rw [← a3]; exact b1.ids
     · rw [← a3]; exact b1.strs
     · refine Keys.congr ?_ a4; rfl
@@ -393,7 +403,7 @@ def Reads (sc : Scope) (D : FileSt) (e : Exp) : ENode → RNode → Prop
 theorem HasSet.mono {D D' : FileSt} (h : FileLe D D') (hD : TabsOk D') {ls : Array ELit} {i : Nat}
     (hs : HasSet D ls i) : HasSet D' ls i := by
   obtain ⟨S, key, h1, h2, h3⟩ := hs
-  refine ⟨S, key, h.psets _ _ h1, ⟨h2.ints, h2.decs, h2.ids, fun s => ?_⟩, h3.mono h⟩
+  refine ⟨S, key, h.psets _ _ h1, ⟨h2.ints, h2.decs, h2.ids, fun s => ?_, h2.fits⟩, h3.mono h⟩
   rw [h2.strs]
   constructor
   · rintro ⟨i, d, a, b⟩; exact ⟨i, d, a, h.ids _ _ b⟩

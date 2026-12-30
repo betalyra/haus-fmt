@@ -98,7 +98,7 @@ describe("readSources", () => {
   })
 
   it("a relative import it can't read is reported at the import when compiling", async () => {
-    const root = tree({ "order.schema.haus": "type A = Int\nimport ../outside (X)\n" })
+    const root = tree({ "order.schema.haus": "// the root\nimport ../outside (X)\ntype A = Int\n" })
     const sources = ok(await readSources(join(root, "order.schema.haus")))
     const compiled = Schema.compile(sources)
     expect(compiled._tag).toBe("Failure")

@@ -42,7 +42,7 @@ type checked = {
   warnings : warning list;
   warnings_left_out : int;  (** how many more there are than the 200 that are kept, in all files *)
   cost : Load_cost.t;
-  compile_report : unit -> string list;  (** what the schema costs to load, for tests: the lines of rules.md Appendix B *)
+  compile_report : unit -> string list;  (** what the schema costs to load, for tests: the lines of test-suite/rules/formats.md, Appendix B *)
   rules : (string * Rule_load.tag Rule_eval.rule) list;  (** those of the entry file, by type name *)
 }
 
@@ -160,7 +160,7 @@ let keep_warnings (notices : Graph.notice list) =
   ( List.map (fun (n : Graph.notice) -> (n.unit_, { wcode = n.code; wline = fst n.pos; wcol = snd n.pos; wmessage = n.message () })) kept,
     List.length sorted - List.length kept )
 
-(* ── the compile report (rules.md Appendix B) ── *)
+(* ── the compile report (test-suite/rules/formats.md, Appendix B) ── *)
 
 (* The place of an argument, from the value. *)
 let argument_path (c : Rule_load.clause_cost) (n : Rule_load.bound) =
@@ -343,7 +343,7 @@ let check ?(prefix = "./schema") (parsed : A.file) =
 let check_text ?prefix text = check ?prefix (Schema_parser.parse text)
 let find (c : checked) name = List.assoc_opt name c.defs
 
-(* ── a batch runner's view of a file (rules.md Appendix A) ── *)
+(* ── a batch runner's view of a file (test-suite/rules/formats.md, Appendix A) ── *)
 
 (* The definitions, by place, that name a type or parameter the file doesn't
    define, directly or through the types they name. *)

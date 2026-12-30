@@ -2,8 +2,9 @@ package haus
 
 // Byte classes for the scanners of the parser and the writers. Text is
 // UTF-8, so the characters spec §4 doesn't allow raw are found by their
-// bytes: a C1 control starts with the lead byte c1Lead, a bidi control with
-// bidiLead, and the scanners look closer only at those bytes.
+// bytes: a C1 control starts with the lead byte c1Lead, a bidi control and a
+// line or paragraph separator with bidiLead, and the scanners look closer
+// only at those bytes.
 
 // The UTF-8 bytes of the characters that may not appear raw (spec §4).
 const (
@@ -12,15 +13,19 @@ const (
 	c1Lead   = 0xC2
 	c1Second = 0x9F // the last second byte of a C1 control
 	// bidiLead starts U+2000–U+2FFF. The bidi controls are U+202A–U+202E
-	// (bidiLead 0x80 0xAA–0xAE) and U+2066–U+2069 (bidiLead 0x81 0xA6–0xA9).
+	// (bidiLead 0x80 0xAA–0xAE) and U+2066–U+2069 (bidiLead 0x81 0xA6–0xA9);
+	// the line and paragraph separators are U+2028 and U+2029 (bidiLead 0x80
+	// 0xA8–0xA9).
 	bidiLead = 0xE2
 	del      = 0x7F // DEL, a control character
 )
 
 // rawCharCode returns the code for a character at s[i] that may not appear
 // raw where it is (spec §4): a control character other than tab and line
-// feed, a carriage return not followed by a line feed, or a bidirectional
-// control. It returns "" for any other character.
+// feed, a line or paragraph separator, a carriage return not followed by a
+// line feed, or a bidirectional control. It returns "" for any other
+// character. JSON takes the separators raw, and has a test of its own
+// (rawControl).
 func rawCharCode(s string, i int) ErrorCode {
 	c := s[i]
 	switch {
@@ -40,7 +45,10 @@ func rawCharCode(s string, i int) ErrorCode {
 	case c == bidiLead:
 		if i+2 < len(s) {
 			c1, c2 := s[i+1], s[i+2]
-			if c1 == 0x80 && c2 >= 0xAA && c2 <= 0xAE || c1 == 0x81 && c2 >= 0xA6 && c2 <= 0xA9 {
+			switch {
+			case c1 == 0x80 && (c2 == 0xA8 || c2 == 0xA9):
+				return CodeControlCharacter
+			case c1 == 0x80 && c2 >= 0xAA && c2 <= 0xAE || c1 == 0x81 && c2 >= 0xA6 && c2 <= 0xA9:
 				return CodeBidiControl
 			}
 		}

@@ -1,9 +1,13 @@
 import Haus.Stream.Correct
+import Haus.Stream.Directive
 
 /-!
 # Streams: the value limit and strict mode (spec §6, §7) — design review C4
 
-Two things a stream reader adds to `read` (`Haus.Stream`):
+A stream that starts with `#haus` is one of a later version (§6, §10): its
+item ends at the `s`, so that error comes before the value limit, whatever
+follows (`startsLater`; `Haus.Stream.Bytes.read_directive` is the theorem on
+bytes). For every other stream, two things a stream reader adds to `read` (`Haus.Stream`):
 
 * **The value limit** (§7, the text limit: 16 Mi). A stream reader holds one value
   at a time, and counts its characters from the previous top-level comma (or
@@ -98,12 +102,23 @@ def decodeWith (o : Options) (L : Limits) : Bool → List Text → Res → List 
     if o.strict && x.2.isNone && !x.1.isEmpty then ([], some truncatedError) else x
 
 /--
+Whether the stream `t` starts with `#haus`, after a byte order mark or none,
+and no more characters than the limit stand before the `s`, where the item
+ends (§6).
+-/
+def startsLater (o : Options) (t : Text) : Bool := decide (4 ≤ o.maxValueLength) && "#haus".toList.isPrefixOf (dropBom t)
+
+/--
 **The stream reader with the value limit and strict mode**: the values of
-the text arriving as `chunks`, and the error that ended it, if any.
+the text arriving as `chunks`, and the error that ended it, if any. One that
+starts with `#haus` has the parser's error for that (`version-directive` at
+the `#`, `readWith_directive`), however long its first value is.
 -/
 def readWith (o : Options) (L : Limits) (chunks : List Text) : List Value × Option Error :=
-  let rd := split chunks
-  decodeWith o L true rd.pieces rd.res
+  if startsLater o chunks.flatten then read L chunks
+  else
+    let rd := split chunks
+    decodeWith o L true rd.pieces rd.res
 
 /-! ## What the reader counts and checks -/
 
@@ -131,7 +146,7 @@ def Terminated (L : Limits) (t : Text) : Prop := restValues L true (split [t]).p
 /-! ## Proofs -/
 
 theorem readWith_chunks (o : Options) (L : Limits) (cs : List Text) : readWith o L cs = readWith o L [cs.flatten] := by
-  unfold readWith; rw [split_chunks]
+  unfold readWith; rw [split_chunks, read_chunks]; simp
 
 /-- Any pieces: `decode`'s result, or a stop with one of the two new errors after some of its values. -/
 theorem decodeWith_cases (o : Options) (L : Limits) : ∀ (first : Bool) (ps : List Text) (res : Res),
@@ -213,14 +228,33 @@ values `read` gives.
 theorem readWith_cases (o : Options) (L : Limits) (cs : List Text) :
     readWith o L cs = read L cs ∨
     ∃ e vs, readWith o L cs = (vs, some e) ∧
-      (e.code = .textTooLong ∨ (e.code = .streamTruncated ∧ o.strict = true)) ∧ vs <+: (read L cs).1 :=
-  decodeWith_cases o L true _ _
+      (e.code = .textTooLong ∨ (e.code = .streamTruncated ∧ o.strict = true)) ∧ vs <+: (read L cs).1 := by
+  unfold readWith
+  split
+  · exact .inl rfl
+  · exact decodeWith_cases o L true _ _
+
+/-- A text that `parse` accepts is none of a later version. -/
+theorem startsLater_of_parse (o : Options) {L : Limits} {t : Text} {vs : List Value} (h : parse L t = .ok vs) : startsLater o t = false := by
+  cases hs : startsLater o t with
+  | false => rfl
+  | true =>
+    unfold startsLater at hs
+    simp only [Bool.and_eq_true] at hs
+    have hp := parse_directive L _ (List.isPrefixOf_iff_prefix.mp hs.2)
+    unfold dropBom at hp
+    split at hp
+    · rw [hp.2] at h; cases h
+    · rw [hp.1] at h; cases h
 
 /-- **Within the limit and not strict, it is `read`.** -/
 theorem readWith_eq_read {o : Options} (L : Limits) (cs : List Text) (hs : o.strict = false)
     (hf : Fits o.maxValueLength cs.flatten) : readWith o L cs = read L cs := by
   rw [readWith_chunks, read_chunks]
-  exact decodeWith_eq_decode hs _ _ _ hf
+  unfold readWith
+  split
+  · rfl
+  · exact decodeWith_eq_decode hs _ _ _ hf
 
 theorem all_iff_fits (n : Nat) (t : Text) : (valueLengths t).all (· ≤ n) = true ↔ Fits n t := by
   simp [Fits, List.all_eq_true]
@@ -248,8 +282,14 @@ theorem readWith_valid (o : Options) (L : Limits) (cs : List Text) {vs : List Va
   have hr := (read_correct L [cs.flatten] vs).mpr (by simpa using h)
   rw [readWith_chunks]
   unfold read at hr
-  refine ⟨?_, decodeWith_values hr⟩
+  refine ⟨?_, ?_⟩
+  rotate_left
+  · unfold readWith
+    rw [show startsLater o [cs.flatten].flatten = false by rw [show [cs.flatten].flatten = cs.flatten by simp]; exact startsLater_of_parse o h]
+    exact decodeWith_values hr
   unfold readWith
+  rw [show startsLater o [cs.flatten].flatten = false by rw [show [cs.flatten].flatten = cs.flatten by simp]; exact startsLater_of_parse o h]
+  simp only [Bool.false_eq_true, ↓reduceIte]
   rw [decodeWith_of_ok o L true _ _ vs hr]
   have h1 := all_iff_fits o.maxValueLength cs.flatten
   have h2 := isEmpty_iff_terminated L cs.flatten
@@ -322,6 +362,10 @@ private def countOf (o : Options) (chunks : List String) : Nat :=
 -- The first error in the stream wins.
 #guard codeOf { maxValueLength := 3 } ["1,,1234"] == some "expected-value"
 #guard codeOf { maxValueLength := 3 } ["1234,,"] == some "text-too-long"
+-- A stream of a later version ends at the `s` of `#haus`.
+#guard codeOf { maxValueLength := 4 } ["#ha", "us 2\naaaaaaaa"] == some "version-directive"
+#guard codeOf { maxValueLength := 3 } ["#haus 2"] == some "text-too-long" && codeOf { maxValueLength := 6 } ["\uFEFF#haus 2 aaaaaaaa"] == some "version-directive"
+#guard codeOf { maxValueLength := 6 } [" #haus 2 aaaaaaaa"] == some "text-too-long" && codeOf { maxValueLength := 6 } ["1, #haus 2 aaaaaaaa"] == some "text-too-long"
 -- Strict mode: a comma after the last value, whitespace and comments may follow; no values is fine.
 #guard codeOf { strict := true } ["1, 2"] == some "stream-truncated" && countOf { strict := true } ["1, 2"] == 1
 #guard codeOf { strict := true } ["1, 2, // end", "\n"] == none

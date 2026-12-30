@@ -295,10 +295,10 @@ theorem withReader {x : M α} (hx : NI D x) (g : List Given) (b : List String) :
   rw [go_withReader, go_withReader]
   exact this
 
-theorem withReaderEntry {x : M α} (hx : NI D x) (g : List Given) (b : Path) :
-    NI D (MonadWithReader.withReader (fun (e : Env) => { e with given := g, base := b }) x) := by
+theorem withReaderEntry {x : M α} (hx : NI D x) (g : List Given) (b en : Path) :
+    NI D (MonadWithReader.withReader (fun (e : Env) => { e with given := g, base := b, entry := en }) x) := by
   intro env t' s h
-  have := hx { env with given := g, base := b } t' s h
+  have := hx { env with given := g, base := b, entry := en } t' s h
   rw [go_withReader, go_withReader]
   exact this
 
@@ -394,7 +394,7 @@ macro "nistep" : tactic => `(tactic| first
   | with_reducible refine NI.map ?_
   | with_reducible refine NI.withReader ?_ _ _
   | with_reducible refine NI.withReaderBase ?_ _
-  | with_reducible refine NI.withReaderEntry ?_ _ _
+  | with_reducible refine NI.withReaderEntry ?_ _ _ _
   | split
   | dsimp only
   | exact NI.pure

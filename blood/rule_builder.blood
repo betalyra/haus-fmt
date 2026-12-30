@@ -317,6 +317,14 @@ pub fn ProgBuilder.add_op(
     } else {
         false
     }
+    // Of a set that an integer is looked up in; there -2^63 fits.
+    if b.values[ax].vkind == .Integer && set is .Some(fs) {
+        for (lid, _) in fs.elements {
+            if lits.list[lid].content is .Number { whole: .None, .. } {
+                beyond = true
+            }
+        }
+    }
     let va = b.values[ax]
     let vb = b.values[by]
     let vc = b.values[cz]

@@ -76,7 +76,7 @@ public struct HausSources: Sendable {
             throw HausError(
                 .importNotFound,
                 "\(quoteForMessage(String(name))) on the path of the schema file from the build's root is not a name "
-                    + "an import can spell (letters, digits, _, - and ., not first): the file has no id, "
+                    + "an import can spell (letters, digits, _, - and ., not first or last): the file has no id, "
                     + "and it is not read")
         }
         let text = try entryText(entry, files: files)
@@ -106,7 +106,7 @@ public struct HausSources: Sendable {
             let key = importKey(path, module)
             guard relative[key] == nil else { continue }
             let result = Result { () throws(HausError) in
-                try openRelative(module, from: path, fromPackage: false, files: files)
+                try openRelative(module, from: path, entry: entry, fromPackage: false, files: files)
             }
             relative[key] = result
             switch result {

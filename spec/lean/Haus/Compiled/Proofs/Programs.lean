@@ -522,6 +522,34 @@ theorem op_prog {D : FileSt} {P P' : Prog} {o : Op} {r : Nat} (h : ProgOk D P) (
         refine go (P1 := { P with unfit := some "an integer expression may not fit 64 bits" }) rfl rfl ⟨fun h => (by cases h), fun h => ?_⟩ ha
         rw [h.2 x rfl] at hc; simp at hc
 
+/-- What the number `i` of a set says of its literals: whether the whole numbers among them fit 64 bits. -/
+theorem HasSet.fits {D : FileSt} {ls : Array ELit} {i : Nat} (hs : HasSet D ls i) :
+    ∃ S, D.psets[i]? = some S ∧ (S.fits = true ↔ ∀ d n, .num d ∈ ls.toList → d.dnum.int? = some n → (Iv.point n).fits = true) := by
+  obtain ⟨S, key, h1, h2, h3⟩ := hs
+  refine ⟨S, h1, h2.fits.trans ⟨fun h d n hd hn => ?_, fun h d i n hd hn => ?_⟩⟩
+  · obtain ⟨i, h4⟩ := (keys_num h3 d.dnum).mpr ⟨d, hd, rfl⟩; exact h _ i n h4 hn
+  · obtain ⟨x, h4, rfl⟩ := (keys_num h3 d).mp ⟨i, hd⟩; exact h x n h4 hn
+
+/-- The check of a set changes the flag only. -/
+theorem checkSet_same (P : Prog) (v : Nat) (S : Option PSet) : (P.checkSet v S).vals = P.vals ∧ (P.checkSet v S).ids = P.ids := by
+  unfold Prog.checkSet; split <;> exact ⟨rfl, rfl⟩
+
+theorem checkSet_prog {D : FileSt} {P : Prog} {ls : Array ELit} {v i : Nat} (h : ProgOk D P) (hs : HasSet D ls i) :
+    ProgOk D (P.checkSet v D.psets[i]?) ∧ P.Le (P.checkSet v D.psets[i]?) ∧
+      ((P.checkSet v D.psets[i]?).unfit = none ↔ P.unfit = none ∧ SetFits (P.iv v) ls.toList) := by
+  obtain ⟨S, h1, h2⟩ := hs.fits
+  have key : (P.checkSet v D.psets[i]?).unfit = none ↔ P.unfit = none ∧ SetFits (P.iv v) ls.toList := by
+    have e : (P.vals.getD v default).iv = P.iv v := by simp [Prog.iv, Array.getElem!_eq_getD]
+    unfold Prog.checkSet SetFits
+    rw [h1, e, ← h2]
+    cases hu : P.unfit <;> cases P.iv v <;> cases hf : S.fits <;> simp [hu, hf]
+  obtain ⟨e1, e2⟩ := checkSet_same P v D.psets[i]?
+  generalize P.checkSet v D.psets[i]? = P1 at key e1 e2 ⊢
+  obtain ⟨v1, i1, u1⟩ := P1
+  dsimp only at e1 e2 key
+  subst e1 e2
+  exact ⟨⟨h.ids, h.info, fun hu => h.fits (key.mp hu).1⟩, .refl P, key⟩
+
 theorem num_prog {D : FileSt} {P P' : Prog} {d : Dec} {free : Bool} {r : Nat} (h : ProgOk D P) (ha : P.num d free = (r, P')) :
     ProgOk D P' ∧ P.Le P' ∧ (∃ w, P'.vals[r]? = some w ∧ w.key = .num d.dnum) ∧
       (P'.unfit = none ↔ P.unfit = none ∧ (free = true ∨ d.Fits)) := by

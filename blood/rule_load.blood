@@ -321,6 +321,9 @@ priv fn check_opt_plain_text(pos: SrcPos, s: Option<str>) fails { Error } {
         if !is_plain_text(t) {
             fail rule_invalid(pos, "a text holds a control or bidirectional character, U+2028 or U+2029")
         }
+        if is_blank_text(t) {
+            fail rule_invalid(pos, "an empty text: it holds at least one character other than a space")
+        }
     }
 }
 
@@ -1784,6 +1787,14 @@ priv fn load_type_rule(
         seen.insert(move key)
         clauses.push(place_clause(schema, own, c)?)
     }
+    // A tag clause rejects every value with a payload (§4.3).
+    if seen.contains("") {
+        for c in r.clauses {
+            if c is .Case { binder, .. } && binder.subs.is_some() {
+                fail rule_invalid(binder.pos, "the clause for ${quote_name(binder.tag)} is never reached: beside a tag clause, every value with a payload is rejected")
+            }
+        }
+    }
 
     // 2. scope and kinds
     check_opt_plain_text(r.by_pos, .Some(r.by.clone()))?
@@ -1801,9 +1812,10 @@ priv fn load_type_rule(
     // 4. intervals
     ctx.check_later()?
 
-    // 5. patterns, then the steps for each character
+    // 5. patterns, of every clause
     let clause_autos: Vec<Vec<Automaton>> = Vec.with_capacity(clauses.len())
     let clause_uses_all: Vec<Vec<PatUse>> = Vec.with_capacity(clauses.len())
+    let clause_steps: Vec<Vec<u64>> = Vec.with_capacity(clauses.len())
     for ci in 0..clauses.len() {
         let autos: Vec<Automaton> = []
         let uses: Vec<PatUse> = []
@@ -1821,6 +1833,14 @@ priv fn load_type_rule(
                 }
             }
         }
+        clause_autos.push(move autos)
+        clause_uses_all.push(move uses)
+        clause_steps.push(move step_adds)
+    }
+
+    // 6. the steps for each character, of every clause
+    for ci in 0..clauses.len() {
+        let step_adds = clause_steps[ci].clone()
         add_program_steps(sized_list[ci].builder, mut step_adds)
         for bi in 0..clauses[ci].bound_names.len() {
             clauses[ci].bound_names[bi].steps = step_adds[bi]
@@ -1829,11 +1849,9 @@ priv fn load_type_rule(
                 fail rule_too_large(clauses[ci].position, "${shown_clause(a.name, clauses[ci])} takes ${step_adds[bi]} steps for each character of ${target}, at most ${RULE_MAX_STEPS} (rules.md §7.5)")
             }
         }
-        clause_autos.push(move autos)
-        clause_uses_all.push(move uses)
     }
 
-    // 6. examples (shape check with rules disabled)
+    // 7. examples (shape check with rules disabled)
     let no_rules: Map<u64, CompiledRule> = Map.new()
     let lim = Limits.default()
     for ex in r.examples {
@@ -1906,7 +1924,7 @@ priv fn load_item_seq(it: LoadItem) -> u64 {
 /// Load and compile all rules of a single schema file, charging `cost`.
 /// `type_pairs` maps each `(SchemaDef index, CompiledSchema def_idx)` in source order.
 /// When `again` and `undef` are non-empty (parallel to `file.defs`), checks
-/// duplicate definitions and undefined references in source order (rules.md Appendix A).
+/// duplicate definitions and undefined references in source order (test-suite/rules/formats.md, Appendix A).
 pub fn load_file_rules_with_place(
     schema: CompiledSchema,
     file: SchemaFile,

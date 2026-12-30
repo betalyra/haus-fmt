@@ -309,6 +309,8 @@ func (p *parser) ruleNum() (string, *synErr) {
 		return "", p.ruleError(i, "a number is 0, or digits that don't start with 0, with single _ between digits")
 	case i < len(s) && s[i] == '.' && !strings.HasPrefix(s[i:], ".."):
 		return "", p.ruleError(i, "a '.' in a number stands between two digits")
+	case i < len(s) && isWord(s[i]):
+		return "", p.ruleError(i, "a number and the word after it are written apart")
 	}
 	p.pos = i
 	return strings.ReplaceAll(s[start:i], "_", ""), nil
@@ -797,6 +799,9 @@ func (p *parser) patSeq() (*pat, *synErr) {
 	}
 	seq := &pat{kind: pSeq, pos: start, kids: []*pat{first}}
 	for p.startsPart() {
+		if p.pos == p.partEnd {
+			return nil, p.ruleError(p.pos, "a blank stands between two parts of a pattern: \"a\" \"b\"")
+		}
 		q, err := p.patRep()
 		if err != nil {
 			return nil, err
@@ -845,6 +850,7 @@ func (p *parser) patRep() (*pat, *synErr) {
 		}
 		prim = c
 	}
+	p.partEnd = p.pos
 	return prim, p.ws()
 }
 

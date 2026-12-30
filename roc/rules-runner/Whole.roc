@@ -1,4 +1,4 @@
-## Whole values (spec/rules.md Appendix A, `=TYPE` lines): a value of any
+## Whole values (test-suite/rules/formats.md, Appendix A, `=TYPE` lines): a value of any
 ## type of the rules file, decoded as a schema binding decodes it (core §15),
 ## with the default limits and no codecs: the shape, the parts' rules inside
 ## out, then the type's own rule (§9.1).

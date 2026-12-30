@@ -45,7 +45,7 @@ let shown_char (s : string) i =
   in
   if cp < 0 then ("\xEF\xBF\xBD", 1, i + 1)
   else if cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)
-          || cp = 0x2028 || cp = 0x2029
+          || Utf8.is_separator cp
   then
     let e = Printf.sprintf "\\u{%X}" cp in
     (e, String.length e, i + len)

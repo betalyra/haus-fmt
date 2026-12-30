@@ -99,7 +99,6 @@ Streaming := [].{
 			return Err(invalid_utf8(rest))
 		}
 		text = str(rest.buf)
-		directive(text, rest.origin)?
 		last = parse_item(rest, text)?
 		if !last.is_empty() and rest.options.require_terminator {
 			end = after(rest.origin, rest.buf)
@@ -189,6 +188,7 @@ or_failed = |s, e| if (s.failed.is_ok()) { ..s, buf: [], partial: [], failed: Er
 ## at an error, and parses what is before it.
 next_value : Streaming.Reader, Bool -> Try((Streaming.Reader, [Complete(Value), Incomplete]), Value.ParseError)
 next_value = |state, last| {
+	directive(state)?
 	var $s = state
 	var $i = $s.scanned
 	var $go = True
@@ -335,7 +335,6 @@ cut : Streaming.Reader, U64 -> Try((Streaming.Reader, Value), Value.ParseError)
 cut = |s, comma| {
 	piece = s.buf.sublist({ start: 0, len: comma + 1 })
 	text = str(piece)
-	directive(text, s.origin)?
 	value = match parse_item(s, text)? {
 		[v] => v
 		# The only comma at the top level ends the text: there is one value, or an error.
@@ -353,17 +352,12 @@ cut = |s, comma| {
 ended_early : Streaming.Reader, U64 -> Value.ParseError
 ended_early = |s, i| {
 	text = str(s.buf.take_first(i + character_length(at(s.buf, i))))
-	# A version directive comes first, as in `cut` and `finish`: `#haus}`.
-	match directive(text, s.origin) {
+	match parse_item(s, text) {
 		Err(e) => e
-		Ok(_) =>
-			match parse_item(s, text) {
-				Err(e) => e
-				Ok(_) => {
-					end = after(s.origin, s.buf.take_first(i))
-					{ code: ErrorCode.unexpected_closer, reason: "unexpected closing bracket", line: end.line, column: end.column }
-				}
-			}
+		Ok(_) => {
+			end = after(s.origin, s.buf.take_first(i))
+			{ code: ErrorCode.unexpected_closer, reason: "unexpected closing bracket", line: end.line, column: end.column }
+		}
 	}
 }
 
@@ -375,13 +369,15 @@ is_word = |c| (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' an
 character_length : U8 -> U64
 character_length = |first| if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4
 
-## A version directive at the start of the stream (spec §10): `#haus 2`.
-## The first value starts at column 1, or 2 after a byte order mark; any
-## later one after at least a value and a comma.
-directive : Str, Pos -> Try({}, Value.ParseError)
-directive = |text, origin|
-	if origin.line == 1 and origin.column <= 2 and Value.starts_with_directive(text) {
-		Err({ code: ErrorCode.version_directive, reason: Value.newer_version_reason, line: origin.line, column: origin.column })
+## A version directive at the start of the stream (spec §10): `#haus 2`. It
+## ends the item at its `s`, whatever follows (spec §6), unless the four
+## characters before that are over the limit already. The first value starts at
+## column 1, or 2 after a byte order mark; any later one after at least a value
+## and a comma.
+directive : Streaming.Reader -> Try({}, Value.ParseError)
+directive = |s|
+	if s.origin.line == 1 and s.origin.column <= 2 and s.options.limits.max_text_length >= 4 and s.buf.starts_with(['#', 'h', 'a', 'u', 's']) {
+		Err({ code: ErrorCode.version_directive, reason: Value.newer_version_reason, line: s.origin.line, column: s.origin.column })
 	} else {
 		Ok({})
 	}
@@ -675,6 +671,10 @@ expect {
 		("x\"\\\",1,\"".to_utf8(), [], Err("bytes-not-hex at 1:3")),
 		("Tax\"\\\",12".to_utf8(), [], Err("text-too-long at 1:1")),
 		("x\"\"\",1".to_utf8(), [], Err("missing-comma at 1:4")),
+		# A version directive ends the item at its `s`.
+		("#haus 2 345678".to_utf8(), [], Err("version-directive at 1:1")),
+		("\u(FEFF)#haus".to_utf8().append(0xFF), [], Err("version-directive at 1:2")),
+		("#hau 2345678".to_utf8(), [], Err("text-too-long at 1:1")),
 	]
 	cases.all(|(bytes, values, end)| cuts(bytes).all(|chunks| seen(chunks, small) == (values, end)))
 }

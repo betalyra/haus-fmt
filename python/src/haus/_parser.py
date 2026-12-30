@@ -183,7 +183,7 @@ def _code(c: str) -> str:
 
 
 def _raw_character(c: str, where: str) -> tuple[ErrorCode, str]:
-    """The code and message for a raw control or bidi character inside a string."""
+    """The code and message for a raw control character, line separator or bidi character inside a string."""
     escape = f"\\u{{{ord(c):04X}}}"
     if is_bidi(c):
         return "bidi-control", f"raw bidirectional control character {_code(c)} (write it as {escape})"

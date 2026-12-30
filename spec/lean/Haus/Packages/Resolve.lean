@@ -184,6 +184,8 @@ structure Env where
   broken : List String := []
   /-- The real path of the build's root (§13.3): relative imports stay inside it. -/
   base : Path := []
+  /-- The real path of the entry file: no import may reach a file with its id (§13.3, "Identity"). -/
+  entry : Path := []
 
 /--
 The classes made so far, with distinct names: one package per name. The
@@ -461,6 +463,22 @@ def importShown (base p : Path) (path : String) : String :=
 #guard importPath ["app"] ["app", "a.schema.haus"] "../elsewhere/s" = ["..", "elsewhere", "s.schema.haus"]
 #guard importPath [] ["proj", "app", "a.schema.haus"] "../billing/order" = ["proj", "billing", "order.schema.haus"]
 
+/-- The part of a type's id before `#` for a file outside a package (core §13.3, "Identity"). -/
+def fileId (base p : Path) : String :=
+  let name := showPath (p.drop base.length)
+  "./" ++ (if name.endsWith ".schema.haus" then (name.dropEnd ".schema.haus".length).toString else name)
+
+/--
+Whether the file `real` has the entry file's id (§13.3, "Identity"): it is
+the entry file itself, or `order.schema.haus` beside an entry file `order`,
+whose types would have the same ids. An import that reaches it is one of the
+entry file (`import-cycle`).
+-/
+def isEntry (base entry real : Path) : Bool := fileId base real == fileId base entry
+
+#guard isEntry ["app"] ["app", "order"] ["app", "order.schema.haus"] && isEntry ["app"] ["app", "a.schema.haus"] ["app", "a.schema.haus"]
+#guard !isEntry ["app"] ["app", "order"] ["app", "sub", "order.schema.haus"] && !isEntry ["app"] ["app", "order.haus"] ["app", "order.schema.haus"]
+
 /-- The message of a relative import `path` of the file `p` that `stop` stops; `base` is the build's root. -/
 def Stop.message (stop : Stop) (p base : Path) (path : String) : String :=
   match stop with
@@ -601,6 +619,9 @@ def resolveImport (loadFn : Target → M Loaded) (importer : Importer) (imp : Im
           fail .importNotFound s!"{showPath p} imports {importShown base p path}, which is not a schema file; it is not read"
         if (← look (·.kindAt? real)) != some .file then
           fail .importNotFound s!"{showPath p} imports {importShown base p path}, which is not a regular file; it is not read"
+        -- Found, but not read: a file with the entry file's id is the entry file, whatever its name.
+        if ← ask (isEntry base ·.entry real) then
+          fail .importCycle s!"{showPath p} imports {importShown base p path}, which has the id of the schema file this build starts from ({msgPath (fileId base real)}): that file would import itself"
         let r ← loadFn (.file real)
         checkNames imp r.types path
         pure none
@@ -898,7 +919,7 @@ def main (root : Path) (w : Walk := .file) : M Unit := do
     let base ← baseOf root real
     let entry ← entryTarget real base given
     let fuel := (← cfg).limits.files + 1
-    let _ ← withReader (fun e => { e with given := entry.2, base }) (load w fuel entry.1)
+    let _ ← withReader (fun e => { e with given := entry.2, base, entry := real }) (load w fuel entry.1)
 
 /--
 Loads the schema file `root` of `tree` and everything it imports. On success,

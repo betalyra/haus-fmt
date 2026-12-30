@@ -300,7 +300,8 @@ def ivOfC (env : Env) : Nat → List (String × Var) → Expr → LoadC (Option 
       | _, _ => pure none, 0)
     | .cmp _ a b | .and a b | .or a b => bindC (k a) fun _ => bindC (k b) fun _ => (pure none, 0)
     | .range a lo hi => bindC (k a) fun _ => bindC (k lo) fun _ => bindC (k hi) fun _ => (pure none, 0)
-    | .set a _ | .not a => bindC (k a) fun _ => (pure none, 0)
+    | .set a ls => bindC (k a) fun i => (do setFits i ls; pure none, 0)
+    | .not a => bindC (k a) fun _ => (pure none, 0)
     | .ite c a b => bindC (k c) fun _ => bindC (k a) fun x => bindC (k b) fun y => (match x, y with
       | some x, some y => pure (some (x.hull y))
       | _, _ => pure none, 0)
@@ -368,7 +369,12 @@ theorem ivOfC_le (env : Env) :
       have := bindC_le (A := ivOfC env n ctx a) (N := 0)
         (f := fun r => (match r with | some i => some <$> fitsOrFail i.neg | none => pure none, 0)) fun _ => Nat.le_refl _
       have := ih ctx a; omega
-    | .set a _ | .not a =>
+    | .set a ls =>
+      simp only [ivOfC, work, tickC]
+      have := bindC_le (A := ivOfC env n ctx a) (N := 0) (f := fun i => ((do setFits i ls; pure none : Load (Option Iv)), 0))
+        fun _ => Nat.le_refl _
+      have := ih ctx a; omega
+    | .not a =>
       simp only [ivOfC, work, tickC]
       have := bindC_le (A := ivOfC env n ctx a) (N := 0) (f := fun _ => ((pure none : Load (Option Iv)), 0))
         fun _ => Nat.le_refl _

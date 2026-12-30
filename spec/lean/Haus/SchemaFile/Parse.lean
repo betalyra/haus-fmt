@@ -52,7 +52,7 @@ def ident (t : Text) : Text := match t with
 /-- Words that can't be type parameters (`grammar.ebnf` `param`, `rules.md` §3.1):
 schema keywords, rule-language keywords, and built-in character set names. -/
 def reservedWords : List String :=
-  ["type", "import", "closed",
+  ["type", "import", "closed", "open",
    "fn", "pattern", "chars", "where", "is", "otherwise", "in", "by", "ok", "bad", "tag",
    "if", "then", "else", "and", "or", "not", "div", "mod", "has", "len",
    "digit", "upper", "lower", "alpha", "alnum"]
@@ -291,7 +291,10 @@ def variant : Nat → Nat → Bool → P Tm
   | fuel + 1, depth, closed => do
     let start ← get
     skip
-    if ← isNext '|' then skip
+    if ← isNext '|' then
+      skip
+      -- A leading `|` stands before an alternative: `< | >` is an error.
+      if ← isNext '>' then unexpected "a tag or ...Name after '|'"
     let (as, ks) ← alts fuel depth [] []
     if closed && as.isEmpty then failAt .closedEmptyVariant "a closed variant needs at least one tag" start
     return .node (.variant closed as) ks
@@ -417,7 +420,8 @@ def typeDecl (n : Nat) : P Def := do
     | body => { name, params := ps, body }
 
 /--
-The items of a file, newest first (`parse` puts them in order). The fuel
+The items of a file, its imports first (an import after a definition is an
+error, at its `import`), newest first (`parse` puts them in order). The fuel
 `n + 1` is at least the length of the text left plus one: it starts so, and
 each item takes at least four characters and one unit of fuel, so the
 attributes and the definition take it instead of measuring the text.
@@ -438,6 +442,7 @@ def items : Nat → Parsed → P Parsed
     else if !attrs.isEmpty then
       unexpected "a type definition after the attribute (attributes go before a type, a field or a tag)"
     else if w == "import".toList then
+      if !acc.defs.isEmpty then fail .schemaSyntax "an import after a definition: the imports of a file come first"
       set (t.drop 6)
       items n { acc with imports := (← importDecl) :: acc.imports }
     else unexpected "'type' or 'import'"
@@ -493,13 +498,21 @@ private def codeOf (src : String) : Option Code :=
 #guard codeOf "type B = < X >\ntype A = < ...B | Y >" == none
 #guard codeOf "type P _x = { a: _x }" == some .invalidParameter
 #guard codeOf "type P where = { a: Int }" == some .schemaSyntax
+#guard codeOf "type P open = { a: Int }" == some .schemaSyntax && codeOf "type P = open" == some .schemaSyntax
+#guard codeOf "type P = { open: Int }" == none
 #guard codeOf "type P fn = { a: Int }" == some .schemaSyntax
 #guard codeOf "type P digit = { a: Int }" == some .schemaSyntax
 #guard codeOf "type P alnum = { a: Int }" == some .schemaSyntax
 #guard codeOf "type A = { fn: Int, where: String, digit: Bool, alnum: Int }" == none
 #guard codeOf "type A = < Y | >" == some .schemaSyntax
 #guard codeOf "type A = < | Y >" == none
-#guard codeOf "type A = < | >" == none
+#guard codeOf "type A = < | >" == some .schemaSyntax && codeOf "type A = closed < | >" == some .schemaSyntax
+#guard codeOf "type A = < >" == none && codeOf "type A = < | Y | Z >" == none
+-- Imports come first (§14).
+#guard codeOf "import std/time (Date)\nimport ./a (B)\ntype A = Int" == none
+#guard (match parse "type A = Int\nimport std/time (Date)".toList with
+  | .error e => e.code == .schemaSyntax && e.remaining == "import std/time (Date)".length
+  | .ok _ => false)
 #guard codeOf "import std/ time (Date)" == some .schemaSyntax
 #guard codeOf "import foo/bar (A)" == some .schemaSyntax
 #guard codeOf "import std/time/x (Date)" == some .straySlash

@@ -1,4 +1,4 @@
-import Haus.Parser
+import Haus.Stream.Directive
 
 /-!
 # The stream reader over bytes, item by item (core §4, §6, §7.1, §7.2)
@@ -13,9 +13,10 @@ other (`push`), so what it gives cannot depend on how the input is cut
   character whose end hasn't come are kept, and nothing from the first
   invalid byte on.
 * **The scan** (`St.char`) finds where an item ends: at a top-level comma,
-  or early, at a line break in a string, at the first character that isn't
-  blank after an opening `"""`, or at a bracket that doesn't fit. It takes
-  the tokens as the parser does.
+  or early: at the `s` of a `#haus` with which the stream starts, at a line
+  break in a string, at the first character that isn't blank after an opening
+  `"""`, or at a bracket that doesn't fit. It takes the tokens as the parser
+  does.
 * **The item** is then parsed on its own. For one item the reader reports
   `text-too-long` first, when more characters than the limit stand before
   the place where it ends, then `invalid-utf8`, then what the parser finds.
@@ -177,10 +178,18 @@ def St.take (o : Options) (s : St) (c : Char) (mode : Mode) : St :=
   if s.count + 1 > o.maxText then s.tooLong o
   else { s with held := c :: s.held, count := s.count + 1, mode }
 
+/--
+Whether `c` is the `s` of a `#haus` with which the stream starts: the rest is
+written for a later version (core §10), which may have no commas, so the item
+ends here. A byte order mark isn't held (`byte`).
+-/
+def St.directive (s : St) (c : Char) : Bool := c == 's' && s.first && s.held == ['u', 'a', 'h', '#']
+
 /-- A character between tokens. -/
 def St.topChar (o : Options) (s : St) (c : Char) : St :=
   let s' := { s with prev := some c, prev2 := s.prev }
-  if c == '"' then
+  if s.directive c then s.early o (c :: s.held)
+  else if c == '"' then
     let byteString := s.prev == some 'x' && !s.prev2.any isIdentChar
     s'.take o c (if byteString then .bytes else .quote1)
   else if c == '/' then s'.take o c .slash
@@ -421,6 +430,46 @@ theorem held_le (o : Options) (bs : List UInt8) : (push o {} bs).held.length ≤
   obtain ⟨⟨h1, h2⟩, _⟩ := this bs {} ⟨⟨rfl, Nat.zero_le _⟩, .inl (Nat.zero_le _)⟩
   omega
 
+/-! ### A stream of a later version (core §6, §10) -/
+
+/-- The bytes of a stream's start: `#haus`, after a byte order mark or none. -/
+def directiveStart (bom : Bool) : List UInt8 := (if bom then [0xEF, 0xBB, 0xBF] else []) ++ [0x23, 0x68, 0x61, 0x75, 0x73]
+
+/-- After its fifth character the reader has ended the stream, at the `#`. -/
+theorem push_directive (o : Options) (h : 4 ≤ o.maxText) (bom : Bool) :
+    (push o {} (directiveStart bom)).out = #[] ∧ ∃ reason, (push o {} (directiveStart bom)).error =
+      some ⟨.versionDirective, reason, 1, if bom then 2 else 1⟩ := by
+  have h1 : ¬ 0 + 1 > o.maxText := by omega
+  have h2 : ¬ 0 + 1 + 1 > o.maxText := by omega
+  have h3 : ¬ 0 + 1 + 1 + 1 > o.maxText := by omega
+  have h4 : ¬ 0 + 1 + 1 + 1 + 1 > o.maxText := by omega
+  have hp := (Parser.parse_directive o.limits ['#', 'h', 'a', 'u', 's'] (List.prefix_refl _)).1
+  cases bom <;> simp [push, directiveStart, byte, decode1, St.char, St.topChar, St.take, St.directive, St.early, St.parse, St.stop, hp, h1, h2, h3, h4] <;>
+    exact ⟨rfl, rfl, rfl⟩
+
+/--
+**The version directive in streams** (core §6, §10): for every text limit of
+at least 4 characters, a stream that starts with `#haus`, after a byte order
+mark or none, gives no value and the error `version-directive` at the `#`,
+whatever bytes follow and however it is cut into pieces.
+-/
+theorem read_directive (o : Options) (h : 4 ≤ o.maxText) (bom : Bool) (rest : List UInt8) (pieces : List (List UInt8))
+    (hp : pieces.flatten = directiveStart bom ++ rest) :
+    (read o pieces).1 = #[] ∧ ∃ reason, (read o pieces).2 = some ⟨.versionDirective, reason, 1, if bom then 2 else 1⟩ := by
+  obtain ⟨h1, reason, h2⟩ := push_directive o h bom
+  -- After an error nothing is read.
+  have stay : ∀ (bs : List UInt8) (s : St), s.error.isSome → push o s bs = s := by
+    intro bs
+    induction bs with
+    | nil => exact fun _ _ => rfl
+    | cons b bs ih => exact fun s hs => by rw [push, List.foldl_cons, byte_error hs]; exact ih s hs
+  rw [read_pieces, hp]
+  simp only [read, List.foldl_cons, List.foldl_nil]
+  rw [← push_append, stay rest _ (by rw [h2]; rfl)]
+  have hf : finish o (push o {} (directiveStart bom)) = push o {} (directiveStart bom) := by simp [finish, h2]
+  rw [hf]
+  exact ⟨h1, reason, h2⟩
+
 /-! ## Examples (core §4, §6, §7.2) -/
 
 private def codeOf (limit : Nat) (bs : List UInt8) (strict : Bool := false) : Nat × Option (Code × Nat × Nat) :=
@@ -449,6 +498,12 @@ private def txt (s : String) : List UInt8 := s.toUTF8.toList
 #guard codeOf 100 (txt "Tax\"\"\"\n\"\"\"") == (0, some (.missingComma, 1, 4))
 #guard codeOf 100 (txt "x\"00\", x\"ab cd\"") == (2, none)
 #guard codeOf 100 [0x22, 0xE2, 0x82, 0xAC, 0x22] == (1, none) && codeOf 100 [0x22, 0xE2, 0x82] == (0, some (.invalidUtf8, 1, 2))
+-- A stream of a later version ends at the `s` of `#haus` (§6, §10).
+#guard codeOf 10 (txt "#haus 2\naaaaaaaaaaaaaaaaaaaa") == (0, some (.versionDirective, 1, 1))
+#guard codeOf 4 (txt "#haus") == (0, some (.versionDirective, 1, 1)) && codeOf 3 (txt "#haus") == (0, some (.textTooLong, 1, 1))
+#guard codeOf 64 (txt "\uFEFF#haus 2 }") == (0, some (.versionDirective, 1, 2)) && codeOf 64 (txt "#haus" ++ [0xFF]) == (0, some (.versionDirective, 1, 1))
+#guard codeOf 64 (txt "#hau" ++ [0xFF]) == (0, some (.invalidUtf8, 1, 5)) && codeOf 64 (txt "#hau, 1") == (0, some (.expectedValue, 1, 1))
+#guard codeOf 10 (txt " #haus 2 aaaaaaaaaaaa") == (0, some (.textTooLong, 1, 1)) && codeOf 10 (txt "1, #haus 2 aaaaaaaaaaaa") == (1, some (.textTooLong, 1, 3))
 #guard codeOf 100 (txt "1,,2") == (1, some (.expectedValue, 1, 3))
 
 end Haus.Stream.Bytes

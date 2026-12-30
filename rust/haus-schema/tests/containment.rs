@@ -221,6 +221,45 @@ fn node_modules_is_never_read() {
     assert!(app.rejected(ErrorCode::ImportNotFound).contains("not among the packages given"));
 }
 
+/// A file with the entry file's id is the entry file itself, `import-cycle`:
+/// it is found, but not read (spec §13.3, "Identity"). From files and from data.
+#[test]
+fn a_file_with_the_id_of_the_entry_file_is_a_cycle() {
+    use haus_schema::Sources;
+    let big = " ".repeat(1024 * 1024 + 1);
+    let files = [
+        ("large", "import ./large (L)\ntype A = L"),
+        ("large.schema.haus", big.as_str()),
+        ("broken", "import ./a (L)\ntype A = L"),
+        ("a.schema.haus", "import ./broken (B)\ntype L = B"),
+        ("broken.schema.haus", "type"),
+        ("dir", "import ./dir (L)\ntype A = L"),
+        ("dir.schema.haus/x", ""),
+        ("x.haus", "import ./x (X)\ntype A = X"),
+        ("x.schema.haus", "type X = Int"),
+        ("link", "import ./link (L)\ntype A = L"),
+        // No name ends in a dot, the entry file's neither.
+        ("dot.", "type A = Int"),
+    ];
+    let app = App::new(&files, "type Root = Int");
+    symlink("x.schema.haus", app.path("link.schema.haus")).unwrap();
+    for (entry, code) in [
+        ("large", Some(ErrorCode::ImportCycle)),
+        ("broken", Some(ErrorCode::ImportCycle)),
+        ("dir", Some(ErrorCode::ImportNotFound)),
+        ("link", Some(ErrorCode::ImportNotFound)),
+        ("x.haus", None),
+        ("dot.", Some(ErrorCode::ImportNotFound)),
+    ] {
+        let loaded = Schema::load(app.path(entry), &Explicit::new());
+        assert_eq!(loaded.err().and_then(|e| e.code()), code, "{entry}");
+        let read = Sources::read(app.path(entry));
+        assert_eq!(read.err().and_then(|e| e.code()), code, "{entry}, its sources");
+    }
+    let made = Sources::make("broken", files.into_iter().filter(|(name, _)| !name.starts_with("large"))).unwrap();
+    assert_eq!(Schema::compile(&made).unwrap_err().code(), Some(ErrorCode::ImportCycle));
+}
+
 /// Relative imports stay inside the build's root (spec §13.3, "The root"):
 /// by default the directory of the file loaded, or the root option.
 #[test]

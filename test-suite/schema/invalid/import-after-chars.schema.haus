@@ -1,0 +1,4 @@
+// The definitions of the rule language count too.
+chars c = "a"
+import std/time (Date)
+type A = Date

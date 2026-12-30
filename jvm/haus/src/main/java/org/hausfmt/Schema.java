@@ -228,7 +228,7 @@ public final class Schema {
     return loaded.warningsLeftOut();
   }
 
-  /** What the schema costs to load, for tests (spec/rules.md Appendix B). */
+  /** What the schema costs to load, for tests (test-suite/rules/formats.md, Appendix B). */
   List<String> compileReport() {
     return loaded.report().lines();
   }

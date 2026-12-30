@@ -46,6 +46,8 @@ pub struct Options {
 /// is wrong with the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    /// The stream starts with the first bytes of [`DIRECTIVE`], so many.
+    Directive(u8),
     /// Outside of strings and comments, after the last two bytes: `x"` starts
     /// a byte string unless the `x` ends a longer word.
     Normal([u8; 2]),
@@ -73,6 +75,10 @@ enum Mode {
         last: u8,
     },
 }
+
+/// What a stream of a later version starts with (spec §6, §10), which may
+/// have no commas: its item ends here, whatever follows.
+const DIRECTIVE: &[u8] = b"#haus";
 
 /// The characters outside of strings and comments that the scan stops at.
 fn ends_plain(c: u8) -> bool {
@@ -124,7 +130,7 @@ impl Reader {
             start: 0,
             scanned: 0,
             chars: 0,
-            mode: START,
+            mode: Mode::Directive(0),
             open: Vec::new(),
             origin: Position::START,
             started: false,
@@ -252,6 +258,15 @@ impl Reader {
         while let Some(&c) = self.buf.as_bytes().get(i) {
             let mut end = i + 1;
             self.mode = match (self.mode, c) {
+                (Mode::Directive(n), c) => match DIRECTIVE[usize::from(n)..] {
+                    [s] if s == c => return Err(self.ends_early(i)),
+                    [next, ..] if next == c => Mode::Directive(n + 1),
+                    _ => {
+                        let last = usize::from(n).checked_sub(1).map_or(0, |last| DIRECTIVE[last]);
+                        self.mode = Mode::Normal([0, last]);
+                        continue;
+                    }
+                },
                 // A line break, or another end, inside a token the item can't go on after.
                 (Mode::String { .. } | Mode::Bytes, b'\n') => return Err(self.ends_early(i)),
                 (Mode::OpeningReturn, c) if c != b'\n' => return Err(self.ends_early(i - 1)),

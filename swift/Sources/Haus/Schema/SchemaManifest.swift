@@ -68,7 +68,7 @@ public struct HausManifest: Sendable, Hashable {
         guard isPackageName(name) else {
             return invalid(
                 "\"\(quoteFromFile(name))\" is not a package name: @org/name in lowercase, each part starting with a "
-                    + "letter or digit, made of a-z, 0-9, -, . and _, at most 214 characters")
+                    + "letter or digit and not ending in a dot, made of a-z, 0-9, -, . and _, at most 214 characters")
         }
         // The scope @haus-fmt/ is the official packages' (spec §13.3 `name`, packages.md §3).
         guard !name.hasPrefix(reservedScope) || officialNames.contains(name) else {

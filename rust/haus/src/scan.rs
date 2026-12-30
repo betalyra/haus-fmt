@@ -15,7 +15,7 @@ const DEL: char = '\u{7F}';
 /// The C1 control characters, U+0080–U+009F: `C2 80`–`C2 9F` in UTF-8.
 const C1_CONTROLS: RangeInclusive<char> = '\u{80}'..='\u{9F}';
 /// The line and paragraph separators, U+2028 and U+2029: `E2 80 A8` and
-/// `E2 80 A9`. The parser takes them raw; the writers escape them.
+/// `E2 80 A9`. Haus text can't hold them raw, JSON can; the writers escape them.
 const LINE_SEPARATORS: RangeInclusive<char> = '\u{2028}'..='\u{2029}';
 /// The bidirectional embeddings and overrides, U+202A–U+202E: `E2 80 AA`–`E2 80 AE`.
 const BIDI_EMBEDDINGS: RangeInclusive<char> = '\u{202A}'..='\u{202E}';
@@ -25,6 +25,11 @@ const BIDI_ISOLATES: RangeInclusive<char> = '\u{2066}'..='\u{2069}';
 /// A raw control character: C0, DEL or C1 (spec §4).
 pub(crate) fn is_control(c: char) -> bool {
     C0_CONTROLS.contains(&c) || c == DEL || C1_CONTROLS.contains(&c)
+}
+
+/// The line or paragraph separator (U+2028, U+2029): not allowed raw in haus text (spec §4).
+pub(crate) fn is_line_separator(c: char) -> bool {
+    LINE_SEPARATORS.contains(&c)
 }
 
 /// A bidirectional control (U+202A–U+202E, U+2066–U+2069): not allowed raw outside escapes.
@@ -41,7 +46,7 @@ const SHOWN: usize = 40;
 /// text is cut to whole characters (never inside an escape) within 39 and
 /// marked with `…`, which is within the 40.
 pub(crate) fn shown(text: &str) -> String {
-    cut(text, |c, out| match is_control(c) || is_bidi(c) || LINE_SEPARATORS.contains(&c) {
+    cut(text, |c, out| match is_control(c) || is_bidi(c) || is_line_separator(c) {
         true => {
             let _ = write!(out, "\\u{{{:X}}}", u32::from(c));
         }
@@ -152,7 +157,7 @@ impl Special {
             '\\' => Some(Special::Backslash),
             c if C0_CONTROLS.contains(&c) || c == DEL => Some(Special::Control),
             c if C1_CONTROLS.contains(&c) => Some(Special::C1),
-            c if LINE_SEPARATORS.contains(&c) => Some(Special::LineSeparator),
+            c if is_line_separator(c) => Some(Special::LineSeparator),
             c if is_bidi(c) => Some(Special::Bidi),
             _ => None,
         }

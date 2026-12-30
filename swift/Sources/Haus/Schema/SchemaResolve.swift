@@ -183,7 +183,7 @@ final class SchemaLoader {
         if let package, let path {
             reached[package.manifest.name] = Reached(path: path, package: package, text: text)
         }
-        let id = package?.manifest.id ?? path.map(appID) ?? textSchemaID
+        let id = package?.manifest.id ?? path.map { fileID($0, root: sources.root) } ?? textSchemaID
         try load(text, path: path, id: id, isPackage: package != nil, origin: nil)
         try resolveImports()
         do throws(LoadFailure) {
@@ -204,22 +204,6 @@ final class SchemaLoader {
 
     /// The instance of a definition without its parameters applied.
     func template(_ ref: DefRef) -> Instance { types.instances[graph.firstOf[ref.unit] + ref.def] }
-
-    /// The id of a file outside packages (spec §13.3, "Identity",
-    /// packages.identity.file-prefix), the same in every binding: `./` and
-    /// its path from the build's root, without `.schema.haus` at its end
-    /// (`./billing/common`; an entry file `app.haus` keeps its whole name,
-    /// `./app.haus`), so that it never has the form of a package's
-    /// (`@org/name@1`), a standard module's (`std/uuid`) or the prelude's id:
-    /// `std/uuid.schema.haus` defines `./std/uuid#Uuid`, and a codec for
-    /// `std/uuid#Uuid` never runs on it.
-    private func appID(_ path: String) -> String {
-        let relative = FilePath.relative(from: sources.root, to: path)
-        let id =
-            relative.hasSuffix(PackageFile.schemaExtension)
-            ? String(relative.dropLast(PackageFile.schemaExtension.count)) : relative
-        return "./" + id
-    }
 
     /// Parses a file, and puts it among those whose imports are to be resolved.
     @discardableResult
@@ -414,7 +398,8 @@ final class SchemaLoader {
             } catch {
                 throw at(error.code, "can't import \(label): \(error.message)")
             }
-            return try load(found.text, path: path, id: appID(path), isPackage: false, origin: origin)
+            let id = fileID(path, root: sources.root)
+            return try load(found.text, path: path, id: id, isPackage: false, origin: origin)
         }
         reached[p.manifest.name] = Reached(path: path, package: p, text: found.text)
         return try load(found.text, path: path, id: p.manifest.id, isPackage: true, origin: origin)

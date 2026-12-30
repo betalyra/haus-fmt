@@ -111,7 +111,8 @@ theorem placeRule_costs (T : Types) (u k : Nat) (td : TypeDef) (r : Rule) : Cost
       dsimp only
       refine .ite (fun _ => .bad_bind) fun _ => ?_
       split
-      · refine Costs.le (k := b.weight + 0) ((bindersOf_costs T u off 130 b _ _ _ _ (d := 130) (k := 0) (by simp) ⟨by simp, by simp⟩).bind fun bs h => .pure ⟨_, rfl, ?_⟩) (Nat.le_refl _)
+      · refine .ite (fun _ => .bad_bind) fun _ => ?_
+        refine Costs.le (k := b.weight + 0) ((bindersOf_costs T u off 130 b _ _ _ _ (d := 130) (k := 0) (by simp) ⟨by simp, by simp⟩).bind fun bs h => .pure ⟨_, rfl, ?_⟩) (Nat.le_refl _)
         rw [Array.toList_push]
         exact hst.append (.cons (h.mono (Nat.le_of_eq (Nat.zero_add _)) (Nat.le_refl _)) .nil)
       · exact .bad_bind
@@ -228,7 +229,7 @@ theorem patClause_costs (env : Env) (sc : SClause) : Costs n (patClause env sc) 
   unfold patClause
   dsimp only
   rw [← Array.forIn_toList]
-  refine Costs.le (k := (sc.out.toList.map fun it => heldBy it - 1).sum + 0) ((Costs.forIn (c := fun it => heldBy it - 1) (fun _ => True) (fun it _ st _ => ?_) trivial).bind fun st _ => ?_) (Nat.le_refl _)
+  refine Costs.le (k := (sc.out.toList.map fun it => heldBy it - 1).sum + 0) ((Costs.forIn (c := fun it => heldBy it - 1) (fun _ => True) (fun it _ st _ => ?_) trivial).bind fun st _ => .pure trivial) (Nat.le_refl _)
   · cases it with
     | is a B bound checks caps msg =>
       refine (Costs.tick (m := autoCost B) ?_).le (by simp only [heldBy]; omega)
@@ -239,10 +240,15 @@ theorem patClause_costs (env : Env) (sc : SClause) : Costs n (patClause env sc) 
         | exact .bad_bind
         | split
     | expr r fs msg => exact (Costs.tick_pure ⟨_, rfl, trivial⟩).le (by simp only [heldBy]; omega)
-  · refine Costs.bind0 (P := fun _ => True) ?_ fun _ _ => .pure trivial
-    rw [Std.HashMap.forIn_eq_forIn_toList]
-    refine Costs.forIn0 (fun x _ b => ?_) _
-    exact .ite (fun _ => .bind0 (P := fun _ => True) .throw fun _ _ => .pure ⟨_, rfl, trivial⟩) fun _ => .pure ⟨_, rfl, trivial⟩
+
+/-- **The steps of each clause by itself**: compared for the arguments and clauses that `addClause` has made. -/
+theorem ownSteps_costs (rule : TRule) (unit : Nat) (cs : Array Clause) : Costs n (ownSteps rule unit cs) 0 := by
+  unfold ownSteps
+  dsimp only
+  refine Costs.bind0 (P := fun _ => True) ?_ fun _ _ => .pure trivial
+  rw [← Array.forIn_toList]
+  refine Costs.forIn0 (fun c _ b => ?_) _
+  cases c <;> exact .ite (fun _ => .bind0 (P := fun _ => True) .throw fun _ _ => .pure ⟨_, rfl, trivial⟩) fun _ => .pure ⟨_, rfl, trivial⟩
 
 /-- The arguments of a rule so far: at most `k`, none through more than 130 types. -/
 def ArgsFit (k : Nat) (args : Array ArgSteps) : Prop := args.size ≤ k ∧ ∀ a ∈ args, a.through.length ≤ 130

@@ -218,6 +218,7 @@ let list_dir ~limit path =
       go [] 0
 
 let is_link path = match Unix.lstat path with st -> st.st_kind = Unix.S_LNK | exception Unix.Unix_error _ -> false
+let is_regular path = match Unix.lstat path with st -> st.st_kind = Unix.S_REG | exception Unix.Unix_error _ -> false
 let is_dir path = match Unix.stat path with st -> st.st_kind = Unix.S_DIR | exception Unix.Unix_error _ -> false
 
 let real path = match Unix.realpath path with p -> Some p | exception Unix.Unix_error _ -> None
@@ -487,7 +488,7 @@ let former_uuid = "@haus-fmt/uuid"
 (* A name as an import spells it (grammar.ebnf, `path_name`). *)
 let is_path_name n =
   let first c = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '_' || c = '-' in
-  n <> "" && first n.[0] && String.for_all (fun c -> first c || c = '.') n
+  n <> "" && first n.[0] && n.[String.length n - 1] <> '.' && String.for_all (fun c -> first c || c = '.') n
 
 (* The id of a file outside a package (§13.3, "Identity"): `./`, its path
    from the root without `.schema.haus` (an entry file not so named keeps
@@ -793,10 +794,13 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
             if List.length (segments d) > List.length (segments root_real) then up (Filename.dirname d)
           in
           up (Filename.dirname target);
-          (* 4. the file *)
+          (* 4. the file: another one with the id of the entry file is an import of that (§13.3, "Identity") *)
+          let id = file_id (relative ~base:root_real target) in
+          if target <> entry_real && id = file_id (relative ~base:root_real entry_real) && is_regular target then
+            fail_at j.ipos "import-cycle" (shown ^ " has the id of the schema file the build starts from: give that one a name that ends in .schema.haus");
           once files target
             ~cycle:(fun () -> fail_at j.ipos "import-cycle" ("the schema files import each other in a cycle, through " ^ shown))
-            (fun () -> open_path ~prefix:(file_id (relative ~base:root_real target)) ~at:(x, j, Error.quote_path p) ~display:shown target)
+            (fun () -> open_path ~prefix:id ~at:(x, j, Error.quote_path p) ~display:shown target)
         in
         let rel = relative ~base:root_real entry_real in
         let x = open_path ~prefix:(file_id rel) ~display:(Error.quote_path rel) entry_real in

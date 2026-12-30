@@ -120,4 +120,7 @@ let position s upto =
   (!line, !col)
 
 let is_control cp = cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)
+(* The line and paragraph separators, never raw in haus text (spec §4). *)
+let is_separator cp = cp = 0x2028 || cp = 0x2029
+
 let is_bidi cp = (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2066 && cp <= 0x2069)

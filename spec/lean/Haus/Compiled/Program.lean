@@ -152,6 +152,8 @@ structure PSet where
   strs : Sorted String := {}
   /-- The numbers of its strings. -/
   ids : Sorted Nat := {}
+  /-- Every whole number in it lies within 64 bits: asked when an integer is looked up in it (rules.md §6.5). -/
+  fits : Bool := true
   deriving Inhabited
 
 deriving instance Hashable for RuleLang.BinOp, RuleLang.CmpOp
@@ -387,7 +389,8 @@ def setStrIds (key : List (Bool × DNum × Nat)) : List Nat := key.filterMap fun
 /-- The literals `ls` of a set, whose key is `key`, sorted. -/
 def PSet.of (ls : List ELit) (key : List (Bool × DNum × Nat)) : PSet :=
   let nums := setNums ls
-  { ints := .of (nums.filterMap DNum.int?), decs := .of nums, strs := .of (setStrs ls), ids := .of (setStrIds key) }
+  let ints := nums.filterMap DNum.int?
+  { ints := .of ints, decs := .of nums, strs := .of (setStrs ls), ids := .of (setStrIds key), fits := ints.all fun n => (Iv.point n).fits }
 
 /-- The number of a set, made ready for lookups (rules.md §7.2, §7.4). -/
 def setId (ls : Array ELit) : RM Nat := do
@@ -766,6 +769,11 @@ def Prog.num (P : Prog) (d : Dec) (free : Bool) : Nat × Prog :=
 def Prog.str (P : Prog) (id : Nat) (s : String × Nat) : Nat × Prog :=
   P.add { key := .str id, const := some (.tlit id s.1 s.2) }
 
+/-- The check of `x in { … }`: the literals fit 64 bits when `x`, the value `v`, is an integer, which an interval says (rules.md §6.5). -/
+def Prog.checkSet (P : Prog) (v : Nat) (S : Option PSet) : Prog :=
+  if P.unfit.isSome || (P.vals.getD v default).iv.isNone || S.all (·.fits) then P
+  else { P with unfit := some "a set's number doesn't fit 64 bits" }
+
 /-- An expression being compiled: a condition, or the body of a call. -/
 structure VFrame where
   /-- The call it is: the function and its arguments' values. -/
@@ -807,7 +815,7 @@ def nodeValue (psets : Array PSet) (strs : Array (String × Nat)) (P : Prog) (sl
   | .not a => P.op psets (.not vals[a]!)
   | .bin o a b => P.op psets (.bin o vals[a]! vals[b]!)
   | .cmp o a b => P.op psets (.cmp o vals[a]! vals[b]! (P.isU64 vals[a]! || P.isU64 vals[b]!))
-  | .set a ls s => P.op psets (.set vals[a]! s ls.size)
+  | .set a ls s => (P.checkSet vals[a]! psets[s]?).op psets (.set vals[a]! s ls.size)
   | .range a lo hi => P.op psets (.range vals[a]! vals[lo]! vals[hi]! (P.isU64 vals[a]!))
   | .and a b => P.op psets (.and vals[a]! vals[b]!)
   | .or a b => P.op psets (.or vals[a]! vals[b]!)

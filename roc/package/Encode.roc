@@ -911,8 +911,8 @@ expect !equal_texts("\"caf\\u{E9}\"", "\"cafe\\u{301}\"") and !equal_texts("-0x0
 # `-0x0` is `-0` (spec §2): equal, the same canonical form and hash.
 expect equal_texts("-0x0", "-0") and equal_texts("-0b0", "-0") and canonical_of("[-0x0, -0b0, 0x0]") == "[-0,-0,0]"
 # U+2028 and U+2029 are escaped (spec §12), as some software splits lines at them; their neighbours are not.
-expect canonical_of("\"a\u(2028)b\u(2029)\\u{2027}\\u{202F}\"") == "\"a\\u{2028}b\\u{2029}\u(2027)\u(202F)\""
-expect canonical_of("{ \"\u(2028)\": 1 }") == "{\"\\u{2028}\":1}"
+expect canonical_of("\"a\\u{2028}b\\u{2029}\\u{2027}\\u{202F}\"") == "\"a\\u{2028}b\\u{2029}\u(2027)\u(202F)\""
+expect canonical_of("{ \"\\u{2028}\": 1 }") == "{\"\\u{2028}\":1}"
 expect canonical_of("\"tab\\tquote\\\" \\u{41} \\u{1b} \\u{202e} café 😀\"") == "\"tab\\tquote\\\" A \\u{1B} \\u{202E} café 😀\""
 expect canonical_of("\"\"\"\n  two\n  lines\n  \"\"\"") == "\"two\\nlines\""
 expect canonical_of("{ \"😀\": 1, \"\u(FFFD)\": 2, a: 3, \"Z\": 4 }") == "{\"Z\":4,a:3,\"\u(FFFD)\":2,\"😀\":1}"

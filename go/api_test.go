@@ -30,7 +30,8 @@ func TestPositions(t *testing.T) {
 		{"\uFEFF[1 2]", 1, 5},                  // a byte order mark is a character (spec §8)
 		{"[\"😀\" 2]", 1, 6},                    // an emoji is one column
 		{"[\r\n  1 2]", 2, 5},                  // CR LF is one line break
-		{"[\"\u2028\" 2]", 1, 6},               // U+2028 doesn't start a line
+		{"[\"a\u2028\" 2]", 1, 4},              // a raw U+2028 is control-character
+		{"[\"\\u{2028}\" 2]", 1, 13},           // escaped, it is a character like any other
 		{"{\n  a: 1,\n  b: x }", 3, 6},         // bare-identifier
 		{"// c\n\"a\x01b\"", 2, 3},             // control-character
 		{"\"\"\"\n  ok\n bad\n  \"\"\"", 3, 1}, // block-string-indent

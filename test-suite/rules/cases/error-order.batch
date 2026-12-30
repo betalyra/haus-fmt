@@ -168,12 +168,12 @@ type T = closed < T String >
 00013 load err rule-too-large
 
 === rules a type: step 5 (a tag pattern) before a step-3 error
-type C = < C String >
+type C = < C >
   by "test"
   where tag is lower
-  where C(s): s is {big: digit*19 in 0..9}
-  ok  C("a")
-  bad C("b")
+  where C: 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 > 0
+  ok  C
+  bad D
 === expected
 00014 load err rule-too-large
 
@@ -454,3 +454,36 @@ type A = closed < A String >
   bad A("b")
 === expected
 00037 load err rule-too-large
+
+=== rules an ambiguous pattern of a later clause beats the steps of an earlier one
+chars c = "a" | "b"
+type T = closed < A String | B String >
+  by "test"
+  where A(s): s is c* "a" c*31
+  where B(s): s is "a"* "a"*
+  ok  A("a")
+  bad A("b")
+=== expected
+00038 load err rule-invalid
+
+=== rules an ambiguous pattern of an earlier clause beats the steps of a later one
+chars c = "a" | "b"
+type T = closed < A String | B String >
+  by "test"
+  where A(s): s is "a"* "a"*
+  where B(s): s is c* "a" c*31
+  ok  A("a")
+  bad A("b")
+=== expected
+00039 load err rule-invalid
+
+=== rules the steps of a clause beat an example that does not fit
+chars c = "a" | "b"
+type T = closed < A String | B String >
+  by "test"
+  where A(s): s is c* "a" c*31
+  where B(s): s is "a"
+  ok  A(1)
+  bad A("b")
+=== expected
+00040 load err rule-too-large

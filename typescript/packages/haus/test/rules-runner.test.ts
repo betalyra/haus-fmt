@@ -1,5 +1,5 @@
 /**
- * The batch runner of the differential rule fuzz (fuzz/src/rule-runner-ts.ts, rules.md Appendix A) on one file,
+ * The batch runner of the differential rule fuzz (fuzz/src/rule-runner-ts.ts, test-suite/rules/formats.md, Appendix A) on one file,
  * `@TYPE` and `=TYPE` lines included. Runs the built package (dist/), which the runner imports.
  */
 import { spawnSync } from "node:child_process"

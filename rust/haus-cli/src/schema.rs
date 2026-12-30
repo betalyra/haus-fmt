@@ -1,5 +1,5 @@
 //! `haus schema report`: what a schema costs to load, and its rules to check
-//! (spec §14, "The compile report"; its lines are those of spec/rules.md,
+//! (spec §14, "The compile report"; its lines are those of test-suite/rules/formats.md,
 //! Appendix B).
 
 use crate::check::explicit;

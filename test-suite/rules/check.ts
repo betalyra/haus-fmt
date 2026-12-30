@@ -1,4 +1,4 @@
-// Runs the rules conformance suite against a batch runner (spec/rules.md,
+// Runs the rules conformance suite against a batch runner (formats.md,
 // Appendix A) and compares its output with the expected output, line by line.
 //
 //   node test-suite/rules/check.ts [--keep] [NAME…] -- RUNNER-COMMAND…

@@ -152,6 +152,7 @@ export class Program {
       }
       case "ins": {
         const a = stack.pop()!
+        if (this.all[a]!.kind === "int" && i.set.items.some((x) => x.k === "num" && (x.whole! < I64[0] || x.whole! > I64[1]))) this.tooWide("a literal of a set is outside 64 bits")
         return this.add(`in ${a} ${i.set.id}`, { o: "ins", set: i.set }, [a], "bool")
       }
     }

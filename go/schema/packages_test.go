@@ -325,8 +325,8 @@ func TestPackageSuite(t *testing.T) {
 			}
 		})
 	}
-	if len(cases) != 107 || ran == 0 {
-		t.Errorf("%d cases, %d run, expected 107", len(cases), ran)
+	if len(cases) != 123 || ran == 0 {
+		t.Errorf("%d cases, %d run, expected 123", len(cases), ran)
 	}
 	t.Logf("package suite: %d cases run, skipped: %v", ran, skips)
 }

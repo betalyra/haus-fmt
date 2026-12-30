@@ -457,8 +457,14 @@ let operation b ?(set : set option) (op : E.op) ?y ?z pos (x : value) =
          compared, fit 64 bits *)
       let compared = List.exists (fun v -> match v.vkind with Only_compared _ -> true | _ -> false) xs in
       let beyond v = match v.from with Of_literal ({ content = Number_literal _; _ } as l) -> integer l = None | _ -> false in
+      (* of a set that an integer is looked up in; there -2^63 fits *)
+      let beyond_set () =
+        match set with
+        | Some s when x.vkind = Integer -> List.exists (fun (l, _) -> match l.content with Number_literal (_, None) -> true | _ -> false) s.elements
+        | _ -> false
+      in
       let interval =
-        if (not compared) && List.exists beyond xs then None else try Some (interval_of op x y z) with Overflow -> None
+        if (not compared) && (List.exists beyond xs || beyond_set ()) then None else try Some (interval_of op x y z) with Overflow -> None
       in
       if interval = None then b.later "an integer that may not fit 64 bits" pos;
       let kind =

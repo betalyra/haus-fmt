@@ -1,4 +1,4 @@
-@haus-fmt/geo: whole values (=TYPE lines, rules.md Appendix A, "Whole values"):
+@haus-fmt/geo: whole values (=TYPE lines, test-suite/rules/formats.md, Appendix A, "Whole values"):
 every ok and bad example of the schema, the vector BBox(LatLng(0, 0), LatLng(91, 1))
 of wgs84.vectors.haus, which fails at $[1] by LatLng's rule, and extra cases:
 NaN, -0, the infinities, floats that round to a bound, shape and syntax errors.

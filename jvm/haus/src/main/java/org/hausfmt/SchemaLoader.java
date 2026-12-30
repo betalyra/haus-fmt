@@ -211,7 +211,7 @@ final class SchemaLoader {
   }
 
   /**
-   * Compiles one file by itself, for a rules runner (spec/rules.md Appendix A): its imports are not
+   * Compiles one file by itself, for a rules runner (test-suite/rules/formats.md, Appendix A): its imports are not
    * resolved.
    *
    * @throws Fail for its first mistake

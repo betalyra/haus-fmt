@@ -52,7 +52,7 @@ struct PackageSuiteTests {
     static let runnable = cases.filter { skipped($0) == nil }
 
     @Test func everyCase() {
-        #expect(Self.cases.count == 107)
+        #expect(Self.cases.count == 123)
         let reasons = Dictionary(grouping: Self.cases.compactMap(Self.skipped), by: { $0 }).mapValues(\.count)
         print("package suite: \(Self.runnable.count) cases run, skipped: \(reasons)")
     }
@@ -566,7 +566,8 @@ struct SchemaFileTests {
         for (entries, code) in [(32, nil), (31, HausError.Code.tooManyFiles), (0, .tooManyFiles)] {
             let files = SchemaFiles(root: path, left: BuildBudget(entries: entries))
             let result = Result { () throws(HausError) in
-                try openRelative("./sub/x", from: path + "/a.schema.haus", fromPackage: false, files: files)
+                let a = path + "/a.schema.haus"
+                return try openRelative("./sub/x", from: a, entry: a, fromPackage: false, files: files)
             }
             if case .failure(let error) = result { #expect(error.code == code) } else { #expect(code == nil) }
         }
@@ -634,7 +635,8 @@ struct SchemaFileTests {
         let after = try files.listing(root.path + "/d")
         #expect(after == before && after?.contains(CodePointKey(string: "y.schema.haus")) == false)
         let error = thrown(HausError.self) {
-            try openRelative("./y", from: root.path + "/d/a.schema.haus", fromPackage: false, files: files)
+            let a = root.path + "/d/a.schema.haus"
+            return try openRelative("./y", from: a, entry: a, fromPackage: false, files: files)
         }
         #expect(error?.code == .importNotFound)
         // Another directory put in its place is another one, and is listed.

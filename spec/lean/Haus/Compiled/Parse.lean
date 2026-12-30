@@ -174,9 +174,9 @@ def upperName (what : String) : P String := do
   | c :: _ => if isUpper c then let w := wordAt t; adv w.length; return w else expected what
   | [] => expected what
 
-/-- After a number: not a digit, a `_`, or a `.` that doesn't start `..` (rules.md §3.2). -/
+/-- After a number: not a letter, a digit, a `_`, or a `.` that doesn't start `..` (rules.md §3.2). -/
 def endsNumber : Text → Bool
-  | c :: r => !(isDigit c || c == '_' || (c == '.' && r.head? != some '.'))
+  | c :: r => !(isIdentChar c || (c == '.' && r.head? != some '.'))
   | [] => true
 
 /-- `nat`: a count, or a literal without its fraction. -/
@@ -513,6 +513,7 @@ def alts : Nat → Nat → Array Nat → P (Array Nat)
       alts n d (acc.push p)
     else return acc
 
+/-- `pseq ::= prep ( ws1 prep )*`: between two parts stands a blank or a comment (rules.md §3.2). -/
 def pseq : Nat → Nat → P Nat
   | 0, _ => fail .outOfFuel "out of fuel"
   | n + 1, d => do
@@ -522,8 +523,11 @@ def pseq : Nat → Nat → P Nat
 def parts : Nat → Nat → Array Nat → P (Array Nat)
   | 0, _, _ => fail .outOfFuel "out of fuel"
   | n + 1, d, acc => do
+    let before ← get
     ws
-    if startsPart (← get).rest then
+    let s ← get
+    if startsPart s.rest then
+      if s.off == before.off then expected "a blank or a comment between two parts of a pattern"
       let p ← prep n d
       parts n d (acc.push p)
     else return acc
@@ -626,11 +630,11 @@ def attrArgs (fuel start : Nat) : Nat → Array Value → P (Array Value)
       | _ => fail .missingComma "expected ',' or ')' in the attribute's arguments"
 
 /--
-The text of a `@deprecated` (core §9 item 2): like those of rules, at most 512
-characters, none of them a control or bidirectional character, U+2028 or
+The text of a `@deprecated` (core §9 item 2): like those of rules, at least one
+character other than a space and at most 512, none of them a control or bidirectional character, U+2028 or
 U+2029, so that tools can show it whole.
 -/
-def adviceOk (s : String) : Bool := s.length ≤ 512 && s.toList.all fun c => !(isRawControl c || isBidi c || isLineSep c)
+def adviceOk (s : String) : Bool := s.length ≤ 512 && s.toList.any (· != ' ') && s.toList.all fun c => !(isRawControl c || isBidi c)
 
 /--
 The attributes before a type, field or tag: whether one is `@deprecated`,
@@ -660,7 +664,7 @@ def attributes (fuel : Nat) : Nat → Bool → Option Nat → P (Bool × Option 
       | [] => pure ()
       | [.str t] =>
         if !adviceOk t then
-          failAt .attributeArguments "the text of @deprecated has at most 512 characters, no control or bidirectional character, U+2028 or U+2029" start
+          failAt .attributeArguments "the text of @deprecated has at least one character other than a space, at most 512, and no control or bidirectional character, U+2028 or U+2029" start
       | _ => failAt .attributeArguments "@deprecated takes no argument or one string: @deprecated or @deprecated(\"use email\")" start
       attributes fuel n true (first <|> some start)
     else
@@ -669,8 +673,12 @@ def attributes (fuel : Nat) : Nat → Bool → Option Nat → P (Bool × Option 
 
 /-! ## Types (core §14) -/
 
-/-- Words that can't be a type parameter: schema keywords, the words of the rule language, built-in character sets. -/
-def isParamWord (w : String) : Bool := w != "" && w != "closed" && !RuleLang.reserved w
+/--
+Whether a word can be a type parameter: no schema keyword (`open`, kept for
+later versions, included), no word of the rule language and no built-in
+character set.
+-/
+def isParamWord (w : String) : Bool := w != "" && w != "closed" && w != "open" && !RuleLang.reserved w
 
 def startsAtom (t : Text) : Bool :=
   match t with
@@ -798,11 +806,13 @@ def members : Nat → Nat → Array Mem → P (Array Mem)
     else if ← isNext '}' then adv 1; return ms.push m
     else expected "',' or '}'"
 
-/-- `< alt | … >`, after the `<`; a leading `|` is allowed. -/
+/-- `< alt | … >`, after the `<`; a leading `|` is allowed, before an alternative. -/
 def variant : Nat → Nat → Bool → Nat → P Nat
   | 0, _, _, _ => fail .outOfFuel "out of fuel"
   | n + 1, d, closed, start => do
-    if ← isNext '|' then adv 1
+    if ← isNext '|' then
+      adv 1
+      if ← isNext '>' then expected "a tag or ...Name after '|'"
     let as ← cases n d #[]
     pushT (.variant closed as start)
 
@@ -1094,7 +1104,7 @@ def importDef (n off : Nat) : P Import := do
   punct '('
   return ⟨m, off, ← importNames n #[]⟩
 
-/-- The imports and definitions of a file, in order. -/
+/-- The imports of a file, then its definitions, in order: an import after a definition is an error, at its `import` (core §14). -/
 def items (n : Nat) : Nat → File → P File
   | 0, _ => fail .outOfFuel "out of fuel"
   | k + 1, f => do
@@ -1111,6 +1121,7 @@ def items (n : Nat) : Nat → File → P File
     else if first.isSome then
       expected "a type definition after the attribute (attributes go before a type, a field or a tag)"
     else if hasWord "import" s.rest then
+      if !f.defs.isEmpty then fail .schemaSyntax "an import after a definition: the imports of a file come first"
       adv 6
       let i ← importDef n off
       items n k { f with imports := f.imports.push i }

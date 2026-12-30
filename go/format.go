@@ -508,7 +508,7 @@ func (pr *printer) measure(n *node, scalar bool) int {
 			return -1
 		}
 		if n.text != "" {
-			return spellingWidth(n.text)
+			return utf8.RuneCountInString(n.text)
 		}
 		return quotedLength(v.s)
 	case Record:
@@ -575,7 +575,7 @@ func (pr *printer) scalar(n *node) {
 		pr.quoted(s.s)
 		return
 	}
-	pr.spelling(n.text)
+	pr.text(n.text)
 }
 
 // compact writes a value on one line, in the compact or minimised layout.
@@ -719,31 +719,6 @@ func appendEscaped(b []byte, s string) ([]byte, bool) {
 		plain = i
 	}
 	return append(b, s[plain:]...), valid
-}
-
-// appendSpelling appends a scalar as written in the source, with raw U+2028
-// and U+2029 escaped, which no layout writes raw (spec §11).
-func appendSpelling(b []byte, text string) []byte {
-	for {
-		i := strings.Index(text, "\u2028")
-		j := strings.Index(text, "\u2029")
-		if i < 0 || j >= 0 && j < i {
-			i = j
-		}
-		if i < 0 {
-			return append(b, text...)
-		}
-		b = append(b, text[:i]...)
-		r, n := utf8.DecodeRuneInString(text[i:])
-		b = appendUnicodeEscape(b, r)
-		text = text[i+n:]
-	}
-}
-
-// spellingWidth is the width of what appendSpelling appends.
-func spellingWidth(text string) int {
-	separators := strings.Count(text, "\u2028") + strings.Count(text, "\u2029")
-	return utf8.RuneCountInString(text) + separators*(len(`\u{2028}`)-1)
 }
 
 // keyWidth is the width of a key as it is written.

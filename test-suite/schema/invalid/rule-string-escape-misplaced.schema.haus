@@ -1,0 +1,6 @@
+// No string may stand here, whatever is wrong inside it.
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) "\q" > 0
+  ok  T("a")
+  bad T("")

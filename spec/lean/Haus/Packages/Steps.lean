@@ -27,9 +27,10 @@ structure View where
   given : List Given
   broken : List String
   base : Path
+  entry : Path
 
 def Env.view (e : Env) : View :=
-  ⟨e.tree, e.config.limits, e.given, e.broken, e.base⟩
+  ⟨e.tree, e.config.limits, e.given, e.broken, e.base, e.entry⟩
 
 section
 variable (e : Env)
@@ -38,11 +39,12 @@ theorem Env.view_limits : e.view.limits = e.config.limits := rfl
 theorem Env.view_given : e.view.given = e.given := rfl
 theorem Env.view_broken : e.view.broken = e.broken := rfl
 theorem Env.view_base : e.view.base = e.base := rfl
+theorem Env.view_entry : e.view.entry = e.entry := rfl
 end
 
 /-- Rewrites the parts of `env.view` to those of `env`. -/
 macro "view" : tactic => `(tactic| simp only [Env.view_tree, Env.view_limits,
-  Env.view_given, Env.view_broken, Env.view_base])
+  Env.view_given, Env.view_broken, Env.view_base, Env.view_entry])
 
 /-! ## The values -/
 

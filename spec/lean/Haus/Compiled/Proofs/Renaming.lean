@@ -375,7 +375,11 @@ theorem nodeValue_same {D : FileSt} {nf : Nat} {P Q P' Q' : Prog} {φ : Nat → 
     obtain ⟨e1, e2⟩ := hv.get (hk a (by simp [RNode.kids]))
     simp only [nodeValue] at h1 h2
     rw [e1] at h2
-    exact h.op (o := .set vals[a]! s ls.size) (by simpa [Op.operands] using e2) h1 h2
+    -- The check of the literals changes neither program's values.
+    have a1 : SameVals P (P.checkSet vals[a]! sets[s]?) := checkSet_same _ _ _
+    have b1 : SameVals Q (Q.checkSet (φ vals[a]!) sets'[s]?) := checkSet_same _ _ _
+    obtain ⟨φ', c⟩ := (h.congr a1 b1).op (o := .set vals[a]! s ls.size) (by rw [a1.1]; simpa [Op.operands] using e2) h1 h2
+    exact ⟨φ', c.both, by rw [← a1.1]; exact c.same, by rw [← a1.1]; exact c.le, c.lt, c.val⟩
   | range a b c =>
     obtain ⟨e1, e2⟩ := hv.get (hk a (by simp [RNode.kids])); obtain ⟨e3, e4⟩ := hv.get (hk b (by simp [RNode.kids])); obtain ⟨e5, e6⟩ := hv.get (hk c (by simp [RNode.kids]))
     obtain ⟨_, f1⟩ := h.flags e2

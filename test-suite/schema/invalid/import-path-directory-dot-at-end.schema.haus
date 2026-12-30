@@ -1,0 +1,2 @@
+import ./sub./x (B)
+type A = B

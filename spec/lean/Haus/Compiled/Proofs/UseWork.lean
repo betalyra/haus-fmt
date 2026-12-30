@@ -111,6 +111,10 @@ theorem nodeValue_grows (sets : Array PSet) (strs : Array (String × Nat)) (P : 
       | str s => exact add_grows (r := (P.str id (strs[id]?.getD default)).1) rfl
     have h2 := op (litValue strs P id d).2 (.dflt slots[i]! (litValue strs P id d).1)
     exact ⟨Nat.le_trans h1.1 h2.1, Nat.le_trans h2.2 (Nat.succ_le_succ h1.2)⟩
+  | set a ls s =>
+    have := op (P.checkSet vals[a]! sets[s]?) (.set vals[a]! s ls.size)
+    rw [(checkSet_same P vals[a]! sets[s]?).1] at this
+    exact ⟨this.1, Nat.le_succ_of_le this.2⟩
   | _ => have := op P; exact ⟨(this _).1, Nat.le_succ_of_le (this _).2⟩
 
 /-- Compiling makes at most two values in each step, and takes one step at least. -/
