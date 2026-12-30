@@ -283,6 +283,8 @@ class SchemaFile:
     """How many more warnings there are, in all files, than `warnings` and `imported_warnings` hold."""
     cost: LoadCost | None = field(default=None, repr=False, compare=False)
     """What it cost to load; None for a file that wasn't loaded from its text."""
+    type_ids: frozenset[str] = frozenset()
+    """The ids of the types of this file and of every file and package it imports (spec §13.3), for codecs."""
 
     def definition(self, name: str) -> Definition | None:
         """The definition named `name` here, own or imported."""

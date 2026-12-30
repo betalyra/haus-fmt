@@ -971,7 +971,9 @@ impl<'a> Loader<'a> {
         let misplaced = match (def.params.is_empty(), def.stream, def.direct) {
             (false, _, _) => Some("has type parameters"),
             (true, true, _) => Some("is a Stream"),
-            (true, false, false) => Some("is not a variant written directly"),
+            (true, false, false) => Some(
+                "is not a variant written directly; put it on a type of its own, such as `type Email = closed < Email String >`",
+            ),
             (true, false, true) => None,
         };
         if let Some(why) = misplaced {

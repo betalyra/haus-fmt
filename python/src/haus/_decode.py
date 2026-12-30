@@ -2424,7 +2424,6 @@ class Builder:
         self._for_rules = _for_rules
         self._plain: Builder | None = None
         self.named: dict[_Instance, _Node] = {}
-        self.used: set[str] = set()
         """The ids of the codecs applied."""
         self.nodes: dict[int, tuple[Type, _Node]] = {}
         """The node of each type object, by its id (the object kept, so the id stays its own)."""
@@ -2498,7 +2497,6 @@ class Builder:
         """`node` with the codec for `id`, if one is set."""
         if (codec := self.codecs.get(id)) is None:
             return node
-        self.used.add(id)
         return _Coded(node, codec, id)
 
     def plain(self) -> Builder:

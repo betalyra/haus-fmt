@@ -164,6 +164,8 @@ describe("rules: load checks", () => {
     for (const bad of ["007", "1_"]) rejects(`type B = closed < B Int32 > by "t" where B(x): x > 1 ok B(2) bad B(${bad})`, "schema-syntax", "an example must be one haus value")
     // A rule stands only on a variant written directly as the type.
     rejects(`type T = (closed < T String >) by "t" where T(s): s is "x" ok T("x") bad T("y")`, "rule-invalid", "is not a variant written directly")
+    // On a record the message says what to write instead.
+    rejects(`type T = { a: String } by "t" where a: len(a) > 5 ok { a: "123456" } bad { a: "" }`, "rule-invalid", "put it on a type of its own, such as `type Email = closed < Email String >`")
     accepts('type T = (closed < T String >)\ntype U = closed < U String > by "t" where U(s): s is "x" ok U("x") bad U("y")')
   })
   it("kinds: integer captures are written with their range", () => {

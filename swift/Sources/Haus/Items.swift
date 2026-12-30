@@ -83,7 +83,7 @@ struct Extent: Sendable, Equatable {
         guard isTooLong(limits) else { return }
         throw HausError(
             .textTooLong,
-            "a value of more than \(max(limits.maxTextLength, 2) - 2) characters written out, the text limit",
+            "a value of more than \(max(limits.maxTextLength, 2) - 2) characters written out, the text limit without the comma and the line break after it",
             path: path)
     }
 }

@@ -276,7 +276,10 @@ export class HausCompileError extends Schema.TaggedError<HausCompileError, { rea
 
 /**
  * A mistake in the program's configuration, not in the data (packages.md
- * §7): two codecs for one type, a type the schema doesn't have. It has no code of the catalogue.
+ * §7): two codecs for one type, a codec for something that takes none, a type the
+ * schema doesn't have. Reading and compiling a schema fail with it; `Haus.codec`
+ * and the functions that take codecs throw it, when the decoder is built. It has
+ * no code of the catalogue.
  */
 export class HausConfigError extends Schema.TaggedError<HausConfigError, { readonly brand: unique symbol }>()("HausConfigError", {
   message: Schema.String,

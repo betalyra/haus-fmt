@@ -158,7 +158,7 @@ func overText(length uint32, lim Limits) bool {
 }
 
 func overTextMessage(lim Limits) string {
-	return fmt.Sprintf("a value of more than %d characters written out, the text limit", max(lim.MaxTextLength-afterValue, 0))
+	return fmt.Sprintf("a value of more than %d characters written out, the text limit without the comma and the line break after it", max(lim.MaxTextLength-afterValue, 0))
 }
 
 // checkParts checks the parts given to a constructor: no nil value and no

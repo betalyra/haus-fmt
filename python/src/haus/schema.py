@@ -428,6 +428,12 @@ class Schema:
 _PRELUDE_GENERIC = ("Array", "Map", "Maybe", "Result", "Secret", "Stream")
 
 
+def _is_standard(id: str) -> bool:
+    """Whether `id` is a type of the prelude or of a standard module: every schema has them (packages.md §7)."""
+    module, _, name = id.partition("#")
+    return name in BUILTINS if module == "prelude" else name in STD_MODULES.get(module, ())
+
+
 def _codec_table(file: SchemaFile, codecs: Iterable[Codec[Any]]) -> dict[str, Codec[Any]]:
     """The codecs by id: one per id, and none for a type that can't have one (packages.md §7)."""
     by_id: dict[str, Codec[Any]] = {}
@@ -495,7 +501,7 @@ def from_schema_file(file: SchemaFile, *, codecs: Iterable[Codec[Any]] = ()) -> 
     for name, inst in file.instances.items():
         types[name] = SchemaType(name, inst.definition.id, inst.stream, builder.build(inst))
     builder.finish()
-    unused = sorted(set(by_id) - builder.used)
+    unused = sorted(id for id in by_id if id not in file.type_ids and not _is_standard(id))
     warnings = tuple(
         SchemaWarning("unused-codec", f"no type of the schema has the id {i}: its codec never runs", 0, 0, 0, 0)
         for i in unused

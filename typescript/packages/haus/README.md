@@ -4,7 +4,8 @@ The haus data format for TypeScript and JavaScript, barebones and without
 dependencies: the text (parser, writer, formatter, canonical form, hash),
 values checked when they are built, schemas from `.schema.haus` files with
 packages, rules and codecs, typed decoding and encoding, Standard Schema
-support. Every step that can fail gives a `Result`; nothing throws.
+support. Every step that can fail gives a `Result`; the one
+exception is a `maxDepth` over 512, a `RangeError` (`unsupported-depth`).
 
 ```sh
 npm install @haus-fmt/haus

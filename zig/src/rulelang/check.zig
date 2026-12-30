@@ -1053,7 +1053,7 @@ const TypeCheck = struct {
         const l = t.l;
         const def = t.def;
         const rule = t.rule;
-        if (def.expr.kind != .variant) return l.invalid(rule.at, "a rule stands only on a variant written directly as the type", .{});
+        if (def.expr.kind != .variant) return l.invalid(rule.at, "a rule stands only on a variant written directly as the type; put it on a type of its own, such as `type Email = closed < Email String >`", .{});
         if (def.params.len > 0) return l.invalid(rule.at, "a rule stands only on a type without parameters", .{});
         if (def.unknown) return l.invalid(def.at, "{f} has a rule, and its shape names a type the file doesn't define", .{errors.quoted(def.name.text)});
         if (rule.clauses.len == 0) return l.invalid(rule.at, "a rule has at least one clause (where …)", .{});

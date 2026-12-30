@@ -8,8 +8,8 @@
  * which `Schema.compile` takes; compiling reads nothing.
  *
  *   const sources = await Sources.read("order.schema.haus", nodeFiles, { packages: ["../vendor/acme"], folders: ["../schemas"] })
- *   const acme = await readPackage("../vendor/acme", nodeFiles)        // Result<Package, HausError>
- *   const folder = await readPackages("../schemas", nodeFiles)         // Result<Folder, HausError>
+ *   const acme = await readPackage("../vendor/acme", nodeFiles)        // Result<Package, HausError<never>>
+ *   const folder = await readPackages("../schemas", nodeFiles)         // Result<Folder, HausError<never>>
  *
  * Nothing is looked for (packages.md §2): packages come only from the
  * directories and folders given, never from `node_modules`, a directory
@@ -38,7 +38,7 @@
  * directory given's parent), never absolute ones.
  */
 import type { Folder, ReadFailure, Sources } from "./compile.js"
-import { HausPackageError, isHausError, type ErrorCode, type HausError } from "./errors.js"
+import { HausPackageError, isPlainHausError, type ErrorCode, type HausError } from "./errors.js"
 import type { FileKind, Files, FilesSync } from "./files.js"
 import { MAX_MANIFEST_BYTES, packageOf, readManifest, type Manifest, type Package } from "./package.js"
 import { basename, dirname, inside, isAbsolute, join, relative, resolve } from "./paths.js"
@@ -95,7 +95,7 @@ export type FileRequest =
 export const UNANSWERED: unique symbol = Symbol("haus/unanswered")
 
 /** A read: a generator of file requests whose result is the read's. */
-export type Walk<A> = Generator<FileRequest, Result<A, HausError>, unknown>
+export type Walk<A> = Generator<FileRequest, Result<A, HausError<never>>, unknown>
 
 type Step<A> = Generator<FileRequest, A, unknown>
 
@@ -118,7 +118,7 @@ const answer = (files: Files, r: FileRequest): unknown => {
 }
 
 /** Run a walk on file access that answers at once. */
-export const runSync = <A>(walk: Walk<A>, files: FilesSync): Result<A, HausError> => {
+export const runSync = <A>(walk: Walk<A>, files: FilesSync): Result<A, HausError<never>> => {
   let step = walk.next()
   while (step.done !== true) {
     let got: unknown
@@ -134,7 +134,7 @@ export const runSync = <A>(walk: Walk<A>, files: FilesSync): Result<A, HausError
 }
 
 /** Run a walk on file access that may answer with Promises. Rejects only for a bug. */
-export const runAsync = async <A>(walk: Walk<A>, files: Files): Promise<Result<A, HausError>> => {
+export const runAsync = async <A>(walk: Walk<A>, files: Files): Promise<Result<A, HausError<never>>> => {
   let step = walk.next()
   while (step.done !== true) {
     let got: unknown
@@ -150,8 +150,8 @@ export const runAsync = async <A>(walk: Walk<A>, files: Files): Promise<Result<A
 }
 
 /** A thrown read error as a HausError. */
-const asHausError = (e: unknown): HausError | undefined =>
-  isHausError(e) ? e : e instanceof ModuleError ? new HausPackageError(e.message, e.code) : e instanceof Error && !(e instanceof TypeError || e instanceof RangeError) ? new HausPackageError(e.message, "import-not-found") : undefined
+const asHausError = (e: unknown): HausError<never> | undefined =>
+  isPlainHausError(e) ? e : e instanceof ModuleError ? new HausPackageError(e.message, e.code) : e instanceof Error && !(e instanceof TypeError || e instanceof RangeError) ? new HausPackageError(e.message, "import-not-found") : undefined
 
 /** A walk of `body`: every read error as a Result's failure (a HausError); anything else (a bug) is thrown on. */
 const walking = function* <A>(body: () => Step<A>): Walk<A> {
@@ -399,7 +399,7 @@ export const packageWalk = (dir: string, cwd: string): Walk<Package> =>
  *
  *   const acme = await readPackage("vendor/acme", nodeFiles)
  */
-export const readPackage = (dir: string, files: Files): Promise<Result<Package, HausError>> => runAsync(packageWalk(dir, cwdOf(files)), files)
+export const readPackage = (dir: string, files: Files): Promise<Result<Package, HausError<never>>> => runAsync(packageWalk(dir, cwdOf(files)), files)
 
 /**
  * The packages of a folder (packages.md §2): each direct subdirectory with a
@@ -456,7 +456,7 @@ export const folderWalk = (folder: string, cwd: string): Walk<Folder> =>
   })
 
 /** Read a folder of packages (packages.md §2): its packages, and the subdirectories skipped. */
-export const readPackages = (folder: string, files: Files): Promise<Result<Folder, HausError>> => runAsync(folderWalk(folder, cwdOf(files)), files)
+export const readPackages = (folder: string, files: Files): Promise<Result<Folder, HausError<never>>> => runAsync(folderWalk(folder, cwdOf(files)), files)
 
 // ── sources ──────────────────────────────────────────────────
 
@@ -614,7 +614,7 @@ export const sourcesWalk = (path: string, cwd: string, options: ReadSourcesOptio
  * fail here, and so does a schema whose files have more than 16 MiB together
  * or whose directories list more than 1,048,576 names (`too-many-files`).
  */
-export const readSources = (path: string, files: Files, options: ReadSourcesOptions = {}): Promise<Result<Sources, HausError>> => runAsync(sourcesWalk(path, cwdOf(files), options), files)
+export const readSources = (path: string, files: Files, options: ReadSourcesOptions = {}): Promise<Result<Sources, HausError<never>>> => runAsync(sourcesWalk(path, cwdOf(files), options), files)
 
 /** `readSources` on file access that answers at once: for tools that must answer at once (a TypeScript content mapper, a Node loader hook). */
-export const readSourcesSync = (path: string, files: FilesSync, options: ReadSourcesOptions = {}): Result<Sources, HausError> => runSync(sourcesWalk(path, cwdOf(files), options), files)
+export const readSourcesSync = (path: string, files: FilesSync, options: ReadSourcesOptions = {}): Result<Sources, HausError<never>> => runSync(sourcesWalk(path, cwdOf(files), options), files)

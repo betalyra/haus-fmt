@@ -665,7 +665,7 @@ func (c *ruleChecker) place(d int, clauses []*clauseCheck) *fail {
 	t := def.ty
 	switch {
 	case t.kind != tyVariant || t.paren:
-		return c.invalid(r.pos, "a rule stands only on a variant written directly as the type's definition")
+		return c.invalid(r.pos, "a rule stands only on a variant written directly as the type's definition; put it on a type of its own, such as `type Email = closed < Email String >`")
 	case len(def.params) > 0:
 		return c.invalid(r.pos, "a rule can't stand on a type with parameters")
 	case t.closed && len(t.cases) == 0 && len(t.spreads) == 0:

@@ -60,6 +60,7 @@ describe("a payload field named _tag", () => {
       { _tag: "Circle", value: { r: 3n } },
     ])
     expect(parsePlain("Square { side: 1 }")).toEqual({ _tag: "Square", side: 1n })
+    expect(parsePlain("None")).toEqual({ _tag: "None" })
     expect(plainDeclarations("[Circle { _tag: 1, r: 2 }]")).toContain('readonly value: {')
   })
 })

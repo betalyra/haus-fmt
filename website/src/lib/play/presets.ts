@@ -178,6 +178,24 @@ type Root = {
 /** Values that a rule judges. */
 const rulesAndPackages: readonly Preset[] = [
   {
+    name: "A rule on one field",
+    data: trim(`
+// A field with a rule gets a type of its own.
+// This name is too short: make it longer.
+{
+  user: Username("al"),
+  born: 1815,
+}`),
+    schema: trim(`
+type Username = closed < Username String >
+  by "our sign-up form"
+  where Username(s): len(s) in 3..20  otherwise "a username has 3 to 20 characters"
+  ok  Username("ada"), Username("lovelace")
+  bad Username("al")
+
+type Root = { user: Username, born: Int }`),
+  },
+  {
     name: "A rule of your own",
     data: trim(`
 // Severity goes from 1 to 5: the rule is in the schema.

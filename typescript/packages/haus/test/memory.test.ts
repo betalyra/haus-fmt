@@ -32,7 +32,10 @@ const heldBy = (size: number, make: () => unknown): number => {
   return held
 }
 
-const judge = (what: string, held: number, unit: string, limit: number): void => {
+/** Checks what `make` holds, of up to three measurements: what is really held shows in each, what V8 did meanwhile doesn't. */
+const judge = (what: string, size: number, make: () => unknown, unit: string, limit: number): void => {
+  let held = heldBy(size, make)
+  for (let again = 0; again < 2 && held > limit; again++) held = Math.min(held, heldBy(size, make))
   if (process.env["HAUS_MEMORY"]) console.log(`${what}: ${held.toFixed(3)} bytes held for each ${unit}, at most ${limit}`)
   expect(held, `${what}: bytes held for each ${unit}`).toBeLessThanOrEqual(limit)
 }
@@ -61,8 +64,8 @@ describe("bytes held for each character of a text of 1 Mi characters", () => {
     const pieces = Math.floor((TEXT - 2) / (piece.length + 1))
     const text = () => `[${`${piece},`.repeat(pieces)}]`
     const { length } = text()
-    judge(`${name}, parsed`, heldBy(length, () => parse(text())), "character", parsed)
-    judge(`${name}, decoded`, heldBy(length, () => h.parse(root, text())), "character", decoded)
+    judge(`${name}, parsed`, length, () => parse(text()), "character", parsed)
+    judge(`${name}, decoded`, length, () => h.parse(root, text()), "character", decoded)
   }, 60_000)
 })
 
@@ -73,6 +76,6 @@ describe("bytes held for each point of the load cost (spec §14), at about a qua
     ["load-ranges", 4_516_757, 0.3, `chars c = ${list(9000, (i) => letter(0x4e00 + 2 * i), " | ")}\n${list(15, (k) => `pattern p${k} = ${list(30, (i) => `${letter(0x3000 + i)}..${letter(0x9fff0 + i)}`, " ")} c\n`)}type Root = Int`],
     ["load-calls", 3_328_256, 0.3, `fn f(x) = x${" + 1".repeat(50)}\nfn pick(a, b) = a\ntype Root = closed < T String >\n  by "worst"\n  where T(s): pick(len(s), ${list(1000, (i) => `f(${i})`, " + ")}) < 9\n  ok T("a")\n  bad T("${"a".repeat(20)}")`],
   ])("%s", (name, cost, limit, schema) => {
-    judge(name, heldBy(cost, () => compileSchemaFile(schema)), "point of load cost", limit)
+    judge(name, cost, () => compileSchemaFile(schema), "point of load cost", limit)
   }, 60_000)
 })

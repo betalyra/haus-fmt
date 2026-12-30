@@ -17,7 +17,7 @@ import { formatPath, HausRuleRejectedError, HausSchemaFileError, HausSyntaxError
 import * as h from "../schema.js"
 import { compileSchemaFile, type CompiledSchemaFile } from "../schema-compile.js"
 import { isBuiltin, parseSchemaSyntax, PRELUDE_ARITY, TEXT_SCHEMA_ID, typeCost, type SyntaxNode, type SyntaxType } from "../schema-file.js"
-import { checkNested, compileRules, PlacedRuleError, type Arg, type CompileOptions, type Item, type Rules, type SingleCase, type TypeItem } from "./compile.js"
+import { checkNested, compileRules, NOT_DIRECT, PlacedRuleError, type Arg, type CompileOptions, type Item, type Rules, type SingleCase, type TypeItem } from "./compile.js"
 
 export { checkValue, LIMITS, type Rules } from "./compile.js"
 
@@ -159,7 +159,7 @@ const shapes = (types: readonly SyntaxType[]) => {
     name: t.name,
     id: idOf(t),
     pos: t.pos,
-    misplaced: t.params.length > 0 ? "has type parameters" : !t.direct ? "is not a variant written directly" : undefined,
+    misplaced: t.params.length > 0 ? "has type parameters" : !t.direct ? NOT_DIRECT : undefined,
     cases: new Map(casesOf(t).map((c) => [c.tag, c.args.map(argOf)] as const)),
     rule: t.rule,
     unresolved: t.rule === undefined ? undefined : unresolved(t),

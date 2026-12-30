@@ -1131,6 +1131,8 @@ function compileObject(ast: SchemaAST.Objects): Converter {
   const props = new Map(ast.propertySignatures.map((p) => [String(p.name), { convert: compile(p.type) }] as const))
   const positional = ast.propertySignatures.filter((p) => p.name !== "_tag").map((p) => String(p.name))
   const allowPositional = ast.annotations?.[POSITIONAL] === true
+  /** The arguments that must be there: up to the last field that isn't optional. */
+  const needed = ast.propertySignatures.filter((p) => p.name !== "_tag").reduce((n, p, i) => (SchemaAST.isOptional(p.type) ? n : i + 1), 0)
   const values = ast.annotations?.[VALUES] === true
   const nested = ast.annotations?.[NESTED] === true
   const closed = ast.annotations?.[CLOSED] === true
@@ -1169,7 +1171,8 @@ function compileObject(ast: SchemaAST.Objects): Converter {
     // Point(1, 2) fills fields in declaration order, but only when the schema
     // opts in: otherwise reordering fields would silently swap values.
     if (!allowPositional) return notRecord(v, `'${shown}' has positional arguments; write ${recordForm()} or wrap its schema in Haus.Positional`)
-    return v.args.map((arg, i) => [positional[i] ?? `#${i}`, arg] as const)
+    if (v.args.length > positional.length || v.args.length < needed) return wrongPayload(`${shown} with ${needed < positional.length ? `${needed} to ` : ""}${positional.length} argument(s)`, v, { kind: "args", count: positional.length })
+    return v.args.map((arg, i) => [positional[i]!, arg] as const)
   }
 
   return (v) => {

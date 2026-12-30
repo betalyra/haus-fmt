@@ -14,14 +14,15 @@
  *   types nested in themselves       → named type aliases (type Comment = …)
  */
 import { defineOwn } from "./own.js"
-import { decodeTooDeep, guardStack } from "./errors.js"
-import { checkText, DEFAULT_LIMITS, Parser } from "./parser.js"
+import { decodeTooDeep, guardStack, START } from "./errors.js"
+import { checkText, Parser, withDefaults, type Limits } from "./parser.js"
 import { inferShapes, isMaybeShape, printShape, recursiveNames, resolve, type RecordShape, type Shape, type VariantShape } from "./infer.js"
 import { isContainer, type Value } from "./value.js"
 
-const parseAll = (text: string): Value[] => {
-  checkText(text, DEFAULT_LIMITS)
-  return new Parser(text).parseSequence()
+const parseAll = (text: string, limits: Partial<Limits> = {}): Value[] => {
+  const l = withDefaults(limits)
+  checkText(text, l)
+  return new Parser(text, START, l).parseSequence()
 }
 const INTEGER = /^-?\d+$/
 
@@ -226,8 +227,8 @@ export function toPlain(values: readonly Value[]): unknown[] {
 }
 
 /** A file's values in the plain view: its one value, or an array for a stream. */
-export function parsePlain(text: string): unknown {
-  const values = parseAll(text)
+export function parsePlain(text: string, limits: Partial<Limits> = {}): unknown {
+  const values = parseAll(text, limits)
   const out = toPlain(values)
   return values.length === 1 ? out[0] : out
 }
