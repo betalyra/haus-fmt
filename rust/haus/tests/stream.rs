@@ -451,7 +451,8 @@ fn chunked_streaming_numbers_respect_limits() {
     for text in ["99999999999,", "99999999999", "0xfffffffffff,"] {
         let limits = Limits { max_text_length: 1000, max_number_length: 10, ..Limits::default() };
         let mut r = Reader::new(Options { limits, ..Default::default() });
-        let res = text.as_bytes().iter().try_for_each(|&b| r.push(&[b]).map(|_| ())).and_then(|()| r.finish().map(|_| ()));
+        let res =
+            text.as_bytes().iter().try_for_each(|&b| r.push(&[b]).map(|_| ())).and_then(|()| r.finish().map(|_| ()));
         assert_eq!(res.unwrap_err().code, haus::ErrorCode::NumberTooLong, "{text}");
     }
 }
