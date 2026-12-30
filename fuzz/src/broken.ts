@@ -59,6 +59,12 @@ const isOk = (tail: string) => /^ok\b/.test(tail)
 const isRules = (tail: string) => /^(?:no|at) /.test(tail)
 const other = (code: string) => (code === "expected-value" ? "invalid-number" : "expected-value")
 
+/** An answer that lists issues (all-errors), not a value. */
+const isIssues = (tail: string) => tail.startsWith('ok [{"kind":"')
+const wrongDigit = some(16, (t) => (isOk(t) && !isIssues(t) && /[0-9a-z]/i.test(t.slice(3)) ? t.slice(0, 3) + t.slice(3).replace(/\d(?=\D*$)/, (d) => String((Number(d) + 1) % 10)) : undefined))
+/** Only a syntax error has a column that is compared, and not that of invalid UTF-8 (spec §8): the others' is a 0 that nobody reads. */
+const wrongColumn = some(4, (t) => (isIssues(t) ? t.replace(/("kind":"syntax","code":"(?!invalid-utf8")[^}]*"column":)(\d+)/, (_, head: string, n: string) => head + (Number(n) + 1)) : undefined))
+
 /** What a fault makes of a runner's lines. */
 const OUTPUT: Readonly<Record<string, Fault>> = {
   // Wrong answers.
@@ -72,7 +78,7 @@ const OUTPUT: Readonly<Record<string, Fault>> = {
     : /^at \S+ /.test(t) ? t.replace(/^at \S+/, (x) => `${x}.broken`)
     : /"place":"/.test(t) ? t.replace(/(?<="place":")[^"]*/, (x) => `${x}.broken`)
     : undefined),
-  "wrong-value": some(16, (t) => (isOk(t) && /[0-9a-z]/i.test(t.slice(3)) ? t.slice(0, 3) + t.slice(3).replace(/\d(?=\D*$)/, (d) => String((Number(d) + 1) % 10)) : undefined)),
+  "wrong-value": (ls, cases) => wrongColumn(wrongDigit(ls, cases), cases),
   "wrong-message": some(16, (t) => (isRules(t) ? t.replace(/.$/, (d) => (d === "1" ? "2" : "1")) : undefined)),
   "drops-an-error": some(4, (t) => {
     if (!t.startsWith("ok [")) return undefined
