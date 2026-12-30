@@ -1,6 +1,7 @@
 ---
 /** Starlight's head, plus the page's Open Graph image (src/pages/og/[...slug].png.ts). */
 import Default from "@astrojs/starlight/components/Head.astro";
+import Analytics from "@/components/Analytics.astro";
 import { ogImageUrl } from "@/lib/og/routes";
 
 const ogImage = ogImageUrl(Astro.locals.starlightRoute.id, Astro.site);
@@ -12,3 +13,4 @@ const ogImage = ogImageUrl(Astro.locals.starlightRoute.id, Astro.site);
 <meta property="og:image:height" content="630" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:image" content={ogImage} />
+<Analytics />

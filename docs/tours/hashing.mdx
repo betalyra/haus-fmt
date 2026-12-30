@@ -22,7 +22,7 @@ You never have to pre-format a file before hashing it. `canonical()`, `hash()` a
 
 Three things are **not** collapsed by equality or hashing:
 
-1. **Unicode normalization:** `"café"` as one code point (`U+00E9`, NFC) and `"cafe\u{0301}"` as `e` + combining accent (NFD) are different strings — in values and in record keys alike ([§4](/docs/spec#4-strings-and-unicode)). Hashing never depends on a Unicode version's normalization tables, which change over time.
+1. **Unicode normalization:** `"café"` as one code point (`U+00E9`, NFC) and `"cafe\u{0301}"` as `e` + combining accent (NFD) are different strings, in values and in record keys alike ([§4](/docs/spec#4-strings-and-unicode)). Hashing never depends on a Unicode version's normalization tables, which change over time.
 2. **Numeric scale and signed zero:** `19.90`, `19.9` and `19.900` are three distinct values, and `-0` is distinct from `0` ([§2](/docs/spec#2-equality)). Financial and scientific data keeps its precision.
 3. **Application conventions:** letter case (`"Ada"` vs `"ada"`), surrounding whitespace (`" ada "` vs `"ada"`), and timezone offsets (`Instant("2026-11-08T10:00:00+01:00")` vs `Instant("2026-11-08T09:00:00Z")`).
 

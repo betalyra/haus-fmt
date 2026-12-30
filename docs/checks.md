@@ -114,8 +114,4 @@ The prelude's rules are in the spec. Every other rule is its text in the rule la
 
 The language has no loops and no recursion, matches a pattern in one pass without backtracking, and bounds every size when the schema is loaded. So every check terminates, takes time linear in the value, and gives the same answer in every binding, and a schema with rules is safe to load from anyone. A rule's `ok` and `bad` examples test it: `haus package check`, `haus check`, the editor and the conformance suite run them.
 
-The rule language has a model in Lean. Every binding's engine runs the rules conformance suite, which holds the schemas of `std/time`, `std/uuid` and the official packages. In CI, generated rules and values are fuzzed through the Lean model and the bindings' engines.
-
-## Where a type goes
-
-A type's rule is checked in one of three tiers: the prelude, a standard module or a schema package. Every schema binding checks all three, always. A rule of the prelude or a standard module never changes; a package's rule can change with a major version of the package. So a type goes into a standard module only when its rule has one definition, it is needed nearly everywhere, and it must never change. Today time and UUIDs pass. More in [Where types come from](/docs/types#why-three).
+When a type belongs in a standard module and when in a package: [Where types come from](/docs/types#why-three).

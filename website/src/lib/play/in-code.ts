@@ -57,14 +57,16 @@ function printType(t: Type, target: Target): string {
   switch (t.kind) {
     case "builtin":
       switch (t.name) {
-        case "String": case "Decimal": return "string";
+        case "String": return "string";
+        case "Decimal": return "Decimal";
         case "Bytes": return "Uint8Array";
         case "Bool": return "boolean";
         case "Int": case "Int64": case "UInt64": return "bigint";
         case "Any": return "Value";
         default: return "number";
       }
-    case "std": return "string";
+    // A string of its own type (branded): the text, checked.
+    case "std": return t.name;
     case "array": return `ReadonlyArray<${p(t.item)}>`;
     case "map": return target === "effect" ? `{ [key: string]: ${p(t.value)} }` : `ReadonlyMap<string, ${p(t.value)}>`;
     case "maybe": return target === "effect" ? `Option<${p(t.item)}>` : `Maybe<${p(t.item)}>`;
@@ -104,10 +106,10 @@ function typeNote(t: Type, target: Target, depth = 0): string | undefined {
       switch (t.name) {
         case "Int": return "Int: exact at any size, so a bigint";
         case "Int64": case "UInt64": return `${t.name}: too big for a number, so a bigint`;
-        case "Decimal": return "Decimal: its exact text, never 19.899999…";
+        case "Decimal": return "Decimal: a string with its exact text, never 19.899999…";
         default: return undefined;
       }
-    case "std": return `${t.name}: the text as written`;
+    case "std": return `${t.name}: a string, the text as written`;
     case "maybe": return effect ? "Maybe: Effect's Option, never null" : "Maybe: None or Some, never null";
     case "secret": return effect ? "Secret: Effect's Redacted, hidden in logs" : "Secret: shows <redacted> in logs; .expose() reads it";
     case "map": return effect ? undefined : "a map: a ReadonlyMap";

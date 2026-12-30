@@ -1,0 +1,185 @@
+---
+title: Your first rule
+description: Tell haus which values are valid, and see it catch the ones that aren't.
+tableOfContents: false
+---
+
+import Story from "../../website/src/components/docs/story/Story.astro";
+import Step from "../../website/src/components/docs/story/Step.astro";
+
+export const steps = [
+`
+type Page = {
+  to: String,
+  severity: UInt8,
+  ticket: String,
+}
+
+type Root = Page
+`,
+`
+type Severity = closed < Severity UInt8 >
+
+type Page = {
+  to: String,
+  severity: Severity,
+  ticket: String,
+}
+
+type Root = Page
+`,
+`
+// How bad it is: 1 wakes everyone up.
+type Severity = closed < Severity UInt8 >
+  by "our on-call handbook"
+  where Severity(n): n in 1..5  otherwise "severity goes from 1 to 5"
+  ok  Severity(1), Severity(5)
+  bad Severity(0), Severity(42)
+
+type Page = {
+  to: String,
+  severity: Severity,
+  ticket: String,
+}
+
+type Root = Page
+`,
+`
+$ haus check pages.haus
+
+error[rule-rejected]: severity goes from 1 to 5
+ --> pages.haus:3:13
+  |
+3 |   severity: Severity(42),
+  |             ^^^^^^^^^^^^
+  |
+  = at: $.severity
+`,
+`
+pattern ticket = upper*2..5 "-" digit*1..6
+
+type Ticket = closed < Ticket String >
+  by "how our tracker writes them"
+  where Ticket(s): s is ticket  otherwise "a ticket looks like OPS-1042"
+  ok  Ticket("OPS-1042")
+  bad Ticket("ops-1042"), Ticket("1042")
+
+// How bad it is: 1 wakes everyone up.
+type Severity = closed < Severity UInt8 >
+  by "our on-call handbook"
+  where Severity(n): n in 1..5  otherwise "severity goes from 1 to 5"
+  ok  Severity(1), Severity(5)
+  bad Severity(0), Severity(42)
+
+type Page = {
+  to: String,
+  severity: Severity,
+  ticket: Ticket,
+}
+
+type Root = Page
+`,
+`
+// The hours someone can be paged, in whole hours.
+type Hours = closed < Hours UInt8 UInt8 >
+  by "our on-call handbook"
+  where Hours(from, to):
+    from < to  otherwise "the hours must start before they end",
+    to <= 24   otherwise "a day has 24 hours"
+  ok  Hours(9, 17), Hours(0, 24)
+  bad Hours(17, 9), Hours(9, 25)
+`,
+];
+
+Your paging tool from the [tour](/docs/tour) has a schema. Now teach it which values make sense.
+
+<Story>
+
+<Step lang="haus-schema" label="pages.schema.haus" code={steps[0]}>
+
+### Severity 42?
+
+This schema accepts `{ to: "Ada", severity: 42, ticket: "ops 1042" }`. But your severity goes from 1 to 5, and your tickets look like `OPS-1042`.
+
+</Step>
+
+<Step lang="haus-schema" label="pages.schema.haus" code={steps[1]}>
+
+### Give the value a type of its own
+
+A rule needs a type with a tag. In your data you now write `severity: Severity(3)`.
+
+</Step>
+
+<Step lang="haus-schema" label="pages.schema.haus" code={steps[2]}>
+
+### Write the rule
+
+- **`by`**: where the rule comes from.
+- **`where`**: a name for the value, and the condition.
+- **`otherwise`**: the message you'll see.
+- **`ok`** and **`bad`**: examples, at least one of each.
+
+</Step>
+
+<Step lang="sh" label="terminal" code={steps[3]}>
+
+### See it catch one
+
+`haus check`, your editor and every library now reject 42, with your message.
+
+Check the schema too: `haus check pages.schema.haus` runs your examples, and tells you if the rule doesn't do what you meant.
+
+</Step>
+
+<Step lang="haus-schema" label="pages.schema.haus" code={steps[4]}>
+
+### Check text with a pattern
+
+`upper*2..5` is two to five capital letters, `"-"` is itself, `digit*1..6` is one to six digits. A pattern always describes the **whole** text.
+
+</Step>
+
+<Step lang="haus-schema" label="pages.schema.haus" code={steps[5]}>
+
+### Compare parts of one value
+
+A rule can compare everything inside its tag. Separate conditions with commas: all of them must hold.
+
+</Step>
+
+</Story>
+
+## What you can write
+
+| Condition | Means |
+|---|---|
+| `n in 1..5` | from 1 to 5, both included |
+| `n in { 1, 2, 5 }` | one of these |
+| `low < high` | also `<=`, `>`, `>=`, `==`, `!=` |
+| `len(s) <= 80` | at most 80 characters |
+| `s is ticket` | the text matches the pattern `ticket` |
+| `a and b`, `a or b`, `not a` | combined |
+
+| Pattern | Means |
+|---|---|
+| `"OPS-"` | exactly this text |
+| `digit`, `upper`, `lower`, `alpha`, `alnum` | one ASCII character of that kind |
+| `"a".."f"` | one character of this range |
+| `digit*4`, `digit*1..6`, `digit*1..` | 4 times, 1 to 6 times, at least once |
+| `upper?` | once or not at all |
+| `"EU-" \| "US-"` | one or the other |
+
+## What a rule can't do
+
+A rule sees one value. It can't read another field, the clock or a database. Keep those checks in your code: [What haus checks and what it doesn't](/docs/checks).
+
+It can't run forever either: there are no loops. So you can load a schema from someone you don't know.
+
+## Do you need one?
+
+Try a tighter type first: `UInt8` for a small number, `closed < Low | High >` for a fixed list, `Date` for a day.
+
+The whole language, with functions, captures and limits: [Rules](/docs/spec/rules).
+
+Next: [Time and money](/docs/tours/time-money).

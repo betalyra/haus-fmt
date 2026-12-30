@@ -34,6 +34,18 @@ export const CATEGORIES = [
   ["Hints", "hints", "Hints and warnings", "Reported without failing, by checkers and editors (§14) and by schema bindings ([packages.md](packages.md) §7)."],
 ] as const
 
+/** The errors people coming from JSON meet first, for the top of the docs page: what they wrote, its code, what to write. */
+const FIRST = [
+  ["note: null", "null-literal", "leave the field out, or `None`"],
+  ["paid: true", "boolean-literal", "`paid: True`"],
+  ["status: shipped", "bare-identifier", "`\"shipped\"`, or the tag `Shipped`"],
+  ["Name: \"Ada\"", "uppercase-key", "`\"Name\": \"Ada\"`"],
+  ["{ a: 1 b: 2 }", "missing-comma", "`{ a: 1, b: 2 }`"],
+  ["id: \"7\"", "type-mismatch", "`id: 7`, where the schema says `Int`"],
+  ["count: 1.0", "not-an-integer", "`count: 1`"],
+  ["nick: \"Bo\"", "type-mismatch", "`nick: Some(\"Bo\")`, where the schema says `Maybe String`"],
+] as const
+
 export type Example =
   | { readonly kind: "Data" | "Schema" | "HausJson" | "Text"; readonly text: string }
   | { readonly kind: "Decode" | "Check"; readonly schema: string; readonly data: string }
@@ -206,6 +218,12 @@ export function docsMarkdown(entries: readonly Entry[]): string {
     }, null, 2)),
     "",
     "`hint` is the fix below, unless a binding knows a better one for the case at hand. `path` (`$.items[2].price`) says where in the value a schema error is.",
+    "",
+    "**New to haus?** These are the ones you'll meet first:",
+    "",
+    "| You wrote | Error | Write |",
+    "|---|---|---|",
+    ...FIRST.map(([wrote, code, write]) => `| \`${wrote}\` | [${entries.some((e) => e.code === code) ? code : fail(`no code ${code}`)}](#${code}) | ${write} |`),
     "",
     ...CATEGORIES.flatMap(([, id, title]) => [`**${title}:** ${entries.filter((e) => e.category === id).map((e) => `[${e.code}](#${e.code})`).join(", ")}`, ""]),
   ]

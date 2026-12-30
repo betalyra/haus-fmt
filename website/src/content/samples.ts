@@ -35,13 +35,12 @@ export const heroHaus = `
 {
   order: 1042,
   placed: Date("2026-11-08"),
-  total: 30.30,
+  total: Money(30.30, EUR),
   status: Shipped {
     tracking: "DE-4711",
     at: Instant("2026-11-09T09:12:00Z"),
   },
   gift: True,
-  note: None,
 }
 `;
 
@@ -110,15 +109,16 @@ const text = Schema.stringify(schema, Comment)(liked)   // Result<string, HausEr
 
 export const codePython = `
 import haus
-from haus import Record, Variant
 
-thread = haus.parse(open("thread.haus").read())
+schema = haus.compile(haus.read_sources("thread.schema.haus"))
+thread = schema.decode("Comment", open("thread.haus").read())
 
 match thread:
-    case Variant("Comment", (Record(c),)):
-        c["author"]    # String(value='ada')
-        c["likes"]     # Number(text='0'), exact
-        c["replies"]   # Array of Comment variants
+    case haus.schema.Tagged("Comment", comment):
+        comment["author"]   # String        → str
+        comment["at"]       # Instant       → its exact text
+        comment["likes"]    # Int           → int, no size limit
+        comment["replies"]  # Array Comment → tuple of Tagged
 `;
 
 export const codeRust = `

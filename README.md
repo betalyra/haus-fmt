@@ -52,6 +52,8 @@ New kinds of events can show up later: a reader that only cares about users just
 
 The documentation lives at [haus-fmt.org/docs](https://haus-fmt.org/docs):
 
+- [Quick start](https://haus-fmt.org/docs/quick-start): write a file, check it, and read it in your code.
+- [Writing a schema](https://haus-fmt.org/docs/schemas) and [your first rule](https://haus-fmt.org/docs/tours/rules).
 - [A tour of haus](https://haus-fmt.org/docs/tour): model the data of a small tool, one problem at a time.
 - [Coming from JSON](https://haus-fmt.org/docs/from-json): the same data in JSON and in haus, and what changes.
 - Guided tours: [evolving your data](https://haus-fmt.org/docs/tours/evolving), [logs and streams](https://haus-fmt.org/docs/tours/streams), [from schema to code](https://haus-fmt.org/docs/tours/typed), [time and money](https://haus-fmt.org/docs/tours/time-money).

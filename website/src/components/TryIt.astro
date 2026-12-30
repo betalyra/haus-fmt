@@ -20,8 +20,8 @@ import { links } from "@/lib/links";
           Take the tour
         </a>
         {[
+          { href: links.quickstart, label: "Quick start" },
           { href: links.play, label: "Playground" },
-          { href: links.install, label: "Install" },
           { href: links.repo, label: "GitHub" },
         ].map((l) => (
           <a href={l.href} class="group inline-flex h-12 items-center gap-1.5 px-3 text-[0.98rem] font-medium text-ink max-[380px]:px-1.5 sm:px-4 sm:text-[1.02rem]">

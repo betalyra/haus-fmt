@@ -39,7 +39,7 @@ For agents without the skill, the whole documentation is available as plain text
 - [haus-fmt.org/llms.txt](https://haus-fmt.org/llms.txt): an index of the docs
 - [haus-fmt.org/llms-full.txt](https://haus-fmt.org/llms-full.txt): everything in one file, the specification included
 
-The [cheat sheet](/docs/cheat-sheet) alone (about 2,000 tokens) is the best single page to give a model.
+The [cheat sheet](/docs/cheat-sheet) alone (under 3,000 tokens) is the best single page to give a model.
 
 ## The loop
 

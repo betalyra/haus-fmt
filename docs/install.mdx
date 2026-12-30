@@ -7,6 +7,15 @@ import { CardGrid, LinkCard } from "../website/src/components/docs/starlight";
 
 The quickest start needs nothing at all: the [playground](/play) runs in your browser.
 
+## On the command line
+
+```sh
+brew install betalyra/tap/haus     # macOS and Linux
+cargo install haus-fmt-cli         # anywhere with Rust
+```
+
+The `haus` command checks files against their schemas, formats them, and prints canonical forms and hashes, with JSON output for scripts and agents. Binaries for Windows and the rest are on the [releases](https://github.com/betalyra/haus-fmt/releases?q=haus-fmt-cli); see [Command line](/docs/cli).
+
 ## Your editor
 
 ### VS Code
@@ -17,16 +26,7 @@ Install **haus** from the [Visual Studio Marketplace](https://marketplace.visual
 code --install-extension betalyra.haus
 ```
 
-You get:
-
-- **Highlighting** for `.haus` and `.schema.haus` files, and for ` ```haus ` blocks in Markdown.
-- **Errors as you type**, with what to write instead.
-- **Types on hover**, inferred from the whole file or taken from its schema.
-- **Formatting**, an outline, and **Infer Schema** from any data file (where no schema type fits the data, it says where).
-
-### Other editors
-
-Cursor, VSCodium and Windsurf install extensions from Open VSX; haus is coming there soon. Support for more editors is planned. The extension's language server is plain LSP, so if you'd like to wire it into yours, [tell us on GitHub](https://github.com/betalyra/haus-fmt/issues).
+You get errors as you type, suggestions, quick fixes, formatting and types on hover. What it can do, and other editors: [Editors](/docs/editors).
 
 ## Your language
 
@@ -45,15 +45,6 @@ Each page has the install command, a first example, and what the library offers 
   <LinkCard title="Blood" description="The package in blood/, for Blood v0.0.23 (caps: [] library)" href="/docs/languages/blood" />
 </CardGrid>
 
-## On the command line
-
-```sh
-brew install betalyra/tap/haus     # macOS and Linux
-cargo install haus-fmt-cli         # anywhere with Rust
-```
-
-The `haus` command checks files against their schemas, formats them, and prints canonical forms and hashes, with JSON output for scripts and agents. Binaries for Windows and the rest are on the [releases](https://github.com/betalyra/haus-fmt/releases?q=haus-fmt-cli); see [Command line](/docs/cli).
-
 ## Next
 
-<LinkCard title="Take the tour" description="Model the data for an on-call tool in six steps." href="/docs/tour" />
+<LinkCard title="Quick start" description="Write a file, check it, and read it in your code." href="/docs/quick-start" />

@@ -627,3 +627,7 @@ each schema of the schema suite (they only have to compile), and
 `JsonTest.roc` with one `expect` per schema-based, self-describing and import
 case (an `Err` case with its `code`) and per `valid/NAME.jsonl` (each a
 self-describing case: an envelope per value of the file).
+
+## More details
+
+**Codecs** are Roc modules with a `Target` type, `decode` and `encode`, chosen when you generate (`--codec "@haus-fmt/money@1#Money=Cents"`; for a type of your own files by its name, `--codec-for "Money=Cents"`, so no path is written: its id is `./` and its file's path from the root, `./shared/money#Money`). A codec runs after the type's schema is checked, its rule included, and carries no rule. A rule's rejection is [`rule-rejected`](https://haus-fmt.org/docs/errors#rule-rejected), your codec's [`codec-rejected`](https://haus-fmt.org/docs/errors#codec-rejected), also when reading JSON. The error's `detail` says which: `Rule({ type })` with the type id, `Codec({ type })` with the type id (the codec's own `Str` error is the `reason`), `None` for every other error and inside a `Secret`. [What haus checks](https://haus-fmt.org/docs/checks)

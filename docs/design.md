@@ -37,28 +37,11 @@ type Order = { id: UInt64, coupon: Maybe String, note?: String }
 
 ### The schema describes shape
 
-A schema says which fields a record has, which tags a variant takes, and which type each value is. Beside a type, a rule can say which of those values are values of the type: `2026-02-30` is no `Date`, a latitude stops at 90. The prelude's rules, such as the range of `UInt8`, are fixed by the spec; every other rule is written in the rule language, in `std/time`'s schema, a package's or your own. There are no attributes for it: no `@min`, `@max`, `@pattern` or `@default`.
+A schema says which fields a record has, which tags a variant takes, and which type each value is. A rule beside a type can say more: `2026-02-30` is no `Date`, a latitude stops at 90.
 
-The line is this: haus decides what a value is; your application decides whether it accepts it. `2026-02-30` is no date anywhere, so haus rejects it. "At most 9 passengers" or "only the currencies we sell in" is your business's choice, changes more often than the shape of your data, and belongs to the application that knows it. A rule in your own schema may say it; a package that others import never does.
+haus decides what a value is; your application decides whether it accepts it. "At most 9 passengers" is your business's choice, so it goes into your application or a rule in your own schema, never into a package that others import. [What haus checks and what it doesn't](/docs/checks) helps you decide.
 
-Rules have to behave the same in every binding, and a schema may come from anyone. Regex dialects differ between languages, and a backtracking regex can take exponential time on hostile input. So the rule language has no loops and no recursion, matches patterns in one pass without backtracking, and bounds every size when the schema is loaded: a check takes time linear in the value and gives the same answer in every language.
-
-What to do instead of an attribute: pick a tighter type (`UInt8`, a closed variant, `Date`), write a rule in your own schema where the rule language can say it, check in your application or in a codec, and write a comment for the people who read the schema. Which rules haus has, and where the others go: [What haus checks and what it doesn't](/docs/checks).
-
-```haus-schema
-import std/time (Date)
-
-type Seat = closed < Window | Aisle | Middle >
-
-type Booking = {
-  // 1 to 9 passengers: the booking service checks it
-  passengers: UInt8,
-  seat: Seat,
-  departs: Date,
-}
-```
-
-[§13.1](/docs/spec#131-rules-about-values), [§9.10](/docs/spec#9-security-considerations)
+Rules are a small language of their own, not regular expressions or code. It has no loops and no backtracking, so a check always ends quickly and gives the same answer in every language, even for a schema you don't trust. [§13.1](/docs/spec#131-rules-about-values), [§9.10](/docs/spec#9-security-considerations)
 
 ### Open by default
 
@@ -85,7 +68,7 @@ Until 1.0 the spec is a draft. From 1.0 on, haus's data format only grows: a new
 
 ### A small core, extended by packages
 
-The prelude is the data model and little more: numbers, strings, bytes, `Bool`, `Maybe`, `Result`, arrays, maps, records, `Any` and `Secret`. Time (`std/time`) and UUIDs (`std/uuid`) are standard modules that every schema binding supports. Official extensions (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are schema packages built into every binding (in Rust, separate crates), and your own types are schema packages installed with npm, Cargo or pip like any other dependency, versioned on their own. [Where types come from](/docs/types)
+The prelude is the data model and little more: numbers, strings, bytes, `Bool`, `Maybe`, `Result`, arrays, maps, records, `Any` and `Secret`. Time (`std/time`) and UUIDs (`std/uuid`) are standard modules that every schema binding supports. Official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are schema packages built into every binding (in Rust, separate crates), and your own types are schema packages installed with npm, Cargo or pip like any other dependency, versioned on their own. [Where types come from](/docs/types)
 
 ## FAQ
 
@@ -153,7 +136,7 @@ A few lines of YAML with anchors can expand to gigabytes (the "billion laughs" a
 
 ### Why no version header in files?
 
-Every 1.x version of haus reads every earlier 1.x text the same way, so there is nothing to declare. New syntax is always an error in older versions, so an old parser fails loudly instead of misreading newer data. Files starting with `#haus` (after an optional byte order mark) stay reserved for a version directive like `#haus 2` — for per-file schema and rule editions in `.schema.haus` files and as a last resort in data files; parsers and schema loaders report them as needing a newer haus ([`version-directive`](/docs/errors#version-directive)). [§10](/docs/spec#10-evolution-and-versions)
+Every 1.x version of haus reads every earlier 1.x text the same way, so there is nothing to declare. New syntax is always an error in older versions, so an old parser fails loudly instead of misreading newer data. Files starting with `#haus` (after an optional byte order mark) stay reserved for a version directive like `#haus 2`: for per-file schema and rule editions in `.schema.haus` files, and as a last resort in data files. Parsers and schema loaders report them as needing a newer haus ([`version-directive`](/docs/errors#version-directive)). [§10](/docs/spec#10-evolution-and-versions)
 
 ### Is the format stable?
 
@@ -161,7 +144,7 @@ Not yet. The spec is a draft of 1.0, and anything may still change, so don't bui
 
 ### Can I use my own types for dates or money?
 
-Yes, with a codec: your application chooses the host type of a named type, such as Python's `datetime.date` for a `Date` or `decimal.Decimal` for a `Decimal`. A codec runs after the schema, can reject more values but never fewer, and never changes what a value means. Every binding's default host types keep the value exactly, so decoding and encoding give back an equal value. A host type that keeps less, like a JavaScript `Date`, which forgets the offset an instant was written with, is always a choice you make explicitly (a codec you set, such as `Haus.InstantAsDateTime` with Effect), and its documentation says what it drops. The host types of each binding: [Where types come from](/docs/types#host-types-in-each-language). [§13.4](/docs/spec#134-codecs)
+Yes, with a codec: your application chooses the host type of a named type, such as Python's `datetime.date` for a `Date` or `decimal.Decimal` for a `Decimal`. A codec runs after the schema, can reject more values but never fewer, and never changes what a value means. Every binding's default host types keep the value exactly, so decoding and encoding give back an equal value. A host type that keeps less, like a JavaScript `Date`, which forgets the offset an instant was written with, is always a choice you make explicitly (a codec you set, such as `Haus.InstantAsDateTime` with Effect), and its documentation says what it drops. The host types of each binding: [Where types come from](/docs/languages/host-types). [§13.4](/docs/spec#134-codecs)
 
 ### How do I keep secrets out of logs?
 

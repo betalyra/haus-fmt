@@ -61,16 +61,16 @@ export const hashExamples: readonly HashExample[] = [
     name: "An order",
     text: `// Layout, comments, key order and spelling don't change the hash.
 Order {
-  total: 19.90,
-  id: 0xFF,
-  "x-y": 1e+5,
-  p: Point(1, 2),
+  id: 1042,
+  total: Money(19.90, EUR),
+  colour: 0xFF8800, // the gift wrap
+  tags: ["gift", "express"],
 }
 `,
   },
   {
     name: "The same order, other text",
-    text: `Order { p: Point(1, 2), "x-y": 1e5, id: 255, total: 19.90 }
+    text: `Order{tags:["gift","express"],colour:16746496,total:Money(19.90,EUR),id:1042}
 `,
   },
   {
@@ -100,9 +100,9 @@ Order({ tags: [ "gift" ], total: 19.90, id: 0xFF })
   },
   {
     name: "19.90 is not 19.9",
-    a: `Price { amount: 19.90, currency: EUR }
+    a: `{ price: Money(19.90, EUR) }
 `,
-    b: `Price { amount: 19.9, currency: EUR }
+    b: `{ price: Money(19.9, EUR) }
 `,
   },
   {
