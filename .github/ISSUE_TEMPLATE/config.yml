@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/betalyra/haus-fmt/security/advisories/new
+    about: Privately, please. SECURITY.md says what to report there.
