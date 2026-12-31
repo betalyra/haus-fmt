@@ -36,7 +36,7 @@ The amount is a `Decimal`: `19.90` keeps both digits and is never rounded.
 ## What isn't checked
 
 - **Whether the currency exists.** `Money(1, XYZ)` passes, and so does `BTC`. Lists of currencies change, and which ones you accept is up to you.
-- **The number of decimals.** `Money(19.901, EUR)` passes.
+- **The number of decimals, sign or exponent.** Any valid `Decimal` passes — including `Money(19.901, EUR)`, `Money(-0, EUR)`, negative amounts, and scientific notation with large exponents such as `Money(1e6000, EUR)`. Check bounds and scale in your code before converting to fixed minor units.
 
 To accept only some currencies, use your own type:
 

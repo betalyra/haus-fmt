@@ -40,6 +40,7 @@ haus is not JSON. The traps:
 
 - No `null`: leave the field out, or write `None` where the schema says `Maybe`.
 - Booleans are `True` and `False`.
+- Bare keys start with a lowercase letter or `_`; quote keys like `"Name"` or `"x-y"`.
 - A tag's payload starts on the tag's line: `Shipped { at: … }`.
 - A `Maybe` field is always written, `None` or `Some(x)`; an optional field (`x?: T`) is left out instead.
 - Integers have no fraction (`1`, not `1.0`); numbers keep their spelling (`19.90`); never quote numbers or dates (`Date("2026-11-08")`).
@@ -52,7 +53,7 @@ After changing a `.haus` or `.schema.haus` file:
 1. Run `haus check <file> --json`. Fix the first error using its `code`, `message` and `hint` (more under its `docs` link), and repeat until `ok` is true.
 2. Run `haus fmt <file>`.
 
-`x.haus` is checked against `x.schema.haus` next to it; for another schema, pass `--schema file.schema.haus#Type`.
+`x.haus` is checked against `x.schema.haus` next to it; for another schema, pass `--schema file.schema.haus#Type`. For third-party schema packages, pass `--package <dir>` or `--packages <folder>` (the official `@haus-fmt/*` packages are built in).
 Fix the data, not the schema, unless the task is to change the schema.
 Install the checker with `brew install betalyra/tap/haus` or `cargo install haus-fmt-cli`.
 ```
@@ -62,7 +63,7 @@ Install the checker with `brew install betalyra/tap/haus` or `cargo install haus
 Ask your agent, for example:
 
 - "Turn `settings.json` into haus and write a schema for it."
-- "Add a rule to `orders.schema.haus`: a quantity goes from 1 to 99."
+- "Add a `Qty` type with a rule to `orders.schema.haus`: `Qty(1)` to `Qty(99)`."
 - "Our API returns this JSON. Write a haus schema for it."
 
 ## What happens then

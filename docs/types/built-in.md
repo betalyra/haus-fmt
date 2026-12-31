@@ -41,7 +41,7 @@ How to choose between them, and when to write `closed`: [Writing a schema](/docs
 | `Result String Int` | an outcome: an error or a value | `Err("too slow")`, `Ok(42)` |
 | `Secret String` | passwords and keys, hidden in logs and errors | `"hunter2"` |
 | `Any` | anything, kept as written | |
-| `Stream Event` | a whole file of values, only for `Root` | `Login { … }, Logout, …` |
+| `Stream Event` | a whole file of values, only as a top-level type (usually `Root`) | `Login { … }, Logout, …` |
 
 `Secret` is only in the schema. In the data you write the plain value, `"hunter2"`, never `Secret("hunter2")`. It tells your program to hide the value, so you can add it later without changing a file. More: [Config and secrets](/docs/tours/secrets).
 

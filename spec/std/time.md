@@ -159,10 +159,11 @@ How values compare:
   order.
 - The other types compare by their fields (`Date` by year, month and day).
 
-The rules are also a Lean model
-([`spec/lean/Haus/Time/Spec.lean`](../lean/Haus/Time/Spec.lean)), with a
-checker proven to compute them (`haus-ref --time TYPE TEXT`). The rules
-conformance suite
+The rules are also written as an independent Lean specification
+([`spec/lean/Haus/Time/Spec.lean`](../lean/Haus/Time/Spec.lean)), whose
+proleptic Gregorian calendar is proven to give one spelling per date,
+alongside the reference checker running the schema's rules directly
+(`haus-ref --time TYPE TEXT`). The rules conformance suite
 ([`test-suite/rules/cases/std-time.batch`](../../test-suite/rules/cases/std-time.batch))
 runs the schema's rules through every binding's engine.
 

@@ -148,9 +148,9 @@ A program that edits a file it doesn't fully know should change the values parse
 
 ### Catch the schema up
 
-Add the new tag, and the new field as optional. Both are **minor** changes: a file that uses only the fields and tags the old schema listed reads the same under the new one.
+In practice, evolve the schema *first* — add the new tag, and the new field as optional — before writers start emitting them. Both are **minor** changes: a file that uses only the fields and tags the old schema listed reads the same under the new one, and older readers ignore the new optional field and read the new tag as `Unknown`.
 
-A field the schema doesn't list is kept free for its later versions. The server used `timezone` before the schema had it; that worked only because the schema then gave it the type the server wrote. Had it written `timezone: 2`, the old schema would have accepted that file, and the new one would reject it.
+A field the schema doesn't list is reserved for its later versions, so writers shouldn't write unlisted fields ahead of the schema: if the server had written `timezone: 2` before the schema added `timezone?: String`, the old schema would have accepted that file and the new one would reject it.
 
 </Step>
 
@@ -191,10 +191,13 @@ Reading and writing don't change: an attribute never changes what a schema accep
 | New optional field in an open record | minor | ignore it |
 | New tag in an open variant | minor | read it as Unknown |
 | New type | minor | don't see it |
+| Rewrite a rule keeping the same valid values, at higher cost | minor | read it as before (slightly higher load/step cost) |
+| Add a required field (including `Maybe`), or toggle optional ↔ required | major | break on data that omits or expects it |
 | Rename or remove a field or tag | major | break |
-| Change a field's type | major | break |
-| Make a type `closed` | major | break on anything new |
-| Mark a type, field or tag `@deprecated` | patch | read it as before |
+| Change a field's type or a tag's payload | major | break |
+| Make a type `closed` or open, or add to a `closed` type | major | break |
+| Change the set of values a rule accepts | major | accept or reject differently |
+| Mark a type, field or tag `@deprecated`, or change a rule's `by` / message / examples | patch | read it as before |
 
 An older reader that writes the data back drops the new fields: it writes what its schema lists. Unknown tags are written back as they were read.
 

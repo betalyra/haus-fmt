@@ -22,7 +22,10 @@ type Root = { total: Money }
 
 The schema gives the shape and the rules, in the rule language
 ([`schema.haus`](schema.haus)): a `Currency` is three capital letters A–Z,
-the form of an ISO 4217 code. Every binding checks the rules, always: values
+the form of an ISO 4217 code. The amount is any valid `Decimal` (including
+negative amounts, `-0`, any scale, and scientific notation with large
+exponents such as `1e6000`): check bounds and scale before converting to
+fixed minor units. Every binding checks the rules, always: values
 that break them are rejected (`rule-rejected`, with the type
 `@haus-fmt/money@1#Currency`).
 

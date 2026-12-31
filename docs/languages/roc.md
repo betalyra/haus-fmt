@@ -88,6 +88,7 @@ For your own type, write a Roc module with `Target`, `decode` and `encode`, and 
 - **Secrets:** a `Secret` shows as `<redacted>`; `.expose()` gives you the value. [Config and secrets](/docs/tours/secrets)
 - **Equality:** compare values with `Encode.equals`. `==` also looks at the order of fields.
 - **Layouts:** Roc writes compact and minimised haus, not the pretty layout.
+- **Limits:** Roc enforces per-rule step bounds and schema limits, not the whole-decode step budget across an entire document (core §15). Lower the text limit for untrusted input.
 
 ## More
 

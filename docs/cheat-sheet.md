@@ -29,8 +29,8 @@ haus is a text data format: JSON's records, arrays, strings and numbers, plus by
 ```
 
 - **Values:** number, string, bytes, array `[…]`, record `{…}`, variant. No `null`, no `true`/`false`, no other bare words.
-- **Strings:** `"…"` with the escapes `\"` `\\` `\n` `\r` `\t` `\u{1F600}`, on one line. Block strings: `"""`, a line break, the lines, then `"""` on its own line; its indent is removed from every line, and spaces at the end of a line belong to the text (the formatter writes the last one as `\u{20}`).
-- **Numbers:** `42`, `-0.5`, `1.5e-3`, `1E+05`, `0xFF`, `0b1010`, `1_000_000`. No `+`, no `.5` or `1.`, no leading zeros (`007`).
+- **Strings:** `"…"` with the escapes `\"` `\\` `\n` `\r` `\t` `\u{1F600}`, on one line. Block strings: `"""`, a line break, the lines, then `"""` on its own line; its indent is removed from every line, and spaces or tabs at the end of a line belong to the text (the formatter writes the last one as `\u{20}` or `\t`).
+- **Numbers:** `42`, `-0.5`, `1.5e-3`, `1E+05`, `0xFF`, `0b1010`, `1_000_000`. No leading `+` on a number (exponents like `1E+05` may have `+`), no `.5` or `1.`, no leading zeros (`007`).
 - **Variants:** a tag starts uppercase. `Circle { r: 1 }` is the same value as `Circle({ r: 1 })`. `True`, `False`, `None`, `Some(x)`, `Ok(x)`, `Err(x)` get their meaning from the prelude.
 - **Streams:** a file is zero or more values separated by commas. Writers put a comma after every value, the last one too:
 
@@ -94,7 +94,7 @@ type Level = closed < Debug | Info | Warn >
 
 Also in the prelude: `String`, `Bool`, `Result e a`, and `Stream a` for a whole file of values (`type Root = Stream Event`). `type Page a = { items: Array a }` is generic; `...Base` copies another record's fields or variant's tags. A data file `x.haus` is described by the type `Root` in `x.schema.haus` next to it; `haus check --schema s.schema.haus#Type` uses another schema or type. A data file never names its schema.
 
-**Rules** say which values of the shape are valid. A rule stands after a variant type and is checked in every language, always:
+**Rules** say which values of the shape are valid. A rule stands after a direct, non-generic variant type (not a record, alias, or generic type) and is checked in every language, always:
 
 ```haus-schema
 type Severity = closed < Severity UInt8 >
@@ -126,7 +126,7 @@ Install the [`haus` command](/docs/cli) with `brew install betalyra/tap/haus` or
 ## JSON ⇄ haus
 
 - **JSON import, no schema:** objects become records, arrays arrays, strings strings, numbers stay exact, `true`/`false` become `True`/`False`, `null` becomes `None`. Turn `"type": "circle"` discriminators and sets of flags into variants.
-- **Schema-based JSON** (for APIs, read and written with the schema): `Int`, `Int64`, `UInt64` and `Decimal` are strings (`"19.90"`); `Int8`…`Int32`, `UInt8`…`UInt32` and floats are numbers; `Bool` is `true`/`false`; `Bytes` is base64; time values are their string; `Maybe` is `null` or the value (tagged if the value can be `null`); a missing optional field is a missing member.
+- **Schema-based JSON** (for APIs, read and written with the schema): `Int`, `Int64`, `UInt64` and `Decimal` are strings (`"19.90"`); `Int8`…`Int32`, `UInt8`…`UInt32` and floats are numbers; `Bool` is `true`/`false`; `Bytes` is base64; time values and `Uuid` are their string; `Maybe` is `null` or the value (tagged if the value can be `null`); a missing optional field is a missing member.
 - Closed variants without payloads are strings (`"Debug"`); other variants are objects with `"_tag"`: `{"_tag": "Circle", "r": 1.5}`, positional arguments as `"value"` or `"values"`. `NaN`, `Infinity`, `NegInfinity` are `"NaN"`, `"Infinity"`, `"-Infinity"`.
 - **Self-describing JSON, no schema** (exact, for haus tools): `{"_haus": 1, "_value": …}` around `{"_num": "19.90"}`, `{"_rec": {…}}`, `{"_tag": "Some", "_args": […]}`, `{"_bytes": "0b34ff"}`; strings and arrays as themselves.
 - Reserved names: in schema-based JSON only `_tag` and `_args` in a variant's object (a record case with a field named either has no schema-based form); in self-describing JSON the member names of its forms, with a record's own keys inside `_rec`. Every other key is data, `_id` too. A stream is JSON Lines: one JSON text per value.

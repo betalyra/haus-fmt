@@ -17,8 +17,9 @@ version in `package.haus`, and the script copies it into `Cargo.toml`.
 
 The official packages are built into every binding's library, rules
 included, and can't be replaced (spec/packages.md §3): a copy given to a compile
-must be byte for byte the built-in one. Rust is the exception: there they are
-crates, as Cargo finds them without a search. Zig has them built in too, as
+must be byte for byte the built-in one. Rust and Roc are the exceptions: Rust
+uses crates (as Cargo finds them without a search) and Roc uses generated
+packages (`extensions/*/roc/`). Zig has them built in too, as
 byte-checked copies (`zig/src/official/`). The `Cargo.toml` makes each one
 a crate (its build script generates the Rust types), and `roc/` is a Roc
 package with the module generated from it (`roc/examples/gen.sh`). The npm
@@ -38,6 +39,7 @@ Codecs for host types:
 | JVM | built into the `haus` library, their rules always checked; host-type codecs in `org.hausfmt.ext.*` | `schema.withCodec(MoneyCodecs.MONEY, MoneyCodecs.CURRENCY, GeoCodecs.LATLNG, GeoCodecs.BBOX, UuidCodecs.UUID)` ([jvm/README.md](../jvm/README.md)) |
 | Swift | built into the `Haus` library, their rules always checked | none needed: the values stay checked values; a codec of your own with `SchemaCodec` ([swift/README.md](../swift/README.md)) |
 | Zig | built into the Zig package (`haus.official`, `zig/src/official.zig`), their rules always checked | none needed: the values stay `Decoded` values; a codec of your own with `haus.Codec(T).init("@haus-fmt/money@1#Money", …)`, listed in a `haus.decoding.Codecs` and passed as `.codecs = &codecs` ([zig/README.md](../zig/README.md)) |
+| Blood | built into the Blood package (`blood/official.blood`), their rules always checked | none needed: the values stay `Decoded` values ([blood/README.md](../blood/README.md)) |
 
 There is no haus registry (spec/packages.md §5). Anyone can publish a
 schema package as an ordinary dependency: to npm, crates.io, PyPI or a private

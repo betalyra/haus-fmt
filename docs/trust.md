@@ -29,7 +29,7 @@ haus has a reference implementation in [Lean](https://lean-lang.org), a programm
 - **Decoding follows the spec.** The reference decoder computes the rules of the specification, written as definitions in Lean. Decoding what was encoded gives the same value again, and a float's spelling reads back as the same float.
 - **Schemas can't blow up.** A schema that passes the checks has finitely many instances of its generic types. The check rejects exactly the schemas that would have infinitely many, such as one whose instances double at every step.
 - **A checked schema never fails on its own.** Decoding any value with it never fails because of the schema itself: no unknown type, no recursion that consumes no input.
-- **Decoding takes linear time.** At most a constant times the size of the input, the constant depending only on the schema. This proof *assumes* that rounding a float literal and checking a `std/time` value take time linear in their literal; it doesn't count their steps.
+- **Decoding takes linear time.** The compiled schema model is proven to take at most 101 · *v* + 65 · *c* steps for a value of *v* nodes and *c* characters, rules and `std/time` / `std/uuid` included. The older single-file schema proof gives a schema-dependent linear bound assuming that rounding a float literal and checking a `std/time` value take time linear in their literal.
 - **Secrets stay out of errors.** An error inside a `Secret` is the same whatever the value is: nothing of the value can leak into it.
 - **JSON round-trips.** Both JSON mappings read back what they write, and an older reader reads a newer writer's JSON within a minor version.
 
@@ -40,7 +40,7 @@ The proofs use only Lean's standard axioms.
 - **The bindings you use.** TypeScript, Rust, Python, Go, Swift, Java and Kotlin, Zig, Roc and Blood are separate programs. They are tested against the reference, as described [below](#the-same-everywhere), but testing is not proof.
 - **Running time in the bindings.** The linear bound is about the reference parser in its cost model. The bindings' own speed is not proven; they have tests with hostile inputs that would make a quadratic implementation slow. Converting a long hex literal to decimal is quadratic in its digits, which the number limit keeps small when parsing and when building numbers in code (constructors check the default limits when a value is built, spec §7, §11).
 - **Some parts below the model.** The model reads Unicode code points, so UTF-8 decoding isn't covered, and neither are error positions. The hash proofs are about the text that is hashed, not SHA-256 itself.
-- **Imports in schema files.** Finding packages is modelled and proven on its own, but the Lean schema-file reader doesn't bring in the definitions of imported packages.
+- **Imports in schema files.** Finding packages is modelled and proven on its own, and the compiled schema model loads multi-file and package schemas together; the older schema-correctness proofs cover a single schema file.
 
 **More:** every theorem with its name, in [What is proven](https://github.com/betalyra/haus-fmt/blob/main/spec/lean/README.md#what-is-proven); the [Lean sources](https://github.com/betalyra/haus-fmt/tree/main/spec/lean); what is done and still open, in the [plan](https://github.com/betalyra/haus-fmt/blob/main/spec/lean/PLAN.md).
 
@@ -158,7 +158,7 @@ Every error has a code, such as `nesting-too-deep` or `duplicate-key`. For an in
 
 ### Taking haus from untrusted sources
 
-1. **Keep the default limits**, or lower them. Raise them only for input you trust.
+1. **Lower the text limit to what your documents need** — for example, 1 Mi characters for a web API. The 16 Mi default is a ceiling for large files, and crafted input at 16 Mi characters can still take seconds and gigabytes (see [how much memory and time](#how-much-memory-and-time)). Raise the limits only for input you trust.
 2. **Decode with a schema** that lists the types you expect. Use `closed` where an unknown field or case should be an error. In an open variant, an unknown case keeps its raw data: treat it as untrusted, like the rest of the input.
 3. **Read network streams in strict mode**, so a cut-off last value is an error and not a shorter number ([`stream-truncated`](/docs/errors#stream-truncated)). A cut right after a comma still reads as a valid, shorter stream: to know that nothing is missing, the sender has to say how much it sent (a length, or a last entry of its own).
 4. **Mark passwords and keys `Secret`**, so they stay out of your logs and error messages.

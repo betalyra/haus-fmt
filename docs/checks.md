@@ -86,12 +86,12 @@ The first rule sorts checks into three kinds:
 
 Your own schema may hold rules too. A rule there is your application's decision and may state a preference (`where Passengers(n): n <= 9`). It belongs there, never in a package that others import.
 
-## What haus doesn't check
+## What haus doesn't check by itself
 
-These are your application's, whatever the type:
+haus's prelude, standard modules and official packages don't impose these. Where they depend only on one value, you can write them as a rule in your own schema; otherwise they belong in your application:
 
-- **Bounds and relations that are a choice:** at most 100, not empty, a start before an end, a price above zero. Bounds that are part of what a value is stay haus's: a latitude above 90 is no latitude, so `@haus-fmt/geo`'s rule rejects it.
-- **Lengths and patterns:** at most 80 characters, a pattern of your own.
+- **Bounds and relations that are a choice:** at most 100, not empty, a start before an end, a price above zero. Bounds that are part of what a value is stay in the type's own rule: a latitude above 90 is no latitude, so `@haus-fmt/geo`'s rule rejects it.
+- **Lengths and patterns of your own:** at most 80 characters, an internal ticket format.
 - **Lists of allowed values** of your own: the currencies you sell in, the countries you ship to. A closed variant in the schema is often the better type.
 - **Other values:** uniqueness across a list, ids that must exist, one field that depends on another.
 - **The clock, a database, a locale:** a date in the future, a customer that exists, a postcode of the user's country.

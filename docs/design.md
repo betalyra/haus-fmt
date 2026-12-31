@@ -178,7 +178,7 @@ The reference parser, written in Lean, is. Proven in Lean:
 Not proven:
 
 - **The bindings you use.** TypeScript, Effect, Rust, Python, Go, Swift, Java and Kotlin, Zig, Roc and Blood are checked against the reference by the conformance suites and by differential fuzzing in CI. That has found real bugs, but it is testing, not proof.
-- **Running time in the bindings.** The reference parser is proven linear in a cost model that counts its steps, and so is the reference decoder, assuming float rounding and `std/time` checks are linear in their literal. The bindings' own speed is checked by tests with hostile inputs, not proven.
+- **Running time in the bindings.** The reference parser and compiled schema decoder are proven linear in step-counting cost models (the older single-file schema proof assumes float rounding and `std/time` checks are linear in their literal). The bindings' own speed is checked by tests with hostile inputs, not proven.
 - **Some parts below the model.** The model reads Unicode code points, so UTF-8 decoding isn't covered, and neither are error positions; the proofs cover the text that is hashed, not SHA-256 itself.
 
 In plain words, with what each proof assumes: [Why you can trust haus](/docs/trust#proven). The theorems, with their names: [`spec/lean/README.md`](https://github.com/betalyra/haus-fmt/blob/main/spec/lean/README.md).
