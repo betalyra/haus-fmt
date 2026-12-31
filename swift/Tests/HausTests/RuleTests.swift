@@ -53,8 +53,9 @@ struct OfficialPackageTests {
         let okHttp = try parse(#"HttpUrl("hTTpS://example.org/a?b#c")"#)
         #expect(try schema.type("HttpUrl").decode(okHttp) == okHttp)
         for (type, text) in [
-            ("Url", #"Url("example.org")"#), ("HttpUrl", #"HttpUrl("http:bla")"#), ("Email", #"Email("jan.@example.org")"#),
-            ("Ipv4", #"Ipv4("01.2.3.4")"#), ("Ipv6", #"Ipv6("fe80::1%eth0")"#), ("Ip", #"Ip("localhost")"#),
+            ("Url", #"Url("example.org")"#), ("HttpUrl", #"HttpUrl("http:bla")"#),
+            ("Email", #"Email("jan.@example.org")"#), ("Ipv4", #"Ipv4("01.2.3.4")"#),
+            ("Ipv6", #"Ipv6("fe80::1%eth0")"#), ("Ip", #"Ip("localhost")"#),
         ] {
             let value = try parse(text)
             let error = thrown(HausError.self) { try schema.type(type).decode(value) }
