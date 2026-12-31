@@ -8,9 +8,10 @@
 //! assert_eq!(ip.0, "2001:db8::1");
 //! ```
 //!
-//! **The rules.** `Url`, `Email`, `Ipv4`, `Ipv6` and `Ip` have rules in
-//! `schema.haus`, in the rule language (spec/rules.md): an absolute URI of
-//! RFC 3986, an email address as WHATWG HTML's valid email address with
+//! **The rules.** `Url`, `HttpUrl`, `Email`, `Ipv4`, `Ipv6` and `Ip` have
+//! rules in `schema.haus`, in the rule language (spec/rules.md): an absolute
+//! URI of RFC 3986, an `http` or `https` URL of RFC 9110 (with a host and no
+//! userinfo), an email address as WHATWG HTML's valid email address with
 //! RFC 5321's lengths, and the text forms of IPv4 and IPv6 addresses. The
 //! generated code checks them on every value of the types the schema
 //! decodes or encodes, whatever codecs an application sets. Decoding a value

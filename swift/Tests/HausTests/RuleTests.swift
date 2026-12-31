@@ -47,12 +47,14 @@ struct OfficialPackageTests {
     /// decoding (rule-rejected, with the type's id) and encoding
     /// (cannot-encode).
     @Test func netIsBuiltIn() throws {
-        let schema = try HausSchema(parsing: "import @haus-fmt/net (Url, Email, Ipv4, Ipv6, Ip)")
+        let schema = try HausSchema(parsing: "import @haus-fmt/net (Url, HttpUrl, Email, Ipv4, Ipv6, Ip)")
         let ok = try parse(#"Url("https://example.org/a?b#c")"#)
         #expect(try schema.type("Url").decode(ok) == ok)
+        let okHttp = try parse(#"HttpUrl("hTTpS://example.org/a?b#c")"#)
+        #expect(try schema.type("HttpUrl").decode(okHttp) == okHttp)
         for (type, text) in [
-            ("Url", #"Url("example.org")"#), ("Email", #"Email("jan.@example.org")"#), ("Ipv4", #"Ipv4("01.2.3.4")"#),
-            ("Ipv6", #"Ipv6("fe80::1%eth0")"#), ("Ip", #"Ip("localhost")"#),
+            ("Url", #"Url("example.org")"#), ("HttpUrl", #"HttpUrl("http:bla")"#), ("Email", #"Email("jan.@example.org")"#),
+            ("Ipv4", #"Ipv4("01.2.3.4")"#), ("Ipv6", #"Ipv6("fe80::1%eth0")"#), ("Ip", #"Ip("localhost")"#),
         ] {
             let value = try parse(text)
             let error = thrown(HausError.self) { try schema.type(type).decode(value) }

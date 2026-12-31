@@ -1008,7 +1008,7 @@ are what they would cost as files of their own:
 | `std/uuid` | 52 | 46 | 3,744 | 5,408 | 0.03% |
 | `@haus-fmt/money` | 9 | 4 | 18 | 306 | 0.002% |
 | `@haus-fmt/geo` | 19 | 0 | 0 | 608 | 0.004% |
-| `@haus-fmt/net` | 3,960 | 3,819 | 1,739,609 | 1,866,329 | 11% |
+| `@haus-fmt/net` | 4,772 | 4,640 | 2,187,099 | 2,339,803 | 14% |
 
 The largest use of `std/time` is `Duration`'s pattern (66,962), that of
 `@haus-fmt/net` is `Url`'s, with the IPv6 grammar inside (544,542).
@@ -1129,7 +1129,7 @@ So `c* "a" c*30` takes 64 steps for each character, the limit, and 32
 conditions `s is lower*` on one string do too. With `len(s) > 0` beside
 either, the clause takes 65 and is `rule-too-large`. `s in { … }` with 180
 texts takes 9. The most in the official schemas are 36 (`Ip`) and 28 (`Ipv6`,
-`Url`).
+`Url`, `HttpUrl`).
 
 *Note (not normative).* An `is` counts twice the width because a matcher
 does two things for a character: it looks up each live position, and enters

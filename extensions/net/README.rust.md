@@ -16,11 +16,12 @@ haus-fmt-build = "0.3"
 Import its types in your schema like any other package's:
 
 ```haus
-import @haus-fmt/net (Url, Email, Ip)
+import @haus-fmt/net (HttpUrl, Url, Email, Ip)
 ```
 
-The schema gives the shape and, in the rule language, the rules of `Url`
-(an absolute URI of RFC 3986), `Email` (WHATWG HTML's valid email address,
+The schema gives the shape and, in the rule language, the rules of `HttpUrl`
+(an `http` or `https` URL of RFC 9110, with a non-empty host and no userinfo),
+`Url` (an absolute URI of RFC 3986), `Email` (WHATWG HTML's valid email address,
 the local part a dot-atom, RFC 5321's lengths), `Ipv4`, `Ipv6` and `Ip`
 (the text forms of IP addresses), which say which values are valid. The
 generated code checks them wherever such a value is decoded or encoded:

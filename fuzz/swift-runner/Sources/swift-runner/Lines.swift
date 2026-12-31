@@ -191,7 +191,7 @@ func roundtrip(_ type: SchemaType, _ bytes: [UInt8]) -> String {
 func ruleTypes() -> [String: SchemaType] {
     let modules = [
         ("@haus-fmt/money@1", ["Money", "Currency"]), ("@haus-fmt/geo@1", ["LatLng", "BBox"]),
-        ("@haus-fmt/net@1", ["Url", "Email", "Ipv4", "Ipv6", "Ip"]), ("std/uuid", ["Uuid"]),
+        ("@haus-fmt/net@1", ["Url", "HttpUrl", "Email", "Ipv4", "Ipv6", "Ip"]), ("std/uuid", ["Uuid"]),
     ]
     var out: [String: SchemaType] = [:]
     for (module, names) in modules {

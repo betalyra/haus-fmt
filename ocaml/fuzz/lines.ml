@@ -17,7 +17,7 @@ let modules =
   [
     ("@haus-fmt/money@1", [ "Money"; "Currency" ]);
     ("@haus-fmt/geo@1", [ "LatLng"; "BBox" ]);
-    ("@haus-fmt/net@1", [ "Url"; "Email"; "Ipv4"; "Ipv6"; "Ip" ]);
+    ("@haus-fmt/net@1", [ "Url"; "HttpUrl"; "Email"; "Ipv4"; "Ipv6"; "Ip" ]);
     ("std/uuid", [ "Uuid" ]);
   ]
 

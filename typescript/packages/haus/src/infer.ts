@@ -155,7 +155,7 @@ const isValidStd = (tag: string, text: string): boolean =>
 export const PACKAGE_TYPES: ReadonlyMap<string, readonly string[]> = new Map([
   ["@haus-fmt/money", ["Money"]],
   ["@haus-fmt/geo", ["LatLng", "BBox"]],
-  ["@haus-fmt/net", ["Url", "Email", "Ipv4", "Ipv6", "Ip"]],
+  ["@haus-fmt/net", ["Url", "HttpUrl", "Email", "Ipv4", "Ipv6", "Ip"]],
 ])
 export const PACKAGE_TYPE_NAMES: ReadonlySet<string> = new Set([...PACKAGE_TYPES.values()].flat())
 const isPackageTag = (tag: string): boolean => PACKAGE_TYPE_NAMES.has(tag)

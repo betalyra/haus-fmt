@@ -93,7 +93,7 @@ in a comment how they are built.
 | `std-uuid.batch` | 2 | 2 / 0 | 34 | `schemas/std-uuid.schema.haus`: 26 `String` lines; its 8 examples as `=` lines |
 | `money.batch` | 2 | 2 / 0 | 33 | `schemas/money.schema.haus`: 22 `@`/`String` lines; its 11 examples as `=` lines |
 | `geo.batch` | 1 | 1 / 0 | 42 | `schemas/geo.schema.haus`, `=` lines: its 19 examples, the vector failing at `$[1]`, NaN, `-0`, infinities, errors |
-| `net.batch` | 2 | 2 / 0 | 285 | `schemas/net.schema.haus`: 206 `String` lines (hand-picked from RFC 3986, RFC 4291, WHATWG HTML and RFC 5321, length first included); its 79 examples as `=` lines |
+| `net.batch` | 2 | 2 / 0 | 416 | `schemas/net.schema.haus`: 306 `String` lines (hand-picked from RFC 3986, RFC 9110, RFC 4291, WHATWG HTML and RFC 5321, length first included); its 110 examples as `=` lines |
 | `limits-operations.batch` | 76 | 45 / 31 | 115 | operations of a clause (§7.4): 32 for a tag clause, 96 for a case clause, each by itself; what one is (sets by their size, `NaN`, nested binders), and what isn't (shared and unneeded expressions, names nothing reads); more than 64 captures and uses of named patterns told apart, for an engine that keeps them as bits of a word |
 | `limits-steps.batch` | 47 | 27 / 20 | 43 | steps for each character (§7.5): width, comparisons, sets, `len`, the sum through nested binders |
 | `limits-load-cost.batch` | 43 | 20 / 23 | 34 | the load cost (core §14, §7.2, §7.3): pairs at 2²⁴ and one entry over, one for each kind of entry; `p*0`, which counts like `p*1`; ambiguous empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`) |
@@ -119,7 +119,7 @@ in a comment how they are built.
 | `clean-rooms.batch` | 44 | 19 / 25 | 29 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
 | `limits-extra.batch` | 9 | 5 / 4 | 5 | deep binders, 4097 runs, 33 parameters, hundreds of `is`, Decimals of extreme exponents |
 | `boundaries.batch` | 49 | 40 / 9 | 114 | the edges of an implementation's fast path (§6.5, §7.2, §7.4, §9.6): numbers around 2^53, 2^62 and 2^63 as defaults, range ends and results, long texts of the schema on short values, a clause without operations beside a dear tag clause, twenty captures open at once |
-| **Total** | **952** | **447 / 505** | **1732** (532 `=`) | |
+| **Total** | **952** | **447 / 505** | **1889** (563 `=`) | |
 
 ## Where the expected output comes from
 
@@ -300,8 +300,8 @@ deleted) and cover the rule rows of `test-suite/schema/time.cases.haus`.
   first at 15 and 45 characters) and what the standards leave out
   (non-ASCII, quoted local parts, address literals). The expected lines are
   the verdicts and messages of references written from the standards (RFC
-  3986 Appendix A as a regular expression, RFC 9110's host for `http` and
-  `https`, `node:net`, WHATWG's expression
+  3986 Appendix A as a regular expression for `Url`, RFC 9110 section 4.2
+  without userinfo for `HttpUrl`, `node:net`, WHATWG's expression
   with a dot-atom local part and RFC 5321's lengths), the same ones
   `typescript/packages/haus/test/net.test.ts` fuzzes the rules against; the
   generator is not in the repository, the cases are.

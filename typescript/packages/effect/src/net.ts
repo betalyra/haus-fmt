@@ -12,14 +12,16 @@
  * host types: a `Url`, `Email`, `Ipv4`, `Ipv6` or `Ip` is its text, and
  * keeps the value (spec §13.4).
  */
-import { EMAIL_ID, IP_ID, IPV4_ID, IPV6_ID, net, URL_ID } from "@haus-fmt/haus/net"
+import { EMAIL_ID, HTTP_URL_ID, IP_ID, IPV4_ID, IPV6_ID, net, URL_ID } from "@haus-fmt/haus/net"
 import { Effect, Schema, SchemaTransformation } from "effect"
 import { codecs, CodecTypeId, type Codec } from "./codec.js"
 
-export { EMAIL_ID, IP_ID, IPV4_ID, IPV6_ID, net, URL_ID }
+export { EMAIL_ID, HTTP_URL_ID, IP_ID, IPV4_ID, IPV6_ID, net, URL_ID }
 
 /** An absolute URI (RFC 3986), as its text. */
 export type Url = string
+/** An `http` or `https` URL (RFC 9110), as its text. */
+export type HttpUrl = string
 /** An email address, as its text. */
 export type Email = string
 /** An IPv4 address, as its text. */
@@ -53,8 +55,15 @@ const asText = <Id extends string, Tag extends string>(id: Id, tag: Tag): Codec<
 })
 
 /**
- * A codec group: every `Url`, `Email`, `Ipv4`, `Ipv6` and `Ip`, inside
- * imported packages too, as its text. A group: a schema with only some of
- * the types takes it too.
+ * A codec group: every `Url`, `HttpUrl`, `Email`, `Ipv4`, `Ipv6` and `Ip`,
+ * inside imported packages too, as its text. A group: a schema with only
+ * some of the types takes it too.
  */
-export const netAsStrings = codecs(asText(URL_ID, "Url"), asText(EMAIL_ID, "Email"), asText(IPV4_ID, "Ipv4"), asText(IPV6_ID, "Ipv6"), asText(IP_ID, "Ip"))
+export const netAsStrings = codecs(
+  asText(URL_ID, "Url"),
+  asText(HTTP_URL_ID, "HttpUrl"),
+  asText(EMAIL_ID, "Email"),
+  asText(IPV4_ID, "Ipv4"),
+  asText(IPV6_ID, "Ipv6"),
+  asText(IP_ID, "Ip"),
+)

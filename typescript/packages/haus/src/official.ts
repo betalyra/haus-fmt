@@ -4,7 +4,7 @@
  *
  *   @haus-fmt/money  Currency      a tag of three letters A–Z (Money through its Currency)
  *   @haus-fmt/geo    LatLng, BBox  −90 ≤ lat ≤ 90, −180 ≤ lng ≤ 180; a box's south edge not north of its north edge
- *   @haus-fmt/net    Url, Email, Ipv4, Ipv6, Ip  an absolute URI (RFC 3986), an email address, IP addresses' text forms
+ *   @haus-fmt/net    Url, HttpUrl, Email, Ipv4, Ipv6, Ip  an absolute URI (RFC 3986), an http/https URL (RFC 9110), an email address, IP addresses' text forms
  *
  * Their rules load and are checked as those of any schema file.
  */

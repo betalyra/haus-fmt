@@ -46,7 +46,7 @@ class CompileReportTest {
         StdModules.text("time"), "cost 125160 1584 74472",
         Suite.text(Suite.root().resolve("extensions/money/schema.haus")), "cost 306 9 18",
         Suite.text(Suite.root().resolve("extensions/geo/schema.haus")), "cost 608 19 0",
-        Suite.text(Suite.root().resolve("extensions/net/schema.haus")), "cost 1866329 3960 1739609")
+        Suite.text(Suite.root().resolve("extensions/net/schema.haus")), "cost 2339803 4772 2187099")
         .forEach((text, cost) -> assertEquals(cost,
             report(Sources.of(text)).stream().filter(l -> l.startsWith("cost ")).findFirst().orElse(null)));
   }

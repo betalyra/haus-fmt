@@ -15,7 +15,7 @@ export const SUITES: readonly Suite[] = [
   { name: "money", folder: OFFICIAL, types: ["Money", "Currency"] },
   { name: "geo", folder: OFFICIAL, types: ["LatLng", "BBox"] },
   { name: "std-uuid", folder: OFFICIAL, types: ["Uuid"] },
-  { name: "net", folder: OFFICIAL, types: ["Url", "Email", "Ipv4", "Ipv6", "Ip"] },
+  { name: "net", folder: OFFICIAL, types: ["Url", "HttpUrl", "Email", "Ipv4", "Ipv6", "Ip"] },
   // Not official: rules that cost as much as they may, on small values.
   { name: "costly", folder: "fuzz/rules", types: ["Plain", "Plains", "Texts", "Hidden"] },
 ]
@@ -538,6 +538,7 @@ const valueFor: Record<string, (r: Rng) => string> = {
   BBox: bbox,
   Uuid: uuid,
   Url: netValue("Url", urlText),
+  HttpUrl: netValue("HttpUrl", urlText),
   Email: netValue("Email", emailText),
   Ipv4: netValue("Ipv4", ipv4Text),
   Ipv6: netValue("Ipv6", ipv6Text),

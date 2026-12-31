@@ -123,7 +123,7 @@ fn the_official_schemas() {
     assert_eq!(of(std_module("std/uuid").unwrap()), (5_408, 52, 3_744));
     assert_eq!(of(&extension("money")), (306, 9, 18));
     assert_eq!(of(&extension("geo")), (608, 19, 0));
-    assert_eq!(of(&extension("net")), (1_866_329, 3_960, 1_739_609));
+    assert_eq!(of(&extension("net")), (2_339_803, 4_772, 2_187_099));
     let std = "import std/time (Date)\nimport std/uuid (Uuid)\ntype A = { at: Date, id: Uuid }";
     assert_eq!(of(std), (160, 5, 0));
 }
