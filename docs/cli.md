@@ -286,11 +286,12 @@ option. `--style` is an older name for `--layout`.
 Only data files are formatted. Directories are searched for `*.haus` files
 that aren't `*.schema.haus`; a schema file named explicitly is a usage error.
 
-Other options: `--indent N` (0–16, default 2), `--width N` (default 80; only
-positional payloads such as `Money(7.90, EUR)` wrap). Both only affect the
-pretty layout, and 0 means what it says: `--indent 0` writes every line
-without indentation, and `--width 0` is a width nothing fits in, so every
-positional payload gets one argument per line.
+Other options: `--indent N` (0–16, default 2), `--width N` (default 80; wraps
+positional payloads such as `Money(7.90, EUR)` and short scalar arrays such as
+`[1, 2, 3]`). Both only affect the pretty layout, and 0 means what it says:
+`--indent 0` writes every line without indentation, and `--width 0` is a width
+nothing fits in, so every positional payload and scalar array gets one item per
+line.
 
 ### `haus canonical` and `haus hash`
 

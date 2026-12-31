@@ -244,8 +244,11 @@ The engine interprets the compiled rule: each pattern's position automaton in
 one pass over the text's code points, at most one path per position, finding
 the positions that read a character with rows of bits; and the operations of
 a clause, each once, however many conditions use its result. It counts its
-steps (spec/rules.md §7.4, §7.5): a check that takes more than a rule that
-loads can take would be `step-budget`, a mistake of this binding. `haus-gen`
+steps per rule check (spec/rules.md §7.4, §7.5): a check that takes more than
+a rule that loads can take would be `step-budget`, a mistake of this binding.
+Note that unlike the other bindings, Roc does not enforce the whole-decode
+step-budget MUST (core §15) across an entire document, relying instead on the
+schema's structural and per-rule limits. `haus-gen`
 refuses the rules of a file only if they take more than 16 MiB in the module.
 Its batch runner, for the conformance suite and the differential fuzzer, takes the
 load side from Rust (`rule_compile` in `rust/haus-build/examples`) and checks every case with `Rules`:

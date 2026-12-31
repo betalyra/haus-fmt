@@ -11,23 +11,23 @@ export const mb = (b) => (b >= 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.roun
 
 haus isn't built to be small. It is built to be clear, and it ends up about the size of JSON: a little smaller where JSON repeats quotes and spells out type tags, the same where the data is mostly numbers.
 
-Everything here compares minified haus with minified JSON, the form that goes over the wire and into a prompt, on the five datasets [below](#the-datasets).
+Everything here compares minimised haus with minified JSON, the form that goes over the wire and into a prompt, on the five datasets [below](#the-datasets).
 
 ## Bytes
 
-Up to 12% smaller minified:
+Up to 12% smaller minimised:
 
-{z && <RatioChart rows={z.bytes} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as minified haus, relative to minified JSON" />}
+{z && <RatioChart rows={z.bytes} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as minimised haus, relative to minified JSON" />}
 
 Compressed with brotli (level 4, as web servers do on the fly), the difference mostly disappears. Hover over or tap a bar for gzip, zstd and other levels:
 
-{z && <RatioChart rows={z.compressed} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as minified haus, relative to minified JSON, both compressed with brotli" />}
+{z && <RatioChart rows={z.compressed} kind="size" pigment="cerulean" reference="as big as JSON" label="Size of each dataset as minimised haus, relative to minified JSON, both compressed with brotli" />}
 
 ## Tokens
 
-For a language model, minified haus and minified JSON take about the same number of tokens. Each bar is the average of the four [tokenizers](#the-tokenizers); hover over or tap a bar for each:
+For a language model, minimised haus and minified JSON take about the same number of tokens. Each bar is the geometric mean of the four [tokenizers](#the-tokenizers); hover over or tap a bar for each:
 
-{z && <RatioChart rows={z.tokensMin} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as minified haus, relative to minified JSON" />}
+{z && <RatioChart rows={z.tokensMin} kind="size" pigment="violet" reference="as many tokens as JSON" label="Tokens of each dataset as minimised haus, relative to minified JSON" />}
 
 Formatted with indentation, haus takes 5 to 12% fewer tokens than formatted JSON, and about the same on number-heavy data:
 

@@ -11,7 +11,7 @@ Each number is **haus's time divided by JSON's**, per document. Below 1, haus is
 
 - **parse**: text to the language's generic values (`JSON.parse` against haus's parser, `serde_json::Value` against `haus::Value`, and so on).
 - **parse with the schema**: text to checked, typed values. The JSON side parses and then validates against a JSON Schema of the same data (Zod, Ajv, TypeBox), or decodes into types generated from it (Go structs, Swift `Codable` types, pydantic, msgspec).
-- **write**: generic values to compact text.
+- **write**: generic values to minimised text (or canonical form for Python, which also sorts keys).
 - **write with the schema**: typed values to text, against JSON writers compiled from the schema (fast-json-stringify, Go structs, Swift `Codable` types, pydantic, msgspec).
 
 haus does more than a JSON parser on every value: it rejects duplicate keys and invalid Unicode, keeps numbers exact, and checks its limits. The JSON libraries here skip most of that, so parity is the goal, not a win.

@@ -33,7 +33,7 @@ While it reads, haus also rejects duplicate keys and invalid Unicode, keeps numb
 
 ## Writing
 
-The same response, from values to compact text.
+The same response, from values to minimised text (no extra spaces, like `JSON.stringify`; Python writes canonical form, which also sorts keys).
 
 {write && <TimeChart rows={write.rows} label="Microseconds to write one API response, haus beside the standard JSON library, per language" />}
 
