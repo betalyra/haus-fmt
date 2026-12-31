@@ -1372,7 +1372,7 @@ func unknownType(name string) string {
 		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/money (%s))", name, name)
 	case name == "LatLng" || name == "BBox":
 		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/geo (%s))", name, name)
-	case name == "Url" || name == "Email" || name == "Ipv4" || name == "Ipv6" || name == "Ip":
+	case name == "Url" || name == "HttpUrl" || name == "Email" || name == "Ipv4" || name == "Ipv6" || name == "Ip":
 		return fmt.Sprintf("unknown type %s (import it with: import @haus-fmt/net (%s))", name, name)
 	case name == "Uuid":
 		return fmt.Sprintf("unknown type %s (import it with: import std/uuid (%s))", name, name)

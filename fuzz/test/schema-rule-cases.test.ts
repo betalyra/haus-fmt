@@ -16,14 +16,14 @@ import type { Mode } from "../src/run/fuzz.ts"
  */
 const OLD = {
   7: {
-    rules: "48b30fb02b3aef0efde2fa813f18f0fdc5a9756686968e8fc635e01501c41fd1",
+    rules: "ed7a5c9b142e92b615fdce9456f5ff796cb1c98435a0e44e8c09941ffa3ff806",
     files: "236a4c756b976a6fcfa85a1415cd2661be1240513dfb880f50829cffb28b40ec",
     hostile: "bec61cedc41f41f663754bcb2af6cf8edd61e8da94b8774ade0c3f7fe96d3e69",
     schemas: "1c45883fe563d6556b0abde660b037e0d9e2df19377d07a5b808bcec1b267e99",
     limits: "fd41def8835ea29a28c4f15349836714a92a3f7f1c6ef1e8e4bccae101dae08a",
   },
   536646: {
-    rules: "d750a137f8a4b3d729b6300e3e294f0120ac3d44f8a7672d457058eec9e75dfd",
+    rules: "6ed355a4adec840d7f15d524db9720eb3614b737e7a7a21bf54c093d93f6e4e4",
     files: "a53e71bea99b456a8cd366ac6f787158cc4b829b25eb9a8c20c2ee0dc1a41283",
     hostile: "2f5367ceb63f921ea126c28dcc0e0ba89bcd570aa1c69aee88cadeeec5411f68",
     schemas: "db5bd9ef26162f793637c430a86616b50bf22993bb01d6f2a349de072ead4aa5",

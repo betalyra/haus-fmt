@@ -143,7 +143,7 @@ pub fn unknown_type(name: &str) -> String {
         "LatLng" | "BBox" => format!(
             "unknown type {name} (import it with: import @haus-fmt/geo ({name}), and install @haus-fmt/geo with your package manager)"
         ),
-        "Url" | "Email" | "Ipv4" | "Ipv6" | "Ip" => format!(
+        "Url" | "HttpUrl" | "Email" | "Ipv4" | "Ipv6" | "Ip" => format!(
             "unknown type {name} (import it with: import @haus-fmt/net ({name}), and install @haus-fmt/net with your package manager)"
         ),
         "Uuid" => format!("unknown type {name} (import it with: import std/uuid ({name}))"),

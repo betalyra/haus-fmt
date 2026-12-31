@@ -47,9 +47,9 @@ def schemas() -> dict[str, SchemaType]:
     """Each type with a rule, from the official packages and std/uuid, built in, with their rules."""
     s = haus.compile(
         "import @haus-fmt/money (Money, Currency)\nimport @haus-fmt/geo (LatLng, BBox)\n"
-        "import @haus-fmt/net (Url, Email, Ipv4, Ipv6, Ip)\nimport std/uuid (Uuid)"
+        "import @haus-fmt/net (Url, HttpUrl, Email, Ipv4, Ipv6, Ip)\nimport std/uuid (Uuid)"
     )
-    names = ("Money", "Currency", "LatLng", "BBox", "Url", "Email", "Ipv4", "Ipv6", "Ip", "Uuid")
+    names = ("Money", "Currency", "LatLng", "BBox", "Url", "HttpUrl", "Email", "Ipv4", "Ipv6", "Ip", "Uuid")
     return {name: s[name] for name in names}
 
 

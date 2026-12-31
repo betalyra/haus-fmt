@@ -1,6 +1,6 @@
 [package]
 name = "haus-fmt-net"
-version = "1.0.0"
+version = "1.1.0"
 description = "@haus-fmt/net: URLs, email addresses and IP addresses (a haus schema package)"
 edition = "2024"
 license = "MIT"

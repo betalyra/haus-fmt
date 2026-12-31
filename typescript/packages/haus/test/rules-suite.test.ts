@@ -29,7 +29,7 @@ const SUITE = {
   "std-uuid": { module: "std/uuid", id: "std/uuid", types: ["Uuid"] },
   money: { module: "@haus-fmt/money", id: "@haus-fmt/money@1", types: ["Money", "Currency"] },
   geo: { module: "@haus-fmt/geo", id: "@haus-fmt/geo@1", types: ["LatLng", "BBox"] },
-  net: { module: "@haus-fmt/net", id: "@haus-fmt/net@1", types: ["Url", "Email", "Ipv4", "Ipv6", "Ip"] },
+  net: { module: "@haus-fmt/net", id: "@haus-fmt/net@1", types: ["Url", "HttpUrl", "Email", "Ipv4", "Ipv6", "Ip"] },
 } as const
 type Name = keyof typeof SUITE
 

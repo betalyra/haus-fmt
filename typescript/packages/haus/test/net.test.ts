@@ -59,10 +59,10 @@ const pathAbsolute = `/(?:${segmentNz}(?:/${segment})*)?`
 const pathRootless = `${segmentNz}(?:/${segment})*`
 const hierPart = `(?://${authority}${pathAbempty}|${pathAbsolute}|${pathRootless}|)`
 const query = `(?:${pchar}|[/?])*`
-// RFC 9110 section 4.2: an http or https URI has an authority, whose host isn't empty. The rule knows these spellings of the schemes.
-const WEB = /^(?:http|https|Http|Https|HTTP|HTTPS):/
-const HOST = /^[^:]*:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^:/?#]*)/
 const URI = new RegExp(`^${scheme}:${hierPart}(?:\\?${query})?(?:#${query})?$`)
+// RFC 9110 section 4.2 (with optional fragment): http or https (any case), "://", non-empty host, no userinfo (section 4.2.4).
+const httpHost = `(?:${IPliteral}|(?:${unreserved}|${pctEncoded}|${subDelims})+)`
+const HTTP_URL = new RegExp(`^[hH][tT][tT][pP][sS]?://${httpHost}(?::${DIGIT}*)?${pathAbempty}(?:\\?${query})?(?:#${query})?$`)
 
 // WHATWG HTML, "valid email address", as its regular expression; and with the local part a dot-atom.
 const WHATWG = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/
@@ -78,10 +78,8 @@ const reference: Record<string, (s: string) => string | undefined> = {
   Ipv4: (s) => (length(s) > 15 ? "longer than 15 characters" : isIPv4(s) ? undefined : "not an IPv4 address: four numbers 0-255 without leading zeros, separated by dots"),
   Ipv6: (s) => (length(s) > 45 ? "longer than 45 characters" : ipv6(s) ? undefined : "not an IPv6 address: eight groups of 1-4 hex digits, \"::\" at most once, no zone id"),
   Ip: (s) => (length(s) > 45 ? "longer than 45 characters" : isIPv4(s) || ipv6(s) ? undefined : "not an IPv4 or IPv6 address"),
-  Url: (s) => {
-    if (!URI.test(s)) return "not an absolute URI (RFC 3986): a scheme, \":\", then only URI characters, with \"%\" and two hex digits for any other"
-    return WEB.test(s) && !HOST.exec(s)?.[1] ? "an http or https URL needs \"//\" and a host after the scheme" : undefined
-  },
+  Url: (s) => (URI.test(s) ? undefined : "not an absolute URI (RFC 3986): a scheme, \":\", then only URI characters, with \"%\" and two hex digits for any other"),
+  HttpUrl: (s) => (HTTP_URL.test(s) ? undefined : "not an http or https URL (RFC 9110): \"http://\" or \"https://\", a host (no userinfo), then only URI characters"),
   Email: (s) => {
     if (length(s) > 254) return "the address has more than 254 characters"
     const m = DOT_ATOM_EMAIL.exec(s)
@@ -210,10 +208,20 @@ describe("@haus-fmt/net: the rules agree with references from the standards", ()
 
   it("Url, with RFC 3986 Appendix A", () => {
     // RFC 3986's own examples of URIs (sections 1.1.2 and 3).
-    for (const s of ["ftp://ftp.is.co.za/rfc/rfc1808.txt", "http://www.ietf.org/rfc/rfc2396.txt", "ldap://[2001:db8::7]/c=GB?objectClass?one", "mailto:John.Doe@example.com", "news:comp.infosystems.www.servers.unix", "tel:+1-816-555-1212", "telnet://192.0.2.16:80/", "urn:oasis:names:specification:docbook:dtd:xml:4.1.2", "foo://example.com:8042/over/there?name=ferret#nose", "urn:example:animal:ferret:nose"]) {
+    for (const s of ["ftp://ftp.is.co.za/rfc/rfc1808.txt", "http://www.ietf.org/rfc/rfc2396.txt", "ldap://[2001:db8::7]/c=GB?objectClass?one", "mailto:John.Doe@example.com", "news:comp.infosystems.www.servers.unix", "tel:+1-816-555-1212", "telnet://192.0.2.16:80/", "urn:oasis:names:specification:docbook:dtd:xml:4.1.2", "foo://example.com:8042/over/there?name=ferret#nose", "urn:example:animal:ferret:nose", "http:bla", "hTtP:"]) {
       expect([s, rule("Url")(s)]).toEqual([s, undefined])
     }
     expect(fuzz("Url", nearly(genUrl, "%:/?#[]@ ü\"<>\\^`{|}0aF"))).toEqual([])
+  })
+
+  it("HttpUrl, with RFC 9110 section 4.2 (non-empty host, no userinfo)", () => {
+    for (const s of ["http://example.org", "https://example.org/a?b#c", "hTtP://example.org:8080/", "hTTpS://[2001:db8::1]/", "HTTP://[v1.fe80::a+en1]/"]) {
+      expect([s, rule("HttpUrl")(s)]).toEqual([s, undefined])
+    }
+    for (const s of ["http:bla", "hTtP:", "hTTpS://", "https://", "http://:80/", "http://user:pass@example.org/", "http://user@example.org/", "mailto:jan@example.org", "javascript:alert(1)"]) {
+      expect([s, rule("HttpUrl")(s)]).toEqual([s, "not an http or https URL (RFC 9110): \"http://\" or \"https://\", a host (no userinfo), then only URI characters"])
+    }
+    expect(fuzz("HttpUrl", nearly(genUrl, "%:/?#[]@ ü\"<>\\^`{|}0aF"))).toEqual([])
   })
 
   it("Email, with WHATWG HTML's expression (the local part a dot-atom) and RFC 5321's lengths", () => {

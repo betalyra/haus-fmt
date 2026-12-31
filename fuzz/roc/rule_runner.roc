@@ -68,6 +68,7 @@ run = |line| {
 				"LatLng" => typed(v, HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng)
 				"BBox" => typed(v, HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box)
 				"Url" => typed(v, HausFmtNet.decode_url, HausFmtNet.encode_url)
+				"HttpUrl" => typed(v, HausFmtNet.decode_http_url, HausFmtNet.encode_http_url)
 				"Email" => typed(v, HausFmtNet.decode_email, HausFmtNet.encode_email)
 				"Ipv4" => typed(v, HausFmtNet.decode_ipv4, HausFmtNet.encode_ipv4)
 				"Ipv6" => typed(v, HausFmtNet.decode_ipv6, HausFmtNet.encode_ipv6)

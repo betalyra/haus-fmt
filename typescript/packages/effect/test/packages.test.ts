@@ -293,13 +293,15 @@ describe("Sources and Package values; reading and compiling", () => {
 })
 
 describe("@haus-fmt/net built in (packages.md §3)", () => {
-  const { schemas } = compileText(`import @haus-fmt/net (Url, Email, Ipv4, Ipv6, Ip)\ntype User = { home: Url, mail: Email, v4: Ipv4, v6: Ipv6, at: Ip }`)
+  const { schemas } = compileText(`import @haus-fmt/net (Url, HttpUrl, Email, Ipv4, Ipv6, Ip)\ntype User = { home: Url, web: HttpUrl, mail: Email, v4: Ipv4, v6: Ipv6, at: Ip }`)
   const User = schemas.User!
-  const ok = `{ home: Url("https://example.org/a?b#c"), mail: Email("jan@example.org"), v4: Ipv4("192.0.2.1"), v6: Ipv6("2001:db8::1"), at: Ip("::1") }`
+  const ok = `{ home: Url("https://example.org/a?b#c"), web: HttpUrl("https://example.org/a?b#c"), mail: Email("jan@example.org"), v4: Ipv4("192.0.2.1"), v6: Ipv6("2001:db8::1"), at: Ip("::1") }`
 
   it("checks each type's rule, at its place, with or without the codecs", () => {
     for (const [bad, place, type] of [
-      [ok.replace("https://", "//"), "$.home", "@haus-fmt/net@1#Url"],
+      [ok.replace(`Url("https://`, `Url("//`), "$.home", "@haus-fmt/net@1#Url"],
+      [ok.replace(`HttpUrl("https://`, `HttpUrl("http:`), "$.web", "@haus-fmt/net@1#HttpUrl"],
+      [ok.replace(`HttpUrl("https://`, `HttpUrl("https://user@`), "$.web", "@haus-fmt/net@1#HttpUrl"],
       [ok.replace("jan@", "jan.@"), "$.mail", "@haus-fmt/net@1#Email"],
       [ok.replace("192.0.2.1", "192.0.2.01"), "$.v4", "@haus-fmt/net@1#Ipv4"],
       [ok.replace("2001:db8::1", "2001:db8::1%eth0"), "$.v6", "@haus-fmt/net@1#Ipv6"],
@@ -311,9 +313,10 @@ describe("@haus-fmt/net built in (packages.md §3)", () => {
   })
 
   it("netAsStrings gives each value as its text, and keeps it", () => {
-    const typed = Effect.runSync(Haus.decode(User, netAsStrings)(ok)) as { readonly home: string; readonly at: string }
-    expect([typed.home, typed.at]).toEqual(["https://example.org/a?b#c", "::1"])
+    const typed = Effect.runSync(Haus.decode(User, netAsStrings)(ok)) as { readonly home: string; readonly web: string; readonly at: string }
+    expect([typed.home, typed.web, typed.at]).toEqual(["https://example.org/a?b#c", "https://example.org/a?b#c", "::1"])
     expect(Effect.runSync(Haus.encode(User, netAsStrings)(typed, { style: "compact" }))).toBe(ok)
     expect(failureOf(Haus.encode(User, netAsStrings)({ ...typed, home: "example.org" }))).toMatchObject({ code: "cannot-encode", place: "$.home" })
+    expect(failureOf(Haus.encode(User, netAsStrings)({ ...typed, web: "http:bla" }))).toMatchObject({ code: "cannot-encode", place: "$.web" })
   })
 })

@@ -70,7 +70,7 @@ _MAX_SECRETS = 4
 _MOVED_TYPES = {
     **dict.fromkeys(("Money", "Currency"), "@haus-fmt/money"),
     **dict.fromkeys(("LatLng", "BBox"), "@haus-fmt/geo"),
-    **dict.fromkeys(("Url", "Email", "Ipv4", "Ipv6", "Ip"), "@haus-fmt/net"),
+    **dict.fromkeys(("Url", "HttpUrl", "Email", "Ipv4", "Ipv6", "Ip"), "@haus-fmt/net"),
     **{name: module for module, names in STD_MODULES.items() for name in names},
 }
 """Where a type that isn't imported may be from."""

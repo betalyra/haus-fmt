@@ -29,7 +29,7 @@ func ruleTypes() (map[string]schema.Type, error) {
 	}{
 		{"@haus-fmt/money", []string{"Money", "Currency"}, []schema.Codec{money.MoneyCodec, money.CurrencyCodec}},
 		{"@haus-fmt/geo", []string{"LatLng", "BBox"}, []schema.Codec{geo.LatLngCodec, geo.BBoxCodec}},
-		{"@haus-fmt/net", []string{"Url", "Email", "Ipv4", "Ipv6", "Ip"}, nil},
+		{"@haus-fmt/net", []string{"Url", "HttpUrl", "Email", "Ipv4", "Ipv6", "Ip"}, nil},
 		{"std/uuid", []string{"Uuid"}, nil},
 	}
 	for _, p := range packages {

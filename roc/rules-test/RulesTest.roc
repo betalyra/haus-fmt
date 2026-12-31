@@ -163,6 +163,42 @@ RulesTest := [].{
 		(False, "Url(\"\")"),
 	]
 
+	## The examples of `@haus-fmt/net@1#HttpUrl`.
+	http_url : List((Bool, Str))
+	http_url = [
+		(True, "HttpUrl(\"https://example.org\")"),
+		(True, "HttpUrl(\"https://example.org/a/b?q=1&r=%C3%A9#top\")"),
+		(True, "HttpUrl(\"http://[2001:db8::1]:80/\")"),
+		(True, "HttpUrl(\"http://192.0.2.1/\")"),
+		(True, "HttpUrl(\"https://999.0.0.1?q\")"),
+		(True, "HttpUrl(\"HTTPS://EXAMPLE.ORG/\")"),
+		(True, "HttpUrl(\"hTtP://example.org\")"),
+		(True, "HttpUrl(\"hTTpS://example.org:8080/a\")"),
+		(True, "HttpUrl(\"http://[v1.fe80::a+en1]/\")"),
+		(True, "HttpUrl(\"http://h:/\")"),
+		(False, "HttpUrl(\"example.org\")"),
+		(False, "HttpUrl(\"//example.org/a\")"),
+		(False, "HttpUrl(\"/a/b\")"),
+		(False, "HttpUrl(\"https://exa mple.org\")"),
+		(False, "HttpUrl(\"https://example.org/%zz\")"),
+		(False, "HttpUrl(\"http://[::1%eth0]/\")"),
+		(False, "HttpUrl(\"https://example.org/ü\")"),
+		(False, "HttpUrl(\"mailto:jan@example.org\")"),
+		(False, "HttpUrl(\"javascript:alert(1)\")"),
+		(False, "HttpUrl(\"file:///etc/hosts\")"),
+		(False, "HttpUrl(\"http:bla\")"),
+		(False, "HttpUrl(\"https:example.org\")"),
+		(False, "HttpUrl(\"https:/example.org\")"),
+		(False, "HttpUrl(\"hTtP:\")"),
+		(False, "HttpUrl(\"https://\")"),
+		(False, "HttpUrl(\"hTTpS://\")"),
+		(False, "HttpUrl(\"http://:80/\")"),
+		(False, "HttpUrl(\"http://user:pass@example.org/\")"),
+		(False, "HttpUrl(\"http://user@example.org/\")"),
+		(False, "HttpUrl(\"http://@example.org/\")"),
+		(False, "HttpUrl(\"\")"),
+	]
+
 	## The examples of `@haus-fmt/net@1#Email`.
 	email : List((Bool, Str))
 	email = [
@@ -202,6 +238,7 @@ expect RulesTest.failures("@haus-fmt/money@1#Currency", RulesTest.currency, Haus
 expect RulesTest.failures("@haus-fmt/geo@1#LatLng", RulesTest.lat_lng, HausFmtGeo.decode_lat_lng, HausFmtGeo.encode_lat_lng) == []
 expect RulesTest.failures("@haus-fmt/geo@1#BBox", RulesTest.b_box, HausFmtGeo.decode_b_box, HausFmtGeo.encode_b_box) == []
 expect RulesTest.failures("@haus-fmt/net@1#Url", RulesTest.url, HausFmtNet.decode_url, HausFmtNet.encode_url) == []
+expect RulesTest.failures("@haus-fmt/net@1#HttpUrl", RulesTest.http_url, HausFmtNet.decode_http_url, HausFmtNet.encode_http_url) == []
 expect RulesTest.failures("@haus-fmt/net@1#Email", RulesTest.email, HausFmtNet.decode_email, HausFmtNet.encode_email) == []
 expect RulesTest.failures("@haus-fmt/net@1#Ipv4", RulesTest.ipv4, HausFmtNet.decode_ipv4, HausFmtNet.encode_ipv4) == []
 expect RulesTest.failures("@haus-fmt/net@1#Ipv6", RulesTest.ipv6, HausFmtNet.decode_ipv6, HausFmtNet.encode_ipv6) == []

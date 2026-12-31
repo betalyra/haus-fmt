@@ -402,6 +402,7 @@ fn the_net_examples() {
     let (ok, bad) = run(haus_net::SCHEMA, |x| {
         match x.ty.as_str() {
             "Url" => net_example::<haus_net::Url>(haus_net::Url::ID, x),
+            "HttpUrl" => net_example::<haus_net::HttpUrl>(haus_net::HttpUrl::ID, x),
             "Email" => net_example::<haus_net::Email>(haus_net::Email::ID, x),
             "Ipv4" => net_example::<haus_net::Ipv4>(haus_net::Ipv4::ID, x),
             "Ipv6" => net_example::<haus_net::Ipv6>(haus_net::Ipv6::ID, x),
@@ -415,6 +416,9 @@ fn the_net_examples() {
     let url = haus_net::Url("example.org".to_owned());
     assert_eq!(haus::to_string(&url).unwrap_err().code, haus::ErrorCode::CannotEncode);
     assert_eq!(haus::json::to_string(&url).unwrap_err().code, haus::ErrorCode::CannotEncode);
+    let http = haus_net::HttpUrl("http:bla".to_owned());
+    assert_eq!(haus::to_string(&http).unwrap_err().code, haus::ErrorCode::CannotEncode);
+    assert_eq!(haus::json::to_string(&http).unwrap_err().code, haus::ErrorCode::CannotEncode);
 }
 
 /// std/uuid (spec §13.2): `haus::uuid::Uuid`, generated from its schema,

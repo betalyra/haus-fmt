@@ -52,7 +52,7 @@ scripts, publish every language from one source, and check it with
 |---|---|---|
 | [`@haus-fmt/money`](money) | `Money`, `Currency` | a currency is three letters A–Z, the form of an ISO 4217 code |
 | [`@haus-fmt/geo`](geo) | `LatLng`, `BBox` | latitude and longitude in range; a box's south edge not north of its north edge |
-| [`@haus-fmt/net`](net) | `Url`, `Email`, `Ipv4`, `Ipv6`, `Ip` | an absolute URI (RFC 3986); an email address (WHATWG HTML, the local part a dot-atom, RFC 5321's lengths); IPv4 without leading zeros, IPv6 in RFC 4291's text forms without a zone id |
+| [`@haus-fmt/net`](net) | `HttpUrl`, `Url`, `Email`, `Ipv4`, `Ipv6`, `Ip` | an `http` or `https` URL (RFC 9110, non-empty host, no userinfo); an absolute URI (RFC 3986); an email address (WHATWG HTML, the local part a dot-atom, RFC 5321's lengths); IPv4 without leading zeros, IPv6 in RFC 4291's text forms without a zone id |
 
 `@haus-fmt/uuid` is no longer an official package: `Uuid` is in the standard
 module `std/uuid` (`import std/uuid (Uuid)`, spec §13.2).

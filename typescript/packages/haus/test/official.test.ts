@@ -11,7 +11,7 @@ import { describe, expect, it } from "vitest"
 import { Codec, Result, Schema, Sources, type HausError } from "../src/haus.js"
 import { BBox, geo, LatLng } from "../src/geo.js"
 import { money } from "../src/money.js"
-import { net, Url } from "../src/net.js"
+import { HttpUrl, net, Url } from "../src/net.js"
 import { STD_TIME_SCHEMA, STD_UUID_SCHEMA } from "../src/official-texts.js"
 import { loadRules } from "../src/rules/batch.js"
 
@@ -65,13 +65,22 @@ describe("a rule is handed the value without codecs (rules.md §2.3)", () => {
 })
 
 describe("@haus-fmt/net is built in: imported by name, its rules checked", () => {
-  const schema = ok(Schema.compile(ok(Sources.make("v.schema.haus", { "v.schema.haus": "import @haus-fmt/net (Url, Email, Ip)\ntype Root = { home: Url, mail: Email, at: Ip }" }))))
+  const schema = ok(Schema.compile(ok(Sources.make("v.schema.haus", { "v.schema.haus": "import @haus-fmt/net (Url, HttpUrl, Email, Ip)\ntype Root = { home: HttpUrl, other: Url, mail: Email, at: Ip }" }))))
 
   it("decodes a value its rules accept, and rejects one they don't, with the type's id", () => {
     expect(ok(Schema.decode(schema, Url)(`Url("https://example.org/a?b#c")`))).toEqual({ _tag: "Url", values: ["https://example.org/a?b#c"] })
+    expect(ok(Schema.decode(schema, Url)(`Url("http:bla")`))).toEqual({ _tag: "Url", values: ["http:bla"] })
     const bad = Schema.decode(schema, Url)(`Url("example.org")`)
     expect(bad._tag === "Failure" && bad.failure).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/net@1#Url" })
     const written = Schema.stringify(schema, Url)({ _tag: "Url", values: ["//example.org"] })
     expect(written._tag === "Failure" && written.failure.code).toBe("cannot-encode")
+
+    expect(ok(Schema.decode(schema, HttpUrl)(`HttpUrl("hTTpS://example.org/a?b#c")`))).toEqual({ _tag: "HttpUrl", values: ["hTTpS://example.org/a?b#c"] })
+    for (const s of ["http:bla", "https://", "http://user:pass@example.org/", "javascript:alert(1)"]) {
+      const badHttp = Schema.decode(schema, HttpUrl)(`HttpUrl("${s}")`)
+      expect(badHttp._tag === "Failure" && badHttp.failure).toMatchObject({ code: "rule-rejected", type: "@haus-fmt/net@1#HttpUrl" })
+    }
+    const writtenHttp = Schema.stringify(schema, HttpUrl)({ _tag: "HttpUrl", values: ["http:bla"] })
+    expect(writtenHttp._tag === "Failure" && writtenHttp.failure.code).toBe("cannot-encode")
   })
 })

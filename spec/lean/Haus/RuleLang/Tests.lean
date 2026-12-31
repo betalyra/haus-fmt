@@ -165,7 +165,10 @@ def examplesHold (src : String) : Bool :=
 #guard verdict liveNet "Ipv4" "123.123.123.1234" == "longer than 15 characters"
 #guard verdict liveNet "Ipv6" "fe80::1%eth0" == "not an IPv6 address: eight groups of 1-4 hex digits, \"::\" at most once, no zone id"
 #guard verdict liveNet "Url" "https://example.org/%zz" == "not an absolute URI (RFC 3986): a scheme, \":\", then only URI characters, with \"%\" and two hex digits for any other"
-#guard verdict liveNet "Url" "https:;//example.org" == "an http or https URL needs \"//\" and a host after the scheme"
+#guard verdict liveNet "Url" "http:bla" == "ok"
+#guard verdict liveNet "HttpUrl" "hTTpS://example.org/" == "ok"
+#guard verdict liveNet "HttpUrl" "http:bla" == "not an http or https URL (RFC 9110): \"http://\" or \"https://\", a host (no userinfo), then only URI characters"
+#guard verdict liveNet "HttpUrl" "http://user:pass@example.org/" == "not an http or https URL (RFC 9110): \"http://\" or \"https://\", a host (no userinfo), then only URI characters"
 #guard verdict liveNet "Email" (String.ofList (List.replicate 65 'a') ++ "@example.org") == "the local part has more than 64 characters"
 
 /-! ## Ambiguity (draft, Compiling step 6, and the spike's corrections) -/

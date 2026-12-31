@@ -227,7 +227,7 @@ private def cost (files : List (String × String)) : Option String := (report fi
 #guard cost [("main.schema.haus", "import std/time (Date)\ntype A = { at: Date }")] == some "cost 96 3 0"
 #guard cost [("main.schema.haus", "import ./b (B)\ntype A = { b: B }"), ("b.schema.haus", "type B = { x: Int }")] == some "cost 192 6 0"
 #guard cost [("main.schema.haus", "import @haus-fmt/money (Money)\ntype A = Money")] == some "cost 338 10 18"
-#guard cost [("main.schema.haus", "import @haus-fmt/net (Ip)\ntype A = Ip")] == some "cost 1866361 3961 1739609"
+#guard cost [("main.schema.haus", "import @haus-fmt/net (Ip)\ntype A = Ip")] == some "cost 2339835 4773 2187099"
 -- A rule may take apart a type its file imports, and its steps are summed through the files.
 #guard report [("main.schema.haus", "import ./b (B)\ntype A = closed < A B >\n  by \"t\"\n  where A(B(s)): s != \"x\"\n  ok A(B(\"a\"))\n  bad A(B(\"x\"))"),
     ("b.schema.haus", "type B = closed < B String >\n  by \"t\"\n  where B(s): s is lower*\n  ok B(\"a\")\n  bad B(\"A\")")] ==

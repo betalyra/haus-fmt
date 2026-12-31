@@ -62,7 +62,7 @@ describe("the candidates", () => {
     const { candidates, partial, unusable } = typesFor(schemas)
     expect(candidates.map((c) => `${c.offered.type} ${c.offered.place}`)).toEqual([
       "A a.schema.haus", "B deep/er/b.schema.haus", "Part @acme/parts", "Money @haus-fmt/money", "Currency @haus-fmt/money", "LatLng @haus-fmt/geo", "BBox @haus-fmt/geo",
-      ...["Ipv4", "Ipv6", "Ip", "Url", "Email"].map((t) => `${t} @haus-fmt/net`),
+      ...["Ipv4", "Ipv6", "Ip", "Url", "HttpUrl", "Email"].map((t) => `${t} @haus-fmt/net`),
     ])
     expect([partial, unusable]).toEqual([false, 1])
     expect(end(candidatesFor(schemas, undefined)).candidates.length).toBe(candidates.length)
